@@ -17,7 +17,7 @@ Functional (FR) and non-functional (NFR) requirements of the logistics API. Each
 | FR-01 | An API client can register a vessel with name, capacity in tonnes and an optional location (coordinates, a port code, or both). The response is `201` with `Location` and `ETag`. | Q1 | Vessels can't be added, so no cargo can be created |
 | FR-02 | An API client can list vessels, paginated by cursor. | Q1, Q11 | Clients can't find a vessel to assign cargo to |
 | FR-03 | An API client can get one vessel's details: name, capacity, current location. | Challenge | The core "vessel details" requirement fails |
-| FR-04 | An API client can update a vessel's name and capacity (`PATCH /vessels/{id}`) and, separately, its location (`PUT /vessels/{id}/location`, Q24), sending `If-Match`. A capacity below the weight the vessel currently carries is rejected. | Q1, Q13, A5 | A vessel ends up carrying more than its capacity, or two editors overwrite each other |
+| FR-04 | An API client can update a vessel's name and capacity (`PATCH /vessels/{id}`) and, separately, its location (`PUT /vessels/{id}/location`, Q24). `If-Match` is required on the `PATCH` and optional on the location `PUT`. A capacity below the weight the vessel currently carries is rejected. | Q1, Q13, A5 | A vessel ends up carrying more than its capacity, or two editors overwrite each other |
 | FR-05 | Every vessel location change appends a position to the vessel's position log, in the same transaction. A change is any difference in latitude, longitude or port code. Past positions are never changed. | Q19 | Where a ship was is lost, and cargo history has gaps |
 | FR-06 | An API client can delete a vessel only when no cargo and no tracking entry references it; otherwise `409`. | A3 | Cargo or history points at a vessel that no longer exists |
 
@@ -67,7 +67,7 @@ Functional (FR) and non-functional (NFR) requirements of the logistics API. Each
 | FR-33 | Keys expire (at most 90 days), can be rotated with overlap and revoked, without restarting the API. A new or revoked key takes effect on every replica within `AUTH_REFRESH_INTERVAL` (10 s); expiry is exact. A replica whose key snapshot is older than `AUTH_MAX_SNAPSHOT_AGE` (5 min) reports not ready. Within 14 days of expiry, responses carry `X-API-Key-Expires-At`. | Q15, Q23 | A leaked key works forever, or a partner is cut off without warning |
 | FR-24 | Input is validated against the rules below; malformed JSON or unknown fields → `400`, rule violations → `422` with a per-field error list. | Challenge | Bad data reaches the database |
 | FR-25 | Every response is JSON: resources as objects, lists as `{data, next_cursor}`, errors as `application/problem+json` with a stable `code`. Errors from nginx use the same format. | Challenge, A2 | Clients can't parse errors reliably |
-| FR-26 | Versioned resources (vessel, cargo) return an `ETag`; writes require `If-Match` (`428` if missing, `412` if stale). | Q13 | Lost updates between concurrent clients |
+| FR-26 | Versioned resources (vessel, cargo) return an `ETag`; writes require `If-Match` (`428` if missing, `412` if stale), except `PUT /vessels/{id}/location`, where it is optional and checked only when sent (Q24). | Q13 | Lost updates between concurrent clients |
 | FR-27 | A POST with an `Idempotency-Key` is executed at most once per client, path and key for 24 h; retries get the stored response; the same key with a different body is `422`; a retry while the first is still running is `409`. | Q16 | Retries create duplicate cargo |
 | FR-28 | Lists use cursor pagination: `limit` 1–100 (default 20) and an opaque `cursor`. | Q11 | Unbounded responses; slow pages |
 | FR-29 | The API is documented in OpenAPI 3.1 and served with Swagger UI at `/docs`. | Q11, Challenge | Evaluators and clients can't discover the API |
@@ -79,7 +79,7 @@ Functional (FR) and non-functional (NFR) requirements of the logistics API. Each
 |---|---|
 | `vessel.name` | Required, 1–100 characters after trimming, unique ignoring case (A11) |
 | `vessel.capacity_tonnes` | Required, number > 0 and ≤ 1,000,000, up to 3 decimals |
-| `location` | Object; must contain coordinates, a `port_code`, or both; `null` is rejected (`422`); on PATCH it replaces the whole location |
+| `location` | Object; must contain coordinates, a `port_code`, or both; `null` is rejected (`422`); sent to `PUT /vessels/{id}/location`, it replaces the whole location |
 | `location.latitude` / `location.longitude` | −90..90 / −180..180, both present or both absent, up to 6 decimals (A6) |
 | `location.port_code` | 5-character uppercase UN/LOCODE that exists in `ports` (`422 location.port_not_found` otherwise) |
 | `tracking.location` | Required on manual tracking entries |

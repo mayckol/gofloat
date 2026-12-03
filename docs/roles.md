@@ -5,8 +5,8 @@ Who acts on the system, why, and what each one is allowed to do. Requirements ([
 The challenge names no roles. API callers get one of **five roles** (Q22 in [`decisions.md`](decisions.md)); the other roles below are system processes and the person who runs the system, not API permissions. Data is shared: roles limit what a client can **do**, not what it can **see**.
 
 **Diagrams:**
-- [How a request gets in](assets/diagrams/auth-request-flow.html): the four checks in order (within limits? who are you? may you? do the work), what each one uses (key snapshot, role map, Postgres) and the error it returns when it says no.
-- [Life of an API key](assets/diagrams/auth-key-lifecycle.html): create, use (allowed and forbidden), rotate with two keys, revoke.
+- [How a request gets in](assets/diagrams/auth-request-flow.html): four questions in order (within limits? who are you? may you do it? does the data pass?), what each one looks at, and what the client gets back when the answer is no.
+- [Life of an API key](assets/diagrams/auth-key-lifecycle.html): the stages of a key, from created to active, expiring, replaced, revoked or expired.
 
 ---
 
@@ -22,7 +22,7 @@ The challenge names no roles. API callers get one of **five roles** (Q22 in [`de
 | Outbox relay | Internal process (worker) | Publishes cargo status events from the database to Kafka | Postgres + Kafka |
 | Event consumer | Internal process (worker) | Records published events in the audit table | Kafka + Postgres |
 | Maintenance job | Internal process (worker) | Removes expired idempotency records | Postgres |
-| Operator (person) | Person | Runs and configures the system; issues and revokes API keys | Docker Compose, `make`, CLI subcommands, Grafana/Jaeger |
+| Platform team | Person | Runs and configures the system; creates and revokes API keys | Docker Compose, `make`, CLI subcommands, Grafana/Jaeger |
 
 ---
 
@@ -70,7 +70,7 @@ Every API client is a row in `api_clients` with exactly one role, and holds one 
 - **Can:** every permission.
 
 ### Common to all API roles
-- **Cannot:** delete cargo or tracking entries, edit history, move a status backwards (nobody can, by design); reach `/metrics` or any internal service; manage keys (that is the operator person's CLI).
+- **Cannot:** delete cargo or tracking entries, edit history, move a status backwards (nobody can, by design); reach `/metrics` or any internal service; manage keys (that is the platform team's CLI).
 - **Identity:** each request is tied to a client name, role and `key_id`, written to every log line. Idempotency records belong to the client, so they survive key rotation.
 - **Limits:** per-key and per-IP rate limits at nginx (`429`).
 - **Errors:** an invalid, revoked or expired key gets one generic `401`; a missing permission gets `403 auth.forbidden`.
@@ -111,7 +111,7 @@ Every API client is a row in `api_clients` with exactly one role, and holds one 
 
 ---
 
-## Operator (person)
+## Platform team (person)
 
 **Who:** the developer or evaluator running the stack.
 
@@ -123,8 +123,9 @@ Every API client is a row in `api_clients` with exactly one role, and holds one 
 - Runs migrations and seed (automatic in compose; `make migrate-up`, `make seed` locally). The seed creates one demo client per role with fixed demo keys, documented in `.env.example` and the README
 - Manages API access with CLI subcommands (UC-11):
   - `api client create --name <name> --role <role>`
-  - `api key issue --client <name> --ttl <duration>` (default and maximum 90 days; the key is printed once and never stored in clear)
+  - `api client disable --name <name>` (cuts every key of that client at the next reload)
+  - `api key create --client <name> --ttl <duration>` (default and maximum 90 days; the key is printed once and never stored in clear)
   - `api key revoke <key_id>`
 - Watches Grafana dashboards and Jaeger traces; reads structured logs
 
-**Has no API role:** to call the API, the operator uses a key like any API client.
+**Has no API role:** to call the API, the platform team uses a key like any API client.

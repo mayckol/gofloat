@@ -37,8 +37,8 @@ All decisions, conventions and assumptions behind this roadmap live in [`decisio
 Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** (standalone HTML with dark and light themes, exportable to SVG). A Mermaid copy of the ERD and of the status-change sequence also goes in the README (Wave 3.1).
 
 ### Wave 0.1: Requirements, roles, entities and use cases
-- [x] `docs/requirements.md`: FR-01…FR-33 (each with source and "worst case if it breaks"), validation rules per field, NFR-01…NFR-25 (each with how it is checked)
-- [x] `docs/roles.md`: five API roles (viewer, tracker, operator, fleet_admin, admin) with the permission matrix, plus outbox relay, event consumer, maintenance job, operator person (purpose, can, cannot)
+- [x] `docs/requirements.md`: FR-01…FR-33 (each with source and "worst case if it breaks"), validation rules per field, NFR-01…NFR-26 (each with how it is checked)
+- [x] `docs/roles.md`: five API roles (viewer, tracker, operator, fleet_admin, admin) with the permission matrix, plus outbox relay, event consumer, maintenance job, platform team (purpose, can, cannot)
 - [x] `docs/entities.md`: Vessel, VesselPosition, Cargo, TrackingEntry, CargoEvent, OutboxMessage, IdempotencyKey, Port, ApiClient, ApiKey (purpose, fields, rules, lifecycle, who writes)
 - [x] `docs/use-cases.md`: UC-01…UC-12 (actor, preconditions, main flow, alternate and error flows with HTTP codes) + traceability FR → UC
 - [ ] `docs/test-cases.md`: for each FR, the test cases and the bug each one would catch
@@ -47,12 +47,13 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
 **Done when:** every FR has at least one use case, one test case and a "worst case if this breaks" line; every use case lists its error flows and HTTP codes.
 
 ### Wave 0.2: Diagrams (archify)
-- [ ] `docs/diagrams/context.html`: system context (client → nginx → api-1/api-2 → Postgres; worker → Postgres / Kafka)
-- [ ] `docs/diagrams/erd.html`: ports, vessels, vessel_positions, cargoes, tracking_entries, idempotency_keys, outbox, cargo_events
-- [ ] `docs/diagrams/cargo-status.html`: state machine pending → in_transit → delivered
-- [ ] `docs/diagrams/seq-status-change.html`: PATCH status → transaction (cargo + tracking + outbox) → relay → Kafka → consumer → cargo_events
-- [ ] `docs/diagrams/seq-idempotent-post.html`: first request, concurrent duplicate (waits, then 409), replay, body mismatch, expired key
-- [ ] `docs/diagrams/deployment.html`: compose services, profiles, ports, networks, health dependencies
+- [ ] `docs/assets/diagrams/context.html`: system context (client → nginx → api-1/api-2 → Postgres; worker → Postgres / Kafka)
+- [ ] `docs/assets/diagrams/erd.html`: ports, api_clients, api_keys, vessels, vessel_positions, cargoes, tracking_entries, idempotency_keys, outbox, cargo_events
+- [ ] `docs/assets/diagrams/cargo-status.html`: state machine pending → in_transit → delivered
+- [ ] `docs/assets/diagrams/seq-status-change.html`: PATCH status → transaction (cargo + tracking + outbox) → relay → Kafka → consumer → cargo_events
+- [ ] `docs/assets/diagrams/seq-idempotent-post.html`: first request, concurrent duplicate (waits, then 409), replay, body mismatch, expired key
+- [ ] `docs/assets/diagrams/deployment.html`: compose services, profiles, ports, networks, health dependencies
+- [x] `docs/assets/diagrams/auth-request-flow.html` and `auth-key-lifecycle.html`: how a request is authenticated and authorized; the stages of an API key
 - [ ] `docs/index.md` linking all Phase 0 documents
 
 **Done when:** the diagrams match [`decisions.md`](decisions.md) and open from `docs/index.md`.
@@ -71,14 +72,15 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
   internal/apperr/    # shared error kinds and *apperr.Error
   internal/platform/  # logger, telemetry, postgres, kafka, httpserver, health
   internal/http/      # router, middleware, Handle adapter, problem+json, decode, pagination
+  internal/auth/      # Authenticator, Principal, KeyStore snapshot, Require, role map, key CLI
   internal/cargo/     # model, service, repository, handler
-  internal/vessel/
+  internal/vessel/    # includes ports (read-only reference data)
   internal/tracking/
   internal/idempotency/
   internal/event/     # outbox, relay, consumer
   db/migrations/      # golang-migrate SQL
   db/queries/         # sqlc input
-  db/seed/            # demo data, outside the migration chain
+  db/seed/            # demo data only (demo clients, keys, vessels): never run by migrations or a production boot
   internal/db/        # sqlc output (generated)
   deploy/             # nginx, prometheus, grafana, otel config
   test/e2e/
@@ -113,7 +115,7 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
 
 ### Wave 1.4: Database
 - [ ] Postgres added to compose and `deps-up`; `pgxpool` with pool size and timeouts taken from env; the API registers Postgres in `/readyz`
-- [ ] golang-migrate + an empty baseline migration; one-shot `migrate` service, then a one-shot `seed` service (no-op until 2.1); the APIs depend on both completing
+- [ ] golang-migrate + an empty baseline migration; one-shot `migrate` service, then a one-shot `seed` service (no-op until 1.6), started only by the dev compose file; the APIs depend on both completing
 - [ ] `sqlc.yaml` (pgx/v5 driver, output in `internal/db`)
 - [ ] Transaction helper (`WithTx(ctx, fn)`); repository error translation (`repo.Err*` sentinels from pgx errors)
 - [ ] sqlc override mapping `numeric(9,6)` coordinates to `float64`, with one integration test proving the round trip
@@ -133,12 +135,13 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
 ### Wave 1.6: Clients, keys, roles
 - [ ] Migrations: `api_role` enum, `api_clients`, `api_keys` with `updated_at` and `last_used_at` (see [`entities.md`](entities.md#apiclient))
 - [ ] Seams (Q25): `Authenticator` → `Principal{Kind, ID, Name, Role, CredentialID}` and `KeyStore.Lookup`; authorization reads only the `Principal`
-- [ ] CLI subcommands in the `api` binary: `client create`, `key issue` (prints the key once), `key revoke`; usable inside the distroless container (`docker compose run api client create …`)
+- [ ] CLI subcommands in the `api` binary: `client create`, `client disable`, `key create` (prints the key once), `key revoke`; run through `make` targets (`make client-create`, `make key-create`, …) that call `docker compose exec api-1 /api …`
 - [ ] Key snapshot loader: one goroutine in the shutdown `errgroup`; loads live keys every `AUTH_REFRESH_INTERVAL` (env, default 10 s; 200 ms in `docker-compose.test.yml`) into an immutable map swapped through `atomic.Pointer`; first load must succeed before `/readyz` is ready; a snapshot older than `AUTH_MAX_SNAPSHOT_AGE` (5 min) turns `/readyz` not ready; failures keep the last snapshot and update `auth_key_refresh_errors_total` / `auth_key_snapshot_age_seconds`
-- [ ] `Authenticate` middleware (router-wide on `/api/v1`): format + CRC32 checksum check (no lookup if wrong) → map lookup → SHA-256 + constant-time compare, also for unknown key ids → expiry; `X-API-Key-Expires-At` within 14 days of expiry; `last_used_at` batched in the background; yields `Principal{ClientID, Name, Role, KeyID}` and fills the access-log carrier; one generic `401` + `WWW-Authenticate`
+- [ ] `Authenticate` middleware (router-wide on `/api/v1`): format + CRC32 checksum check (no lookup if wrong) → map lookup → SHA-256 + constant-time compare, also for unknown key ids → expiry; `X-API-Key-Expires-At` within 14 days of expiry; `last_used_at` batched in the background; yields `Principal{Kind, ID, Name, Role, CredentialID}` and fills the access-log carrier; one generic `401` + `WWW-Authenticate`
 - [ ] `Require(permission)` per route with the role → permission lookup map (Q22); `403 auth.forbidden`
 - [ ] Route guard test: `chi.Walk` fails if any route except `/livez`, `/readyz`, `/docs` lacks `Require`
-- [ ] Seed: one demo client per role with fixed demo keys, documented in `.env.example` (used by `make docker-run` and e2e)
+- [ ] Seed: one demo client per role with fixed demo keys (`gf_test_…`), documented in `.env.example`; dev/demo only, never part of migrations or a production boot (NFR-15)
+- [ ] The Done-when checks run as integration tests (testcontainers Postgres + `httptest.Server`, refresh interval 200 ms); full compose e2e arrives with `docker-compose.test.yml` in 2.1
 - [ ] OpenAPI: `X-API-Key` in `components.securitySchemes`; `401` and `403` on every operation
 
 **Done when:** an expired key gets 401 at once; a revoked key gets 401 within one refresh interval; a `viewer` write gets 403; 1,000 requests with random key ids cause no database queries; with Postgres stopped, a bad key still gets 401; an unauthenticated request to an unknown `/api/v1` path gets 401, not 404; the access log shows client, role and `key_id`; a key with a wrong checksum is rejected without a lookup; with Postgres down longer than 5 min the replica reports not ready.
@@ -178,7 +181,7 @@ Each wave includes: migration (with `down`), sqlc queries, repository (integrati
 - [ ] Cargo creation writes a `created` tracking entry (back-fills 2.2)
 - [ ] `PATCH /cargoes/{id}/status` with `If-Match`: in **one transaction**, check the transition, update the status, add a tracking entry, write an outbox row
 - [ ] `POST /cargoes/{id}/tracking` (409 on delivered cargo)
-- [ ] `GET /cargoes/{id}/tracking`: paginated, oldest first; returns the `UNION ALL` of the cargo's tracking entries and its vessel's positions recorded between its `in_transit` and `delivered` entries (`source = vessel_position`)
+- [ ] `GET /cargoes/{id}/tracking`: paginated, oldest first; returns the `UNION ALL` of the cargo's tracking entries and its vessel's positions recorded after its `in_transit` entry and before its `delivered` entry (no upper bound while still in transit; strictly after, so the position already on the status-change entry isn't repeated) (`source = vessel_position`). Both legs apply the cursor `(recorded_at, id) > (…)` and `LIMIT n+1` before the outer `ORDER BY … LIMIT`, so each leg uses its index (NFR-13)
 - [ ] Vessel delete now also returns 409 when a tracking entry references the vessel (A3)
 
 **Done when:** pending→delivered returns 409; two concurrent status updates give one 200 and one 412; each status change leaves exactly one tracking row and one outbox row; the history can't be changed even with direct SQL; a manual entry without a location returns 422; moving a vessel that carries two in-transit cargoes adds exactly one row, and both histories show it, while its pending and delivered cargoes do not.

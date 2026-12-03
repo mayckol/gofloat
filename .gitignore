@@ -31,3 +31,6 @@ go.work.sum
 .archify
 
 /docs/assets/diagrams/*.json
+# Diagram tool working files and receipts
+.archify/
+docs/assets/diagrams/*.json

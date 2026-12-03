@@ -337,23 +337,23 @@ All paths are under `/api/v1`.
 
 ## UC-11 Issue, rotate and revoke an API key
 
-- **Actor:** Operator (person), on the command line; not an HTTP endpoint (Q23)
+- **Actor:** Platform team (person), on the command line; not an HTTP endpoint (Q23)
 - **Goal:** let a system call the API with the right role, replace its key before it expires, and cut off a leaked key
 - **Requirements:** FR-23, FR-32, FR-33, NFR-14
 - **Preconditions:** access to the `api` binary (container or local) and the database
 
 **Main flow (new client)**
-1. Operator runs `api client create --name santos-port --role tracker`.
-2. Operator runs `api key issue --client santos-port --ttl 90d`.
+1. The platform team runs `api client create --name santos-port --role tracker`.
+2. The platform team runs `api key create --client santos-port --ttl 90d`.
 3. The system generates a 12-character `key_id` and a 32-byte random secret, stores the SHA-256 hash with `expires_at`, and prints `gf_live_<key_id>_<secret><checksum>` once.
 4. Within `AUTH_REFRESH_INTERVAL`, every API replica loads the new key; the client can call the API.
 
 **Alternate flows**
-- **Rotate:** the operator issues a second key for the same client, the client switches to it, then the operator revokes the old one. Both keys work in between; idempotency records follow the client, so retries still match.
+- **Rotate:** the platform team issues a second key for the same client, the client switches to it, then the platform team revokes the old one. Both keys work in between; idempotency records follow the client, so retries still match.
 - **Revoke:** `api key revoke <key_id>` sets `revoked_at`; the key gets `401` on every replica within one refresh interval.
-- **Disable a client:** setting `disabled_at` cuts all its keys at the next reload.
+- **Disable a client:** `api client disable --name <name>` sets `disabled_at`; all its keys stop working at the next reload.
 - **Expiry:** from 14 days before `expires_at`, responses carry `X-API-Key-Expires-At`; at `expires_at` the key gets `401` immediately (checked in memory on every request).
-- **Is the old key still used?** `last_used_at` shows it before the operator revokes.
+- **Is the old key still used?** `last_used_at` shows it before the platform team revokes.
 
 **Errors**
 
@@ -375,7 +375,7 @@ All paths are under `/api/v1`.
 | FR-01 | UC-01 |
 | FR-02, FR-03 | UC-02 (read before update); also plain `GET /vessels`, `GET /vessels/{id}` |
 | FR-04 | UC-02, UC-12 |
-| FR-05 | UC-12 |
+| FR-05 | UC-01 (first position), UC-12 |
 | FR-06 | UC-03 |
 | FR-07, FR-08 | UC-04 |
 | FR-09, FR-10 | UC-05, UC-06 (read before write); also plain `GET /cargoes`, `GET /cargoes/{id}` |
@@ -389,7 +389,7 @@ All paths are under `/api/v1`.
 | FR-19 – FR-22 | UC-10 |
 | FR-23 – FR-26, FR-28 | Common table + every UC |
 | FR-27 | UC-01, UC-04, UC-07, UC-09 |
-| FR-29, FR-30 | Operator ([`roles.md`](roles.md)) |
+| FR-29, FR-30 | Platform team ([`roles.md`](roles.md)) |
 | FR-32 | Common table + the "Permission" line of every UC |
 | FR-33 | UC-11 |
 | FR-31 | Plain `GET /ports` (read before UC-01, UC-02, UC-07) |

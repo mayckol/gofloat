@@ -267,7 +267,7 @@ pending ──► in_transit ──► delivered
 
 **Rules:** never deleted; a disabled client's keys stop working at the next snapshot reload. `updated_at` changes when the client is disabled or its role changes.
 
-**Written by:** the operator's CLI (`api client create`) and the seed (one demo client per role).
+**Written by:** the platform team's CLI (`api client create`, `api client disable`) and the seed (one demo client per role).
 
 ---
 
@@ -285,7 +285,7 @@ pending ──► in_transit ──► delivered
 | `expires_at` | timestamptz | NOT NULL, at most 90 days after creation |
 | `revoked_at` | timestamptz | Empty until revoked |
 | `updated_at` | timestamptz | Changes on revoke; lets a later version reload only changed keys (Q25) |
-| `last_used_at` | timestamptz | Written in background batches; shows whether a key is still used before revoking it |
+| `last_used_at` | timestamptz | Written in background batches; shows whether a key is still used before revoking it. Writing it must **not** change `updated_at` (no generic "touch" trigger), or every active key would look changed on every reload |
 
 **Rules:**
 - A client can hold several live keys, so a new key can be rolled out before the old one is revoked.
@@ -294,4 +294,4 @@ pending ──► in_transit ──► delivered
 
 **Index:** partial on `client_id WHERE revoked_at IS NULL`.
 
-**Written by:** the operator's CLI (`api key issue`, `api key revoke`) and the seed (fixed demo keys).
+**Written by:** the platform team's CLI (`api key create`, `api key revoke`) and the seed (fixed demo keys).
