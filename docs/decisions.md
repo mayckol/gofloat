@@ -1,0 +1,233 @@
+# gofloat: Decisions
+
+Every decision, convention and assumption behind [`roadmap.md`](roadmap.md). Waves refer to them by ID: `Q` for decisions taken with the owner, `A` for assumptions still open to change at a review gate.
+
+---
+
+## Read this first: what we did not know
+
+The challenge describes **what** the system must do, but gives no numbers for **how much**. Several choices below (replicas, rate limits, pool sizes, indexes, Kafka over RabbitMQ, no cache, no partitioning) depend on those numbers. To choose more precisely we would need the information below. Until we have it, each choice is sized for the default in the "Assumed" column, and the last column says which decision to revisit when the real number arrives.
+
+### Load and traffic
+
+| Unknown | Why it matters | Assumed | Revisit |
+|---|---|---|---|
+| Throughput: average and peak requests per second | Number of replicas, nginx rate limits, DB pool size, load-shedding limit | ~200 req/s peak, one region | Q12, Q14, load-shedding N |
+| Read/write ratio | Whether a cache or a read replica is worth it; index strategy | Read-heavy, about 80% reads (cargo and tracking lookups) | No cache today; add a read replica or cache if reads dominate further |
+| Writes per cargo: status changes and tracking entries per day | Growth of `tracking_entries`, cost of the history query | A few status changes and up to tens of manual entries per cargo | A4, Wave 2.3 indexes |
+| Vessel position frequency (how often a ship reports its location) | Growth of `vessel_positions`, cost of the history `UNION ALL` | At most every few minutes per vessel | Q19, A7; partition by time if it is every few seconds |
+| Traffic shape: steady, daily peaks, or bursts (for example a port's batch upload) | Burst size of the rate limiter, need for a bulk endpoint | Steady with short bursts | Q12 burst settings |
+
+### Data
+
+| Unknown | Why it matters | Assumed | Revisit |
+|---|---|---|---|
+| Number of vessels, cargoes per vessel, cargoes per year | Indexes, list pagination, capacity-check cost | Thousands of vessels; up to ~5,000 active cargoes per vessel | A5, Wave 2.2 indexes |
+| How long history must be kept (legal or business retention) | Archiving, partitioning, Kafka retention | Postgres keeps everything forever; Kafka keeps 7 days | Q7, A4 |
+| Size of a cargo record (descriptions, documents, attachments) | Body size limit, storage | Small JSON, no files | Q12 body limit |
+
+### Clients and operations
+
+| Unknown | Why it matters | Assumed | Revisit |
+|---|---|---|---|
+| Who the clients are (internal systems, partners, a web or mobile app) and how many | Auth model, rate limit per client, CORS | A handful of trusted systems, hundreds of keys at most | Q11, Q15 |
+| Whether clients need different permissions (read-only, vessel admin) | Roles instead of one actor | Five roles (Q22) | Q22 |
+| Number of clients and keys | Memory and reload cost of the key snapshot | Unknown; the design must not depend on it. Estimated: thousands at most (keys belong to systems, not people) | Q25 growth path: about 50–100k keys → reload only changed keys; about 1M keys or many replicas → per-key cache |
+| Whether people (not systems) will log in, and how many | A second authentication path (login through an identity provider) | None today | Q25: add a JWT authenticator; people never become API keys |
+| Who else reads cargo events (audit only, or also notifications and analytics) | Justification for Kafka, topic design | Audit now, more consumers later | Q7, Q8 |
+| Latency targets (SLO) | Index and query work, timeouts | p95 under 100 ms for reads | NFRs in Wave 0.1 |
+| Availability target and where it runs (Kubernetes, a cloud load balancer, one or several regions) | nginx vs a managed load balancer, a single nginx as a limit | Docker Compose, one nginx | Q12, Q14 |
+
+---
+
+## Gaps in the requirements
+
+Points the challenge leaves open, and where each one is answered. Every answer is either a decision taken with the owner (`Q`) or an assumption (`A`).
+
+### Domain rules
+
+| Gap | Answer |
+|---|---|
+| Can clients create or change vessels, or only read them? (the challenge only says "retrieve vessel details") | Q1: full CRUD |
+| Which status transitions are allowed? Can a delivered cargo go back? | Q3: forward only, `409` otherwise |
+| When is a cargo assigned to a vessel, and can it move to another one? | Q4: required at creation; reassignment only while `pending` |
+| Is vessel capacity enforced, and in which unit? | A5: tonnes, enforced on every path that changes the load |
+| What is a "location", and is a vessel's past location kept? | A6 (coordinates + port code), Q21 (`ports`), Q19 (`vessel_positions`) |
+
+### History and audit
+
+| Gap | Answer |
+|---|---|
+| Who creates tracking entries: clients, the system, or both? | Q2: both |
+| Does a vessel move appear in its cargo's history? | Q19, A7: yes, through `vessel_positions`, without copying rows |
+| Can cargo, vessels or tracking entries be deleted? | A3, A4: cargo never; vessels only when unreferenced; tracking entries never |
+| What exactly is in an event, and what if the queue is down? | Q8: outbox; nothing is lost while Kafka is down |
+
+### API behaviour
+
+| Gap | Answer |
+|---|---|
+| Authentication and authorization (the challenge mentions none) | Q15, Q22, Q23, A8: database-backed API keys with roles |
+| Two clients changing the same cargo at the same time | Q13: optimistic locking with `ETag` / `If-Match` |
+| A client retrying a request after a timeout | Q16: `Idempotency-Key` stored in Postgres |
+| Large lists | "API conventions": cursor pagination, max 100 per page |
+| Shape of errors and of "consistent JSON responses" | A2, "API conventions", Q20 |
+
+### Running in production
+
+| Gap | Answer |
+|---|---|
+| More than one instance of the API | "Running several instances", Q14 |
+| Too many requests | Q12: nginx rate limits + load shedding in Go |
+| Deploys and restarts without dropping requests | "Running several instances": graceful shutdown + nginx failover |
+| Observability beyond logs | Q9, Q17 |
+
+---
+
+## Decisions
+
+Taken with the owner in the grill session on 2026-12-03 and after two independent reviews of the roadmap.
+
+| ID | Topic | Decision |
+|---|---|---|
+| Q1 | Vessels | Full CRUD (create, list, get, update, delete), plus demo seed data |
+| Q2 | Tracking | Explicit (`POST /cargoes/{id}/tracking`) **and** automatic (one entry when a cargo is created and one on every status change) |
+| Q3 | Cargo status | Enum `pending`, `in_transit`, `delivered`. Moves forward only; any other transition returns `409`. Postgres `ENUM` type plus a Go typed constant |
+| Q4 | Cargo and vessel | `vessel_id` is required when the cargo is created. It can be reassigned only while the cargo is `pending` |
+| Q5 | Router | `chi` |
+| Q6 | Data access | `pgx/v5` + **sqlc** (queries generated from SQL) + `golang-migrate` |
+| Q7 | Queue | **Kafka** (single node, KRaft mode). Messages keyed by `cargo_id`, so each cargo's events stay in order and can be replayed |
+| Q8 | Event delivery | Transactional outbox: the status change and its outbox row are written in one transaction, and a relay publishes to Kafka |
+| Q9 | Telemetry | OpenTelemetry traces + metrics; Jaeger, Prometheus and Grafana (with a provisioned dashboard) |
+| Q10 | Tests | `testcontainers-go` for repository/integration tests; e2e runs against `docker-compose.test.yml` |
+| Q11 | API extras | Cursor pagination, OpenAPI 3.1 + Swagger UI, `Idempotency-Key` on POST, API key auth |
+| Q12 | Request protection | **nginx**: rate limits, body size limit, timeouts. **Go**: in-process load shedding |
+| Q13 | Concurrent updates | Optimistic locking: a `version` column returned as `ETag`; clients send `If-Match`; a mismatch returns `412`, a missing header returns `428` |
+| Q14 | Scale demo | 2 API replicas (`api-1`, `api-2`) behind nginx on `:8080` |
+| Q15 | API keys | Keys live in Postgres (`api_clients`, `api_keys`): only a SHA-256 hash of the secret is stored; every key expires (90 days maximum) and can be revoked; a client can hold several live keys so rotation overlaps. Sent as `X-API-Key: gf_<env>_<key_id>_<secret><checksum>`: `env` is `live` or `test`; `key_id` is 12 base62 characters (public); `secret` is 43 base62 characters (32 random bytes from a CSPRNG); `checksum` is 6 base62 characters of CRC32 over the rest, so secret scanners and the API can reject a mistyped or fake key offline. Base62 has no `_`, so splitting the header is unambiguous. The hash is computed and compared (constant time) even when the `key_id` is unknown, so response timing doesn't reveal which ids exist. Keys go only in the header, never in a URL. All live keys are held in memory in an immutable map swapped through `atomic.Pointer`, reloaded every `AUTH_REFRESH_INTERVAL` (10 s; 200 ms in tests): **authenticating a request never queries the database**, for valid and unknown keys alike. A revoked key or a new key takes effect within one interval; expiry is exact. If a reload fails, the last snapshot stays, the error is logged and `auth_key_refresh_errors_total` / `auth_key_snapshot_age_seconds` expose it. The API is not ready until the first load succeeds, and turns not ready again when the snapshot is older than `AUTH_MAX_SNAPSHOT_AGE` (5 min), so a long database outage can't keep a revoked key working forever. Each key row has `updated_at` (for the later "reload only changes" step) and `last_used_at` (written in background batches, so an operator can see whether an old key is still in use before revoking it). Within 14 days of expiry, responses carry `X-API-Key-Expires-At` and `auth_keys_expiring` counts them, so a partner isn't cut off without warning |
+| Q16 | Idempotency store | **Postgres**, written in the same transaction as the resource. No Redis in the stack |
+| Q17 | Observability containers | Behind a compose profile: `make docker-run` starts the core stack; `make docker-run-obs` adds Jaeger, Prometheus and Grafana |
+| Q18 | Phase 0 | All six archify diagrams and the use-case document stay in scope |
+| Q19 | Vessel movement history | A vessel location change appends one row to an add-only `vessel_positions` table. A cargo's history combines its own tracking entries with its vessel's positions while it was `in_transit` (see A7) |
+| Q20 | Errors across layers | Sentinel errors per layer, wrapped upward, mapped to HTTP in one place (see "Error handling across layers") |
+| Q21 | Ports | Ports are reference data: table `ports` (UN/LOCODE `code` as primary key, name, latitude, longitude), about 20 real ports seeded by migration, read-only, listed by `GET /ports`. An unknown code returns `422 location.port_not_found` |
+| Q22 | Roles and permissions | Every route requires a permission (reads included), default deny. Five roles map to permissions in one lookup map (see "Roles and permissions" below and [`roles.md`](roles.md)). A missing permission returns `403 auth.forbidden`. A test walks the chi routes (`chi.Walk`) and fails if any non-exempt route has no `Require(...)` |
+| Q23 | Key management; no JWT | Keys are managed by CLI subcommands of the same binary (`api client create`, `api key issue`, `api key revoke`), not by HTTP endpoints. JWT and an external identity provider were rejected: a client secret would still be long-lived and need the same table; tokens can't be revoked before they expire on stateless replicas without a denylist (the same snapshot again); one service gets nothing from offline verification. Full reasoning in "Why API keys and not JWT" below; when to add JWT is in Q25 |
+| Q24 | Vessel location route | A vessel's location changes only through `PUT /vessels/{id}/location` (permission `vessels:location`), so port and AIS systems can report moves without the right to edit or delete ships. `PATCH /vessels/{id}` changes name and capacity only. `If-Match` is optional on the location route: a position report is a new fact, so a feed doesn't have to read the vessel first; when sent, it is checked |
+| Q25 | Auth growth path | The number of keys and users is unknown, so the code depends on two seams, not on today's mechanism: `Authenticator.Authenticate(r) → Principal{Kind: client or user, ID, Name, Role, CredentialID}` (authorization reads only the `Principal`) and `KeyStore.Lookup(keyID)`. Measured estimates (one local run, order of magnitude): ~160 bytes per key in memory; a full reload of 100k keys ≈ 0.26 s, of 1M keys ≈ 1.2 s and 106 MB per replica every interval; checking a key ≈ 90 ns. Steps, each triggered by a real number, not built ahead: **(1)** about 50–100k keys → reload only rows with `updated_at` after the last reload, plus an occasional full reload; **(2)** about 1M keys or many replicas → per-key cache with TTL, negative cache and request coalescing behind the same `KeyStore`; **(3)** people log in → a second `Authenticator` for `Authorization: Bearer` JWTs from an identity provider (algorithm pinned; `iss`, `aud`, `exp`, `typ` checked), mapped onto the same five roles, while API keys stay for systems; **(4)** a partner requires OAuth → a client-credentials endpoint issuing 5–15 minute JWTs. Industry reference: Kong and Envoy keep credentials in memory; AWS authorizer results are cached 5 min by default; Auth0 tokens live 24 h, so 10 s revocation is strict |
+
+### Running several instances
+
+| Concern | Decision |
+|---|---|
+| Idempotency shared across replicas | Table `idempotency_keys`, scoped to the client (`client_id`, not the key, so a retry right after a key rotation still matches), claimed **inside the business transaction**, so a crash before commit leaves nothing behind. A concurrent duplicate waits up to 2 s on the unique index, then gets `409`. Details in Wave 2.4 |
+| Global rate limit | One nginx sees all traffic, so its counters cover both replicas. Two zones: per key, on the public `key_id` extracted from `X-API-Key` by an nginx `map` regex (the secret never reaches the zone or the logs; a malformed header maps to empty, which nginx doesn't count), and per client IP (`$binary_remote_addr`), which catches random or malformed keys. Accepted trade-offs: during a rotation, a client with two live keys gets twice the per-key limit; and the per-key zone counts requests **before** the key is verified, so someone who knows a client's `key_id` could spend that client's quota with fake secrets. Accepted because the `key_id` is never returned by the API (only the client and operators' logs see it) and the attacker is still capped by the per-IP zone; the fix, if ever needed, is a per-key limit in Go after authentication, which needs a shared store. Limitation: more than one nginx node would need a shared store |
+| Outbox relay order | Only one relay works at a time: it holds a session-level `pg_try_advisory_lock` on one pinned connection (taken again after a reconnect), and other worker replicas stand by. It reads unpublished rows in id order (partial index `WHERE published_at IS NULL`) and sets `published_at` only after Kafka acknowledges |
+| Kafka delivers at least once | `cargo_events.event_id` is UNIQUE; the consumer inserts with `ON CONFLICT DO NOTHING` and commits the Kafka offset only after the DB commit |
+| Migrations racing when replicas start | A separate one-shot `migrate` service, then a one-shot `seed` service; the API services start only after both complete successfully |
+| Removing a replica from rotation | Open-source nginx has no active health checks. The upstream uses `max_fails=1 fail_timeout=5s` and `proxy_next_upstream error` (**not** on `503`: a load-shed `503` must reach the client with its `Retry-After`, and must not remove the replica). On SIGTERM the server stops accepting connections, nginx sends new requests to the other replica, and in-flight requests get up to 15 s to finish (compose `stop_grace_period: 20s`). Requests still running at 15 s are cancelled, their transaction rolls back, and the client gets a `503` problem response |
+| Overload on one instance | A limit on requests in flight (a semaphore of size N, with N at most the DB pool size) that returns `503` + `Retry-After` |
+
+### API conventions
+
+- **Actors:** five API roles (`viewer`, `tracker`, `operator`, `fleet_admin`, `admin`), see [`roles.md`](roles.md). Data is shared: every client sees every vessel and cargo; roles limit actions, not visibility.
+- **Success shape:** a single resource is returned as a bare JSON object; a list is `{"data": [...], "next_cursor": "..." | null}`. A POST that creates something returns `201` with a `Location` header.
+- **Errors:** RFC 9457 `application/problem+json` with a stable `code` (for example `cargo.invalid_transition`), a `request_id` and, for `422`, an `errors[]` list of `{field, message}`. nginx errors use the same format (see Wave 1.3).
+- **Status codes:** `400` malformed JSON or unknown fields · `401` missing, malformed, unknown, revoked or expired key (one generic body with `WWW-Authenticate: ApiKey realm="gofloat"`; the real reason is only logged) · `403` the role lacks the permission · `404` not found · `405` method not allowed · `409` business-rule conflict or idempotency key in progress · `412` stale `If-Match` · `413` body too large · `422` validation failed or idempotency key reused with another body · `428` missing `If-Match` · `429` rate limited · `500` unexpected (details only in logs) · `503` overloaded or shutting down.
+- **Request pipeline and precedence:**
+  ```
+  nginx: rate limits (429), body size (413)
+  → recover → request id → otel → access log → timeout → body limit → load shed (503)
+  → Authenticate (401)      router-wide on /api/v1, unknown paths included
+  → Require(permission) (403)   per route
+  → decode + validate (400/422)
+  → If-Match (428/412)
+  → service: idempotency key + business rules (409/422)
+  ```
+  Load shedding and body limits run before authentication to protect the instance from unauthenticated floods. Authorization runs before decoding, `If-Match` and idempotency, so an unauthorised client can't probe whether a resource exists, read its version, or create idempotency records. An idempotent replay therefore always re-checks the caller.
+- **Identity in logs:** the access log puts a small mutable carrier in the context before calling the next handler; `Authenticate` fills it with `client`, `role` and `key_id`, so the access line written on the way out shows who called.
+- **ETag:** returned on every GET/POST/PATCH of a versioned resource as `ETag: "<version>"`. If a status PATCH fails with 412 after a lost response, the client does a GET and checks the state before retrying.
+- **Pagination:** `?limit=` (default 20, max 100) and `?cursor=` (opaque base64 of the sort key). Lists are sorted by `(created_at DESC, id DESC)`; tracking history by `(recorded_at ASC, id ASC)`; ports by `code`.
+- **Versioning:** all routes are under `/api/v1`.
+
+### Roles and permissions
+
+| Permission | Routes |
+|---|---|
+| `vessels:read` | `GET /vessels`, `GET /vessels/{id}` |
+| `vessels:write` | `POST /vessels`, `PATCH /vessels/{id}` (name, capacity) |
+| `vessels:location` | `PUT /vessels/{id}/location` |
+| `vessels:delete` | `DELETE /vessels/{id}` |
+| `cargoes:read` | `GET /cargoes`, `GET /cargoes/{id}` |
+| `cargoes:write` | `POST /cargoes`, `PATCH /cargoes/{id}` |
+| `cargoes:status` | `PATCH /cargoes/{id}/status` |
+| `tracking:read` | `GET /cargoes/{id}/tracking` |
+| `tracking:write` | `POST /cargoes/{id}/tracking` |
+| `ports:read` | `GET /ports` |
+
+| Role | All `*:read` | vessels:write | vessels:location | vessels:delete | cargoes:write | cargoes:status | tracking:write |
+|---|---|---|---|---|---|---|---|
+| `viewer` | ✓ | | | | | | |
+| `tracker` | ✓ | | ✓ | | | ✓ | ✓ |
+| `operator` | ✓ | | | | ✓ | ✓ | ✓ |
+| `fleet_admin` | ✓ | ✓ | ✓ | ✓ | | | |
+| `admin` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+
+### Why API keys and not JWT
+
+Short answer: for **systems calling one API**, JWT costs more and gives back nothing we need today. It becomes the right tool when **people log in** or **several services** must verify the same caller (Q25 says when to add it).
+
+**What each option is**
+- **API key** (our choice): the client sends a random secret in every request; the API checks it against its in-memory copy of valid keys.
+- **JWT**: the client first exchanges a `client_id` + `client_secret` for a signed token valid for a few minutes (OAuth2 client credentials), then sends that token; the API checks the signature and the expiry, without a lookup.
+
+| Question | API keys (in memory) | JWT (own token endpoint) |
+|---|---|---|
+| Is there still a long-lived secret? | Yes: the key | **Yes: the client secret.** It needs the same table, hashing, expiry and rotation |
+| Database calls per request | 0 | 0 (plus one token request every few minutes per client) |
+| Revoke a client right now | Within 10 s | Only when its token expires (5–15 min), unless we add a denylist, which every replica must load: the same snapshot again |
+| Extra parts to build and run | None | Token endpoint, signing keys and their rotation, key distribution (JWKS), clock-skew handling, the RFC 8725 checks (pin the algorithm; check `iss`, `aud`, `exp`, `typ`) |
+| Main benefit | Simple; instant check | Many services verify the token **offline**, without asking the issuer |
+| Do we get that benefit? | — | **No: there is one API.** Nothing else verifies our callers |
+| Trying the API with curl | One header | Two calls: get a token, then call |
+
+**Why the main objection to API keys doesn't apply**
+- "Keys never expire": ours expire (90 days at most), can be rotated with overlap and revoked within 10 s.
+- "A lookup on every request": ours don't do one; the key list is in memory.
+- "No refresh": machine-to-machine OAuth doesn't use refresh tokens either; the client just asks for a new token (RFC 6749, section 4.4.3).
+
+**What others do:** Stripe and Google Cloud use API keys to identify calling **systems**, and OAuth/JWT for **users**. GitHub uses browser login for people and tokens or apps for the API. Kong and Envoy check API keys from memory. Short token lifetimes are common (Auth0 machine tokens last 24 h by default), so a 10 s revocation is stricter than most.
+
+**When we switch** (Q25)
+- People log in → add JWT login through an identity provider, next to API keys.
+- A second internal service must verify callers, or a partner requires OAuth → add a client-credentials token endpoint.
+- Either way, only a new `Authenticator` is added; authorization and handlers read the same `Principal`.
+
+**Sources:** RFC 6749 §4.4 (client credentials) · RFC 8725 (JWT best practices) · RFC 9068 (JWT access tokens) · [Stripe API keys](https://docs.stripe.com/keys) · [Google: when to use API keys](https://docs.cloud.google.com/endpoints/docs/openapi/when-why-api-key) · [GitHub authentication](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/about-authentication-to-github) · [Kong principals](https://developer.konghq.com/identity/principals/) · [Envoy API key filter](https://www.envoyproxy.io/docs/envoy/latest/configuration/http/http_filters/api_key_auth_filter) · [Auth0 revoking API access](https://auth0.com/docs/get-started/applications/revoke-api-access)
+
+### Error handling across layers
+
+Each layer has its own sentinel errors and knows only the sentinels of the layer below it. Errors are wrapped with `%w` on the way up, so `errors.Is` / `errors.As` work at the top; only the HTTP layer knows status codes.
+
+| Layer | Sentinels it defines | What it does with errors from below |
+|---|---|---|
+| `internal/apperr` (shared) | Kinds: `ErrNotFound`, `ErrConflict`, `ErrValidation`, `ErrPreconditionFailed`, `ErrUnavailable`, `ErrUnauthenticated`, `ErrForbidden`; type `*apperr.Error{Kind, Code, Detail, Fields}` with `Unwrap() → Kind` | — |
+| Repository | `repo.ErrNotFound`, `repo.ErrUniqueViolation`, `repo.ErrFKViolation`, `repo.ErrVersionMismatch`, `repo.ErrLockTimeout` | Translates `pgx.ErrNoRows` and `pgconn.PgError` codes (`23505`, `23503`, `55P03`, …) into these, wrapping the original for the logs |
+| Service (per domain) | Domain errors as `*apperr.Error` values, e.g. `cargo.ErrInvalidTransition` (Kind `ErrConflict`, Code `cargo.invalid_transition`), `vessel.ErrOverCapacity` (Kind `ErrValidation`), `vessel.ErrInUse` (Kind `ErrConflict`) | Maps repository sentinels to domain errors (`repo.ErrFKViolation` on vessel delete → `vessel.ErrInUse`) |
+| HTTP | — | `Handle(fn)` adapter: handlers return `error`; one `writeProblem` maps `Kind` → status with a lookup map, writes problem+json, logs 5xx with the cause. An unknown error becomes `500` with a generic message |
+
+chi plugs into this through `r.NotFound` and `r.MethodNotAllowed` (both set to problem+json handlers) and our own recover middleware (chi's `middleware.Recoverer` replies in plain text). Request decoding uses one `Decode(r, &dst)` helper: body size limit, unknown fields → `400`, `validator` field errors → `422`.
+
+### Assumptions (change one at its review gate if it is wrong)
+
+- A1. IDs are UUIDv7, generated by the application only. Timestamps are `timestamptz`, stored and returned in UTC as RFC 3339.
+- A2. Error format as in "API conventions", including nginx-generated errors.
+- A3. Cargo is never deleted (it is part of the audit trail; the README explains why). A vessel can be deleted only when no cargo **and no tracking entry** references it: both FKs are `ON DELETE RESTRICT`, and either violation maps to `409`. The vessel's position log is deleted with it.
+- A4. Tracking entries can only be added. Triggers reject `UPDATE`, `DELETE` and `TRUNCATE` on `tracking_entries`.
+- A5. Capacity is in tonnes (stated in the README). The total weight of non-delivered cargo on a vessel must stay within its capacity (`422` otherwise). The check takes a lock on the vessel row (`FOR UPDATE`) and runs on: cargo create, reassignment, weight change, and a vessel capacity decrease. Weight can change only while the cargo is `pending`.
+- A6. A location is latitude (−90..90) and longitude (−180..180) stored as `numeric(9,6)`, both or neither, plus an optional `port_code` (Q21). A row with a `port_code` always has coordinates: a location sent with only a port takes the port's coordinates; a location with only coordinates means "at sea". Enforced with CHECKs and an FK. JSON: one nested object, identical on vessels, positions and tracking entries: `"location": {"latitude": -23.960833, "longitude": -46.333333, "port_code": "BRSSZ"}` or `null`. Responses carry the code only, not the port name.
+- A7. A vessel location change appends one row to `vessel_positions` and writes no tracking entries. A cargo's history is its tracking entries plus its vessel's positions recorded while it was `in_transit`, returned with `source = vessel_position`. Each tracking entry stores the `vessel_id` that carried the cargo at that moment. An automatic entry takes its location from the vessel's current location. Tracking entries are rejected (`409`) on `delivered` cargo.
+- A8. All endpoints require a valid API key and the route's permission, except `/livez`, `/readyz` and `/docs`. `/metrics` is never exposed through nginx (`deny`); Prometheus scrapes each replica and the worker directly on the internal network. Exempt paths skip the per-key rate limit but keep the per-IP one.
+- A9. `recorded_at` on tracking entries and vessel positions is set by the server (`now()`), never by the client. History order is the order the system received the facts. Clients that need the time a device took a reading can put it in `note`.
+- A10. A cargo's `description` can change until it is `delivered`; `weight_tonnes` and `vessel_id` only while `pending`.
+- A11. Vessel names are unique ignoring case (`"Aurora"` and `"aurora"` clash, `409`).

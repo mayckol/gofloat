@@ -1,0 +1,395 @@
+# gofloat: Use cases
+
+How each role ([`roles.md`](roles.md)) uses the system, step by step, with every error path and its HTTP code. Requirement IDs refer to [`requirements.md`](requirements.md); entities are described in [`entities.md`](entities.md).
+
+Common to every API use case (not repeated below):
+
+| Step | Failure | Result |
+|---|---|---|
+| nginx receives the request | Over the per-key or per-IP rate limit | `429` + `Retry-After` |
+| nginx receives the request | Body over 1 MiB | `413` |
+| API accepts the request | Instance at its in-flight limit, or shutting down | `503` + `Retry-After` |
+| API checks the key (in-memory snapshot, no database call) | Missing, malformed, unknown, revoked or expired key, or disabled client | `401` (one generic body, `WWW-Authenticate: ApiKey realm="gofloat"`) |
+| API checks the route's permission | The key's role lacks it | `403` `auth.forbidden` |
+| API decodes the body | Malformed JSON or unknown field | `400` |
+| API runs the request | Unexpected failure | `500` with a generic message and `request_id` |
+
+All paths are under `/api/v1`.
+
+---
+
+## UC-01 Register a vessel
+
+- **Actor:** `fleet_admin` or `admin`
+- **Permission:** `vessels:write`
+- **Goal:** add a ship that can carry cargo
+- **Requirements:** FR-01, FR-05, FR-24, FR-27
+- **Preconditions:** none
+
+**Main flow**
+1. Client sends `POST /vessels` with `name`, `capacity_tonnes` and optionally `location` (optionally `Idempotency-Key`).
+2. The system validates the input.
+3. In one transaction, the system creates the vessel (version 1) and, if a location was given, its first position. A location sent with only a port code takes the port's coordinates.
+4. The system returns `201` with the vessel, `Location: /api/v1/vessels/{id}` and `ETag: "1"`.
+
+**Alternate flows**
+- 1a. Same `Idempotency-Key` and same body as an earlier success → the stored `201` response is returned; nothing new is created.
+
+**Errors**
+
+| When | Result |
+|---|---|
+| A field breaks a validation rule (e.g. capacity ≤ 0, only latitude given) | `422` with per-field errors |
+| Unknown port code | `422` `location.port_not_found` |
+| Name already used, ignoring case | `409` `vessel.name_taken` |
+| Same `Idempotency-Key`, different body | `422` `idempotency.key_reused` |
+| Same `Idempotency-Key` while the first request is still running (over 2 s) | `409` `idempotency.in_progress` + `Retry-After` |
+
+**Postconditions:** the vessel exists; its position log has one row if a location was given.
+
+---
+
+## UC-02 Update a vessel's details (name, capacity)
+
+- **Actor:** `fleet_admin` or `admin`
+- **Permission:** `vessels:write`
+- **Goal:** keep a ship's register data correct
+- **Requirements:** FR-03, FR-04, FR-14, FR-26
+- **Preconditions:** the vessel exists; the client has its current `ETag` (from `GET /vessels/{id}`)
+
+**Main flow**
+1. Client sends `PATCH /vessels/{id}` with `If-Match: "<version>"` and any of `name`, `capacity_tonnes`.
+2. The system validates the input.
+3. In one transaction, the system locks the vessel row and checks the version.
+4. If capacity decreased, the system checks it still covers the weight of the vessel's non-delivered cargo.
+5. The system saves the vessel with version + 1 and returns `200` with the vessel and the new `ETag`.
+
+**Errors**
+
+| When | Result |
+|---|---|
+| Vessel not found | `404` |
+| Validation failure, or a `location` field in the body (unknown field) | `400` / `422` |
+| No `If-Match` | `428` |
+| `If-Match` doesn't match the current version | `412` (client re-reads and retries) |
+| New name already used | `409` `vessel.name_taken` |
+| New capacity below the weight on board | `422` `vessel.capacity_below_load` |
+
+**Postconditions:** the vessel is updated.
+
+---
+
+## UC-12 Report a vessel's location
+
+- **Actor:** `tracker`, `fleet_admin` or `admin` (for example a port system or an AIS feed)
+- **Permission:** `vessels:location`
+- **Goal:** record where a ship is now
+- **Requirements:** FR-04, FR-05, FR-17
+- **Preconditions:** the vessel exists
+
+**Main flow**
+1. Client sends `PUT /vessels/{id}/location` with a `location` object (coordinates, a port code, or both). `If-Match` is optional: position reports are new facts, so a feed doesn't have to read the vessel first (Q24).
+2. The system validates the input; a port-only location takes the port's coordinates.
+3. In one transaction, the system locks the vessel row (and checks the version if `If-Match` was sent).
+4. If latitude, longitude or port code differs from the current location, the system updates the vessel (version + 1) and appends a position to its log; otherwise nothing changes.
+5. The system returns `200` with the vessel and its `ETag`.
+
+**Errors**
+
+| When | Result |
+|---|---|
+| Vessel not found | `404` |
+| Missing or `null` location, or validation failure | `422` |
+| Unknown port code | `422` `location.port_not_found` |
+| `If-Match` sent and stale | `412` |
+
+**Postconditions:** the vessel's current location is updated; the change is in its position log and appears in the history of its in-transit cargo (UC-08).
+
+---
+
+## UC-03 Delete a vessel
+
+- **Actor:** `fleet_admin` or `admin`
+- **Permission:** `vessels:delete`
+- **Goal:** remove a ship registered by mistake or retired with no history
+- **Requirements:** FR-06, FR-26
+- **Preconditions:** the vessel exists; the client has its current `ETag`
+
+**Main flow**
+1. Client sends `DELETE /vessels/{id}` with `If-Match`.
+2. The system checks the version and deletes the vessel and its position log.
+3. The system returns `204`.
+
+**Errors**
+
+| When | Result |
+|---|---|
+| Vessel not found | `404` |
+| No `If-Match` / stale version | `428` / `412` |
+| A cargo or a tracking entry references the vessel | `409` `vessel.in_use` |
+
+**Postconditions:** the vessel and its positions are gone; nothing referenced them.
+
+---
+
+## UC-04 Create a cargo
+
+- **Actor:** `operator` or `admin`
+- **Permission:** `cargoes:write`
+- **Goal:** register goods to be shipped on a vessel
+- **Requirements:** FR-07, FR-08, FR-14, FR-24, FR-27
+- **Preconditions:** the target vessel exists
+
+**Main flow**
+1. Client sends `POST /cargoes` with `description`, `weight_tonnes`, `vessel_id` (optionally `Idempotency-Key`).
+2. The system validates the input.
+3. In one transaction, the system locks the vessel row and checks that the vessel's non-delivered load plus this weight stays within capacity.
+4. The system creates the cargo as `pending` (version 1) and a `created` tracking entry at the vessel's current location.
+5. The system returns `201` with the cargo, `Location` and `ETag: "1"`.
+
+**Alternate flows**
+- 1a. Idempotent retry → as in UC-01 (alternate 1a and the idempotency errors).
+- 3a. Two creates race for the last capacity of a vessel → the vessel lock serialises them; the second sees the first's weight and may fail with `422`.
+
+**Errors**
+
+| When | Result |
+|---|---|
+| Validation failure | `422` |
+| `vessel_id` doesn't exist | `422` `cargo.vessel_not_found` |
+| Weight over the vessel's remaining capacity | `422` `vessel.over_capacity` |
+
+**Postconditions:** the cargo exists as `pending`; its history starts with one `created` entry.
+
+---
+
+## UC-05 Change a cargo's status
+
+- **Actor:** `tracker`, `operator` or `admin`
+- **Permission:** `cargoes:status`
+- **Goal:** record that a cargo left (`in_transit`) or arrived (`delivered`)
+- **Requirements:** FR-12, FR-13, FR-19, FR-26
+- **Preconditions:** the cargo exists; the client has its current `ETag`
+
+**Main flow**
+1. Client sends `PATCH /cargoes/{id}/status` with `{"status": "in_transit"}` and `If-Match`.
+2. The system validates the value.
+3. In one transaction, the system locks the cargo, checks the version and the transition (forward only).
+4. The system updates the status (version + 1), writes a `status_change` tracking entry at the vessel's current location, and writes an outbox event `{event_id, cargo_id, old_status, new_status, occurred_at}`.
+5. The system returns `200` with the cargo and the new `ETag`.
+6. Later, the event goes to Kafka and into `cargo_events` (UC-10).
+
+**Alternate flows**
+- 5a. The response is lost and the client retries with the old `ETag` → `412`; the client does `GET /cargoes/{id}`, sees the new status and stops.
+
+**Errors**
+
+| When | Result |
+|---|---|
+| Cargo not found | `404` |
+| Unknown status value | `422` |
+| No `If-Match` / stale version | `428` / `412` |
+| Transition not allowed (backwards, skipping a step, same status, or from `delivered`) | `409` `cargo.invalid_transition` |
+
+**Postconditions:** status, history and outbox agree; nothing is saved if any part fails.
+
+---
+
+## UC-06 Edit a cargo (description, weight, reassignment)
+
+- **Actor:** `operator` or `admin`
+- **Permission:** `cargoes:write`
+- **Goal:** correct a cargo's details or move it to another ship before departure
+- **Requirements:** FR-11, FR-14, FR-26
+- **Preconditions:** the cargo exists; the client has its current `ETag`
+
+**Main flow**
+1. Client sends `PATCH /cargoes/{id}` with `If-Match` and any of `description`, `weight_tonnes`, `vessel_id`.
+2. The system validates the input.
+3. In one transaction, the system locks the cargo and checks the version and which fields its status allows.
+4. If weight or vessel changes, the system locks the (new) vessel and checks its capacity.
+5. The system saves the cargo (version + 1) and returns `200` with the new `ETag`.
+
+**Errors**
+
+| When | Result |
+|---|---|
+| Cargo not found | `404` |
+| Validation failure | `422` |
+| No `If-Match` / stale version | `428` / `412` |
+| Weight or vessel change when not `pending` | `409` `cargo.not_editable` |
+| Description change when `delivered` | `409` `cargo.not_editable` |
+| New vessel doesn't exist | `422` `cargo.vessel_not_found` |
+| Over capacity on the (new) vessel | `422` `vessel.over_capacity` |
+
+**Postconditions:** the cargo is updated; earlier tracking entries still show the vessel that carried it at the time.
+
+---
+
+## UC-07 Add a tracking entry
+
+- **Actor:** `tracker`, `operator` or `admin` (for example a port or carrier system reporting a movement)
+- **Permission:** `tracking:write`
+- **Goal:** record where a cargo is now
+- **Requirements:** FR-16, FR-18, FR-27
+- **Preconditions:** the cargo exists and is not `delivered`
+
+**Main flow**
+1. Client sends `POST /cargoes/{id}/tracking` with `location` (required) and optional `note` (optionally `Idempotency-Key`).
+2. The system validates the input.
+3. The system adds an entry with `source = manual`, the cargo's current status and vessel, and `recorded_at = now`.
+4. The system returns `201` with the entry.
+
+**Errors**
+
+| When | Result |
+|---|---|
+| Cargo not found | `404` |
+| Validation failure | `422` |
+| Missing location | `422` |
+| Unknown port code | `422` `location.port_not_found` |
+| Cargo is `delivered` | `409` `tracking.cargo_delivered` |
+| Idempotency errors | as in UC-01 |
+
+**Postconditions:** the history has one more entry; no earlier entry changed.
+
+---
+
+## UC-08 Read a cargo's movement history
+
+- **Actor:** any API role
+- **Permission:** `tracking:read`
+- **Goal:** see everything that happened to a cargo, in order
+- **Requirements:** FR-17, FR-28
+- **Preconditions:** the cargo exists
+
+**Main flow**
+1. Client sends `GET /cargoes/{id}/tracking?limit=20`.
+2. The system reads the cargo's tracking entries and, for the time the cargo was `in_transit`, its vessel's positions.
+3. The system returns `200` with `{data: [...], next_cursor}`, oldest first; each item has a `source` (`created`, `manual`, `status_change`, `vessel_position`) and a `location` (`null` on an automatic entry written while the vessel had no location).
+4. Client repeats with `cursor=<next_cursor>` until `next_cursor` is `null`.
+
+**Errors**
+
+| When | Result |
+|---|---|
+| Cargo not found | `404` |
+| Invalid `limit` or `cursor` | `400` |
+
+**Postconditions:** none (read only).
+
+---
+
+## UC-09 Retry a request safely
+
+- **Actor:** any API role allowed to make the original POST
+- **Permission:** the original route's permission, checked again on every retry
+- **Goal:** retry a POST after a timeout or network error without creating a duplicate
+- **Requirements:** FR-27
+- **Preconditions:** the first attempt was sent with an `Idempotency-Key`
+
+**Main flow**
+1. Client sends the same POST with the same key and the same body.
+2. The system finds the key for this client and path, with the same body hash, not expired.
+3. The system returns the stored response (status, `Location`, `ETag`, body) without running the operation again.
+
+**Alternate flows**
+- 2a. The first attempt failed (4xx/5xx) or never committed → no key is stored; the retry runs as a new request.
+- 2b. The first attempt is still running → the retry waits up to 2 s; if the first finishes, the stored response is returned; otherwise `409` `idempotency.in_progress` + `Retry-After`.
+- 2c. The key expired (over 24 h) → the retry runs as a new request.
+
+**Errors**
+
+| When | Result |
+|---|---|
+| Same key, different body | `422` `idempotency.key_reused` |
+| Key longer than 255 characters or not printable ASCII | `400` |
+
+**Postconditions:** at most one resource exists per client, path and key.
+
+---
+
+## UC-10 Process a cargo status event
+
+- **Actors:** outbox relay, event consumer
+- **Goal:** publish each status change and record it in the audit table
+- **Requirements:** FR-19, FR-20, FR-21, FR-22
+- **Preconditions:** UC-05 wrote an outbox event
+
+**Main flow**
+1. The relay (holding the advisory lock) reads unpublished outbox rows in order.
+2. The relay publishes each to `cargo.status_changed`, keyed by `cargo_id`.
+3. After Kafka acknowledges, the relay marks the rows published.
+4. The consumer receives the event, logs it and inserts it into `cargo_events`.
+5. After the insert commits, the consumer commits the Kafka offset.
+
+**Alternate flows**
+- 2a. Kafka is down → rows stay unpublished; the relay retries; nothing is lost (outbox lag rises on the dashboard).
+- 3a. The relay crashes after publishing but before marking → the event is published again; step 4 ignores the duplicate by `event_id`.
+- 4a. Duplicate delivery → the insert does nothing; the offset is committed.
+- 4b. Database error → the consumer retries with backoff and doesn't commit the offset.
+- 4c. Message can't be parsed → it goes to the dead-letter topic and the offset is committed.
+- 1a. Another worker replica is running → it doesn't hold the lock and waits; it takes over if the active relay stops.
+
+**Postconditions:** exactly one `cargo_events` row per status change.
+
+---
+
+## UC-11 Issue, rotate and revoke an API key
+
+- **Actor:** Operator (person), on the command line; not an HTTP endpoint (Q23)
+- **Goal:** let a system call the API with the right role, replace its key before it expires, and cut off a leaked key
+- **Requirements:** FR-23, FR-32, FR-33, NFR-14
+- **Preconditions:** access to the `api` binary (container or local) and the database
+
+**Main flow (new client)**
+1. Operator runs `api client create --name santos-port --role tracker`.
+2. Operator runs `api key issue --client santos-port --ttl 90d`.
+3. The system generates a 12-character `key_id` and a 32-byte random secret, stores the SHA-256 hash with `expires_at`, and prints `gf_live_<key_id>_<secret><checksum>` once.
+4. Within `AUTH_REFRESH_INTERVAL`, every API replica loads the new key; the client can call the API.
+
+**Alternate flows**
+- **Rotate:** the operator issues a second key for the same client, the client switches to it, then the operator revokes the old one. Both keys work in between; idempotency records follow the client, so retries still match.
+- **Revoke:** `api key revoke <key_id>` sets `revoked_at`; the key gets `401` on every replica within one refresh interval.
+- **Disable a client:** setting `disabled_at` cuts all its keys at the next reload.
+- **Expiry:** from 14 days before `expires_at`, responses carry `X-API-Key-Expires-At`; at `expires_at` the key gets `401` immediately (checked in memory on every request).
+- **Is the old key still used?** `last_used_at` shows it before the operator revokes.
+
+**Errors**
+
+| When | Result |
+|---|---|
+| Unknown role or client name already used | CLI exits non-zero with a message; nothing written |
+| `--ttl` over 90 days | CLI exits non-zero |
+| Unknown `key_id` on revoke | CLI exits non-zero |
+| Database unreachable | CLI exits non-zero; running APIs keep their last key snapshot |
+
+**Postconditions:** the key exists only as a hash; the plain key was shown once.
+
+---
+
+## Traceability: requirements → use cases
+
+| Requirement | Use cases |
+|---|---|
+| FR-01 | UC-01 |
+| FR-02, FR-03 | UC-02 (read before update); also plain `GET /vessels`, `GET /vessels/{id}` |
+| FR-04 | UC-02, UC-12 |
+| FR-05 | UC-12 |
+| FR-06 | UC-03 |
+| FR-07, FR-08 | UC-04 |
+| FR-09, FR-10 | UC-05, UC-06 (read before write); also plain `GET /cargoes`, `GET /cargoes/{id}` |
+| FR-11 | UC-06 |
+| FR-12, FR-13 | UC-05 |
+| FR-14 | UC-02, UC-04, UC-06 |
+| FR-15 | No delete endpoint for cargo (checked: `DELETE /cargoes/{id}` → `405`) |
+| FR-16 | UC-07 |
+| FR-17 | UC-08 |
+| FR-18 | UC-07 (postcondition), checked in integration tests |
+| FR-19 – FR-22 | UC-10 |
+| FR-23 – FR-26, FR-28 | Common table + every UC |
+| FR-27 | UC-01, UC-04, UC-07, UC-09 |
+| FR-29, FR-30 | Operator ([`roles.md`](roles.md)) |
+| FR-32 | Common table + the "Permission" line of every UC |
+| FR-33 | UC-11 |
+| FR-31 | Plain `GET /ports` (read before UC-01, UC-02, UC-07) |

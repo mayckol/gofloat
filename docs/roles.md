@@ -1,0 +1,130 @@
+# gofloat: Roles
+
+Who acts on the system, why, and what each one is allowed to do. Requirements ([`requirements.md`](requirements.md)) and use cases ([`use-cases.md`](use-cases.md)) name these roles as their actors.
+
+The challenge names no roles. API callers get one of **five roles** (Q22 in [`decisions.md`](decisions.md)); the other roles below are system processes and the person who runs the system, not API permissions. Data is shared: roles limit what a client can **do**, not what it can **see**.
+
+**Diagrams:**
+- [How a request gets in](assets/diagrams/auth-request-flow.html): the four checks in order (within limits? who are you? may you? do the work), what each one uses (key snapshot, role map, Postgres) and the error it returns when it says no.
+- [Life of an API key](assets/diagrams/auth-key-lifecycle.html): create, use (allowed and forbidden), rotate with two keys, revoke.
+
+---
+
+## Summary
+
+| Role | Kind | Purpose | Reaches the system through |
+|---|---|---|---|
+| `viewer` | API client | Reads vessels, cargoes, history and ports | HTTP API via nginx, with an API key |
+| `tracker` | API client | Reports movements: vessel locations, cargo status, tracking entries | HTTP API |
+| `operator` | API client | Books and manages cargo through its whole life | HTTP API |
+| `fleet_admin` | API client | Manages the fleet: registers, edits, moves and removes vessels | HTTP API |
+| `admin` | API client | Everything an API client can do (demo, support) | HTTP API |
+| Outbox relay | Internal process (worker) | Publishes cargo status events from the database to Kafka | Postgres + Kafka |
+| Event consumer | Internal process (worker) | Records published events in the audit table | Kafka + Postgres |
+| Maintenance job | Internal process (worker) | Removes expired idempotency records | Postgres |
+| Operator (person) | Person | Runs and configures the system; issues and revokes API keys | Docker Compose, `make`, CLI subcommands, Grafana/Jaeger |
+
+---
+
+## API client roles
+
+Every API client is a row in `api_clients` with exactly one role, and holds one or more keys (`X-API-Key: gf_<env>_<key_id>_<secret><checksum>`, for example `gf_live_…`). Keys identify systems, not people; if people ever log in, they get a separate login path (Q25). Why keys and not JWT: see [`decisions.md`](decisions.md#why-api-keys-and-not-jwt). Every route requires a permission; reads too (default deny). The full permission → route table is in [`decisions.md`](decisions.md#roles-and-permissions).
+
+| Permission | viewer | tracker | operator | fleet_admin | admin |
+|---|---|---|---|---|---|
+| `vessels:read`, `cargoes:read`, `tracking:read`, `ports:read` | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `vessels:write` (create; edit name, capacity) | | | | ✓ | ✓ |
+| `vessels:location` (report a vessel's position) | | ✓ | | ✓ | ✓ |
+| `vessels:delete` | | | | ✓ | ✓ |
+| `cargoes:write` (create; edit description, weight, vessel) | | | ✓ | | ✓ |
+| `cargoes:status` (pending → in transit → delivered) | | ✓ | ✓ | | ✓ |
+| `tracking:write` (add a tracking entry) | | ✓ | ✓ | | ✓ |
+
+### viewer
+- **Typical client:** a dashboard or a customer portal.
+- **Purpose:** look things up without any risk of changing them.
+- **Can:** read vessels, cargoes, tracking history, ports.
+- **Cannot:** any write (`403`).
+
+### tracker
+- **Typical client:** a port system, a carrier system, an AIS feed.
+- **Purpose:** report what physically happens: a ship moved, a cargo left or arrived, a cargo was seen somewhere.
+- **Can:** everything `viewer` can; `PUT /vessels/{id}/location`; change cargo status (including marking it delivered, which is final and emits an event); add tracking entries.
+- **Cannot:** create, edit or delete vessels; create or edit cargo.
+
+### operator
+- **Typical client:** the booking or operations system.
+- **Purpose:** own the cargo's commercial life: register it, correct it, assign it to a vessel, move its status.
+- **Can:** everything `viewer` can; create and edit cargo; change cargo status; add tracking entries.
+- **Cannot:** create, edit, move or delete vessels.
+
+### fleet_admin
+- **Typical client:** the fleet management system.
+- **Purpose:** keep the fleet register correct.
+- **Can:** everything `viewer` can; create and edit vessels; report vessel locations; delete vessels (only when nothing references them).
+- **Cannot:** create or edit cargo, change cargo status, add tracking entries.
+
+### admin
+- **Typical client:** the demo key, support staff.
+- **Purpose:** do anything an API client can, for demos and fixes.
+- **Can:** every permission.
+
+### Common to all API roles
+- **Cannot:** delete cargo or tracking entries, edit history, move a status backwards (nobody can, by design); reach `/metrics` or any internal service; manage keys (that is the operator person's CLI).
+- **Identity:** each request is tied to a client name, role and `key_id`, written to every log line. Idempotency records belong to the client, so they survive key rotation.
+- **Limits:** per-key and per-IP rate limits at nginx (`429`).
+- **Errors:** an invalid, revoked or expired key gets one generic `401`; a missing permission gets `403 auth.forbidden`.
+
+---
+
+## Outbox relay
+
+**Who:** a loop inside the `worker` process. Only one relay is active at a time (it holds a Postgres advisory lock); other worker replicas wait as stand-ins.
+
+**Purpose:** make sure every cargo status change reaches Kafka at least once and in order per cargo, even if Kafka was down when the change happened.
+
+**Can:** read unpublished `outbox` rows, publish them to `cargo.status_changed`, mark them published.
+
+**Cannot:** change business data (cargoes, vessels, tracking).
+
+---
+
+## Event consumer
+
+**Who:** a Kafka consumer group inside the `worker` process.
+
+**Purpose:** fulfil the challenge's bonus: listen for status events, log them, and store them in `cargo_events`.
+
+**Can:** insert into `cargo_events` (duplicates ignored by `event_id`), commit Kafka offsets, send unreadable messages to the dead-letter topic.
+
+**Cannot:** change business data.
+
+---
+
+## Maintenance job
+
+**Who:** a periodic job inside the `worker` process.
+
+**Purpose:** keep the `idempotency_keys` table small by deleting expired rows. Correctness never depends on it: an expired row is already treated as absent.
+
+**Can:** delete expired `idempotency_keys` rows. Nothing else.
+
+---
+
+## Operator (person)
+
+**Who:** the developer or evaluator running the stack.
+
+**Purpose:** start, configure, inspect and stop the system, and control who can call the API.
+
+**Does:**
+- `make docker-run` / `make docker-run-obs` / `make docker-down`
+- Sets `.env` (database, Kafka, limits, `AUTH_REFRESH_INTERVAL`)
+- Runs migrations and seed (automatic in compose; `make migrate-up`, `make seed` locally). The seed creates one demo client per role with fixed demo keys, documented in `.env.example` and the README
+- Manages API access with CLI subcommands (UC-11):
+  - `api client create --name <name> --role <role>`
+  - `api key issue --client <name> --ttl <duration>` (default and maximum 90 days; the key is printed once and never stored in clear)
+  - `api key revoke <key_id>`
+- Watches Grafana dashboards and Jaeger traces; reads structured logs
+
+**Has no API role:** to call the API, the operator uses a key like any API client.

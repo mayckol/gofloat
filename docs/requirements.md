@@ -1,0 +1,162 @@
+# gofloat: Requirements
+
+Functional (FR) and non-functional (NFR) requirements of the logistics API. Each requirement has an ID that use cases ([`use-cases.md`](use-cases.md)), test cases and the roadmap refer to.
+
+- **Source** says where a requirement comes from: `Challenge` (the original brief) or a decision/assumption ID from [`decisions.md`](decisions.md).
+- **Worst case** says what goes wrong for the business if the requirement breaks; it ranks what to test hardest.
+- Actors are defined in [`roles.md`](roles.md); entities and their fields in [`entities.md`](entities.md).
+
+---
+
+## Functional requirements
+
+### Vessels
+
+| ID | Requirement | Source | Worst case if it breaks |
+|---|---|---|---|
+| FR-01 | An API client can register a vessel with name, capacity in tonnes and an optional location (coordinates, a port code, or both). The response is `201` with `Location` and `ETag`. | Q1 | Vessels can't be added, so no cargo can be created |
+| FR-02 | An API client can list vessels, paginated by cursor. | Q1, Q11 | Clients can't find a vessel to assign cargo to |
+| FR-03 | An API client can get one vessel's details: name, capacity, current location. | Challenge | The core "vessel details" requirement fails |
+| FR-04 | An API client can update a vessel's name and capacity (`PATCH /vessels/{id}`) and, separately, its location (`PUT /vessels/{id}/location`, Q24), sending `If-Match`. A capacity below the weight the vessel currently carries is rejected. | Q1, Q13, A5 | A vessel ends up carrying more than its capacity, or two editors overwrite each other |
+| FR-05 | Every vessel location change appends a position to the vessel's position log, in the same transaction. A change is any difference in latitude, longitude or port code. Past positions are never changed. | Q19 | Where a ship was is lost, and cargo history has gaps |
+| FR-06 | An API client can delete a vessel only when no cargo and no tracking entry references it; otherwise `409`. | A3 | Cargo or history points at a vessel that no longer exists |
+
+### Ports
+
+| ID | Requirement | Source | Worst case if it breaks |
+|---|---|---|---|
+| FR-31 | An API client can list the known ports (code, name, coordinates), sorted by code. Ports are read-only. | Q21 | Clients can't find a valid port code |
+
+### Cargoes
+
+| ID | Requirement | Source | Worst case if it breaks |
+|---|---|---|---|
+| FR-07 | An API client can create a cargo with description, weight in tonnes and an existing vessel. It starts as `pending`. The response is `201` with `Location` and `ETag`. | Challenge, Q4 | Cargo can't be registered |
+| FR-08 | Creating a cargo writes a `created` tracking entry at the vessel's current location, in the same transaction. | Q2 | History has no starting point |
+| FR-09 | An API client can list cargoes, filtered by status and/or vessel, paginated by cursor. | Challenge, Q11 | Clients can't see what is pending or on a ship |
+| FR-10 | An API client can get one cargo, including its status and vessel. | Challenge | The core "retrieve cargo" requirement fails |
+| FR-11 | An API client can update a cargo's description (until delivered) and its weight and vessel (only while `pending`), sending `If-Match`. | Q4, A10 | Delivered records change after the fact |
+| FR-12 | An API client can change a cargo's status, forward only: `pending → in_transit → delivered`, sending `If-Match`. Any other transition is `409`. | Challenge, Q3 | A delivered cargo goes back to pending; the audit trail lies |
+| FR-13 | A status change writes, in one transaction: the new status, a `status_change` tracking entry and an outbox event. Either all three are saved or none. | Q2, Q8 | Status and history disagree, or an event is lost |
+| FR-14 | The total weight of non-delivered cargo on a vessel never exceeds its capacity. Checked on cargo create, reassignment, weight change and vessel capacity decrease, safely under concurrent requests. | A5 | A ship is overloaded on paper |
+| FR-15 | Cargo cannot be deleted. | A3 | Audit history disappears |
+
+### Tracking
+
+| ID | Requirement | Source | Worst case if it breaks |
+|---|---|---|---|
+| FR-16 | An API client can add a manual tracking entry (location required: coordinates, a port code or both, where a port-only location takes the port's coordinates; optional note) to a cargo that is not delivered. The vessel and status at that moment are recorded automatically; `recorded_at` is set by the server. | Q2, A7, A9 | Movements can't be reported |
+| FR-17 | An API client can read a cargo's complete movement history: its tracking entries plus its vessel's positions while the cargo was `in_transit`, oldest first, paginated. Every item carries the same `location` object. | Challenge, Q19 | The core "tracking history" requirement fails |
+| FR-18 | Tracking entries can never be changed or deleted, not even with direct SQL. | Challenge, A4 | History can be rewritten; the audit requirement fails |
+
+### Events (bonus)
+
+| ID | Requirement | Source | Worst case if it breaks |
+|---|---|---|---|
+| FR-19 | Every cargo status change produces one event `{event_id, cargo_id, old_status, new_status, occurred_at}` published to Kafka topic `cargo.status_changed`, keyed by cargo. | Challenge, Q7 | Downstream systems never learn about changes |
+| FR-20 | No event is lost when Kafka is down: it is published once Kafka is back. Events of one cargo are published in the order they happened. | Q8 | Missing or out-of-order events |
+| FR-21 | A background consumer logs each event and stores it in `cargo_events` exactly once, even if Kafka delivers it twice. | Challenge | Duplicate or missing audit rows |
+| FR-22 | A message the consumer can never process goes to a dead-letter topic; a database error is retried without losing the message. | Q8 | One bad message blocks all events, or a DB outage loses events |
+
+### Cross-cutting API behaviour
+
+| ID | Requirement | Source | Worst case if it breaks |
+|---|---|---|---|
+| FR-23 | Every endpoint except `/livez`, `/readyz` and `/docs` requires a valid key (`X-API-Key: gf_<env>_<key_id>_<secret><checksum>`): well-formed with a valid checksum, known, not revoked, not expired, its client not disabled. Otherwise one generic `401` with `WWW-Authenticate: ApiKey realm="gofloat"`; the specific reason is only logged. Unknown paths under `/api/v1` also return `401` to unauthenticated callers, not `404`. | Q15, A8 | Anyone can change data |
+| FR-32 | Every route requires a permission (reads included); a key whose role lacks it gets `403 auth.forbidden`, checked before the body, `If-Match` or idempotency key is looked at. Roles and permissions as in [`roles.md`](roles.md). | Q22 | A read-only client changes data, or a port system deletes ships |
+| FR-33 | Keys expire (at most 90 days), can be rotated with overlap and revoked, without restarting the API. A new or revoked key takes effect on every replica within `AUTH_REFRESH_INTERVAL` (10 s); expiry is exact. A replica whose key snapshot is older than `AUTH_MAX_SNAPSHOT_AGE` (5 min) reports not ready. Within 14 days of expiry, responses carry `X-API-Key-Expires-At`. | Q15, Q23 | A leaked key works forever, or a partner is cut off without warning |
+| FR-24 | Input is validated against the rules below; malformed JSON or unknown fields → `400`, rule violations → `422` with a per-field error list. | Challenge | Bad data reaches the database |
+| FR-25 | Every response is JSON: resources as objects, lists as `{data, next_cursor}`, errors as `application/problem+json` with a stable `code`. Errors from nginx use the same format. | Challenge, A2 | Clients can't parse errors reliably |
+| FR-26 | Versioned resources (vessel, cargo) return an `ETag`; writes require `If-Match` (`428` if missing, `412` if stale). | Q13 | Lost updates between concurrent clients |
+| FR-27 | A POST with an `Idempotency-Key` is executed at most once per client, path and key for 24 h; retries get the stored response; the same key with a different body is `422`; a retry while the first is still running is `409`. | Q16 | Retries create duplicate cargo |
+| FR-28 | Lists use cursor pagination: `limit` 1–100 (default 20) and an opaque `cursor`. | Q11 | Unbounded responses; slow pages |
+| FR-29 | The API is documented in OpenAPI 3.1 and served with Swagger UI at `/docs`. | Q11, Challenge | Evaluators and clients can't discover the API |
+| FR-30 | `/livez` reports the process is up; `/readyz` reports whether its dependencies are reachable and turns `503` during shutdown. | Q14 | Traffic goes to an instance that can't serve it |
+
+### Validation rules
+
+| Field | Rule |
+|---|---|
+| `vessel.name` | Required, 1–100 characters after trimming, unique ignoring case (A11) |
+| `vessel.capacity_tonnes` | Required, number > 0 and ≤ 1,000,000, up to 3 decimals |
+| `location` | Object; must contain coordinates, a `port_code`, or both; `null` is rejected (`422`); on PATCH it replaces the whole location |
+| `location.latitude` / `location.longitude` | −90..90 / −180..180, both present or both absent, up to 6 decimals (A6) |
+| `location.port_code` | 5-character uppercase UN/LOCODE that exists in `ports` (`422 location.port_not_found` otherwise) |
+| `tracking.location` | Required on manual tracking entries |
+| `cargo.description` | Required, 1–500 characters after trimming |
+| `cargo.weight_tonnes` | Required, number > 0, up to 3 decimals |
+| `cargo.vessel_id` | Required, UUID of an existing vessel (`422` if it doesn't exist) |
+| `status` | One of `pending`, `in_transit`, `delivered` |
+| `tracking.note` | Optional, ≤ 500 characters |
+| `Idempotency-Key` | Optional, 1–255 printable ASCII characters |
+| `If-Match` | A quoted version, e.g. `"3"` |
+| `X-API-Key` | `gf_` + `live` or `test` + `_` + 12 base62 `key_id` + `_` + 43 base62 secret + 6 base62 CRC32 checksum; anything else, or a wrong checksum, is `401` without any lookup |
+| `limit` | Integer 1–100 |
+| Request body | ≤ 1 MiB (`413`) |
+
+---
+
+## Non-functional requirements
+
+Each NFR names how it is checked; the wave that delivers it is in [`roadmap.md`](roadmap.md).
+
+### Architecture and code
+
+| ID | Requirement | Checked by |
+|---|---|---|
+| NFR-01 | Layered, modular code: handlers, services, repositories, models per domain package; layers depend only downward through interfaces. | Review; packages import no layer above them |
+| NFR-02 | Idiomatic Go on the latest release; errors wrapped with `%w` and sentinel errors per layer (Q20); `gofmt`, `go vet` and `golangci-lint` clean. | `make lint` in every wave |
+| NFR-03 | Dependencies managed with Go modules; SQL access generated by sqlc. | `go mod verify`, `make sqlc` leaves no diff |
+
+### Data integrity
+
+| ID | Requirement | Checked by |
+|---|---|---|
+| NFR-04 | Integrity is enforced by the database, not only by code: foreign keys, CHECK constraints, enum types, unique indexes, add-only triggers. | Integration tests that bypass the service and hit the constraint |
+| NFR-05 | Every schema change is a versioned migration with a working `down`. | Migration up/down/up test |
+| NFR-06 | Timestamps are stored and returned in UTC (RFC 3339); IDs are UUIDv7. | Unit + e2e tests |
+
+### Reliability and scale
+
+| ID | Requirement | Checked by |
+|---|---|---|
+| NFR-07 | API instances keep no state between requests; any request can go to any replica. | e2e through nginx with 2 replicas |
+| NFR-08 | Graceful shutdown: on SIGTERM an instance stops taking new requests and finishes in-flight ones within 15 s. | Shutdown test; stopping a replica under load (Wave 1.3, 3.2) |
+| NFR-09 | One API replica going down causes no client errors beyond the requests it was serving. | Wave 1.3 and 3.2 checks |
+| NFR-10 | Overload protection: per-key and per-IP rate limits (`429`) and a per-instance in-flight limit (`503` + `Retry-After`). | k6 scenarios (Wave 3.2) |
+| NFR-11 | Events are delivered at least once to Kafka and stored exactly once in `cargo_events`, in order per cargo. | Kafka-down test (Wave 2.5) |
+
+### Performance (sized on the assumptions in `decisions.md`)
+
+| ID | Requirement | Checked by |
+|---|---|---|
+| NFR-12 | Reads: p95 under 100 ms at about 200 requests/s across the stack on a developer machine. Informational, not a gate. | k6 report (Wave 3.2) |
+| NFR-13 | Every list and history query uses an index and is bounded by pagination (no unbounded scans). | `EXPLAIN` checks in integration tests for the list queries |
+
+### Security
+
+| ID | Requirement | Checked by |
+|---|---|---|
+| NFR-14 | Key secrets are random (32 bytes from a CSPRNG), stored only as SHA-256 hashes, shown once at issue, compared in constant time and never logged; logs show the client name, role and `key_id`. | Unit test; log review |
+| NFR-25 | Authentication adds no database query per request, for valid and unknown keys alike (in-memory snapshot, Q15). | Unit test counting store calls; integration: 1,000 requests with random key ids cause no queries |
+| NFR-26 | Authentication is behind an `Authenticator` / `KeyStore` seam, so a per-key cache or a JWT login for people can be added without touching handlers or authorization (Q25). | Review; a unit test runs authorization with a fake `Authenticator` |
+| NFR-15 | Containers run as non-root on a minimal (distroless) image; secrets come only from env. | Dockerfile review; `docker inspect` |
+| NFR-16 | `/metrics` and internal services are not reachable from outside the compose network. | e2e: `GET /metrics` through nginx is refused |
+| NFR-17 | Internal error details never reach the client; a `500` has a generic message and the request ID. | Unit test on the error writer |
+
+### Observability
+
+| ID | Requirement | Checked by |
+|---|---|---|
+| NFR-18 | Structured JSON logs (zap) with `request_id`, client name, `trace_id`, `span_id` on every line written while serving a request. | Unit test on the logging middleware |
+| NFR-19 | Traces cover HTTP → database → Kafka → consumer in one trace. | Jaeger check (Wave 2.5) |
+| NFR-20 | Metrics: request rate, errors and latency per route; rejections by reason; outbox lag; consumer lag. Shown on a Grafana dashboard. | Grafana check (Waves 1.5, 3.2) |
+
+### Delivery and testing
+
+| ID | Requirement | Checked by |
+|---|---|---|
+| NFR-21 | `make docker-run` starts the full stack from a clean machine with one command; the API answers at `http://localhost:8080`. | Clean-machine run (Wave 3.1) |
+| NFR-22 | Unit tests (services, handlers with mocks), integration tests (repositories against a real Postgres) and e2e tests (against `docker-compose.test.yml`). | `make test` |
+| NFR-23 | At least 80% coverage of `internal/` (generated code and mocks excluded), from unit + integration tests. | `make cover` |
+| NFR-24 | README with local and Docker setup, API examples (request and response) and design decisions. | Wave 3.1 review |

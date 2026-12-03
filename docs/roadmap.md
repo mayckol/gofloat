@@ -1,0 +1,243 @@
+# gofloat: Roadmap
+
+Logistics API for a company that ships cargo on vessels: cargoes, vessels and the movement history of each cargo.
+Built in Go, on PostgreSQL and Kafka, run with Docker.
+
+Status: **planning**. No feature code yet. Each wave ends with a review gate: the owner reviews and validates it before the next wave starts.
+
+---
+
+## How to read this file
+
+| Phase | Goal | Output |
+|---|---|---|
+| 0 | Specify | Requirements, use cases and diagrams in `docs/` |
+| 1 | Bootstrap | A running, observable, tested skeleton with no business logic |
+| 2 | Features | Vessels, cargoes, tracking, idempotency, events, in waves |
+| 3 | Delivery | README, coverage gate, load checks |
+
+Rules for every wave:
+
+- One wave is one pull request. It must build, pass lint, and pass unit + integration tests before review.
+- Each wave lists its **Done when** checks. The owner runs them at the review gate.
+- Nothing from a later wave starts before the current gate is approved.
+- Rollback for any wave: revert its pull request. The project has no feature flags; each migration ships with a working `down`.
+- The compose file grows wave by wave: each wave adds only the services it needs.
+
+---
+
+## Decisions
+
+All decisions, conventions and assumptions behind this roadmap live in [`decisions.md`](decisions.md), together with the information the challenge did not give us and the gaps found in its requirements. Waves refer to them by ID (Q1…, A1…).
+
+---
+
+## Phase 0: Specification
+
+Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** (standalone HTML with dark and light themes, exportable to SVG). A Mermaid copy of the ERD and of the status-change sequence also goes in the README (Wave 3.1).
+
+### Wave 0.1: Requirements, roles, entities and use cases
+- [x] `docs/requirements.md`: FR-01…FR-33 (each with source and "worst case if it breaks"), validation rules per field, NFR-01…NFR-25 (each with how it is checked)
+- [x] `docs/roles.md`: five API roles (viewer, tracker, operator, fleet_admin, admin) with the permission matrix, plus outbox relay, event consumer, maintenance job, operator person (purpose, can, cannot)
+- [x] `docs/entities.md`: Vessel, VesselPosition, Cargo, TrackingEntry, CargoEvent, OutboxMessage, IdempotencyKey, Port, ApiClient, ApiKey (purpose, fields, rules, lifecycle, who writes)
+- [x] `docs/use-cases.md`: UC-01…UC-12 (actor, preconditions, main flow, alternate and error flows with HTTP codes) + traceability FR → UC
+- [ ] `docs/test-cases.md`: for each FR, the test cases and the bug each one would catch
+- [ ] `docs/api.md`: endpoint table (draft of the OpenAPI spec)
+
+**Done when:** every FR has at least one use case, one test case and a "worst case if this breaks" line; every use case lists its error flows and HTTP codes.
+
+### Wave 0.2: Diagrams (archify)
+- [ ] `docs/diagrams/context.html`: system context (client → nginx → api-1/api-2 → Postgres; worker → Postgres / Kafka)
+- [ ] `docs/diagrams/erd.html`: ports, vessels, vessel_positions, cargoes, tracking_entries, idempotency_keys, outbox, cargo_events
+- [ ] `docs/diagrams/cargo-status.html`: state machine pending → in_transit → delivered
+- [ ] `docs/diagrams/seq-status-change.html`: PATCH status → transaction (cargo + tracking + outbox) → relay → Kafka → consumer → cargo_events
+- [ ] `docs/diagrams/seq-idempotent-post.html`: first request, concurrent duplicate (waits, then 409), replay, body mismatch, expired key
+- [ ] `docs/diagrams/deployment.html`: compose services, profiles, ports, networks, health dependencies
+- [ ] `docs/index.md` linking all Phase 0 documents
+
+**Done when:** the diagrams match [`decisions.md`](decisions.md) and open from `docs/index.md`.
+
+---
+
+## Phase 1: Bootstrap (no business logic)
+
+### Wave 1.1: Layout, config, logging, test tooling
+- [ ] Fix the module path to `github.com/mayckol/gofloat` (drop `.git`); remove the `cmd/gofloat` stub
+- [ ] Folder structure (empty folders get a `.gitkeep`):
+  ```
+  cmd/api/            # HTTP server (+ `healthcheck` subcommand)
+  cmd/worker/         # outbox relay + Kafka consumer + cleanup jobs
+  internal/config/    # env parsing + validation
+  internal/apperr/    # shared error kinds and *apperr.Error
+  internal/platform/  # logger, telemetry, postgres, kafka, httpserver, health
+  internal/http/      # router, middleware, Handle adapter, problem+json, decode, pagination
+  internal/cargo/     # model, service, repository, handler
+  internal/vessel/
+  internal/tracking/
+  internal/idempotency/
+  internal/event/     # outbox, relay, consumer
+  db/migrations/      # golang-migrate SQL
+  db/queries/         # sqlc input
+  db/seed/            # demo data, outside the migration chain
+  internal/db/        # sqlc output (generated)
+  deploy/             # nginx, prometheus, grafana, otel config
+  test/e2e/
+  test/load/
+  api/openapi.yaml
+  ```
+- [ ] `.env.example` (all variables documented); `.env` stays ignored
+- [ ] Config: `caarlos0/env` + validation at startup; the process exits on a bad config
+- [ ] Logging: `zap` JSON logger; request-scoped logger in `context` with `request_id`, `client`, `role`, `key_id`, `trace_id`, `span_id`
+- [ ] Test tooling: `testify`, `go.uber.org/mock` (mockgen), `testcontainers-go`; build tags `integration` and `e2e`
+- [ ] `Makefile`: `build`, `run`, `lint`, `fmt`, `test`, `test-unit`, `test-integration`, `test-e2e`, `cover`, `sqlc`, `mocks`, `migrate-up/down/new`, `seed`, `deps-up` (Postgres + Kafka only, for running the API locally), `docker-run`, `docker-run-obs`, `docker-down`
+- [ ] `golangci-lint` config
+
+**Done when:** `make build lint test-unit` passes; a bad env value makes the process exit with a clear error.
+
+### Wave 1.2: HTTP server, errors, health, graceful shutdown
+- [ ] chi router under `/api/v1`; `/livez`; `/readyz` built from a check registry: each process registers only what it uses (empty for now; Postgres added in 1.4; the worker registers Postgres + Kafka in 2.5)
+- [ ] `api healthcheck` subcommand (calls `/livez`, for distroless containers)
+- [ ] Middleware: recover (problem+json) → request id → access log (puts a mutable identity carrier in the context, filled by authentication in 1.6) → timeout → body limit → load shed. Authentication and permissions arrive in Wave 1.6
+- [ ] Error handling as in [`decisions.md` → "Error handling across layers"](decisions.md#error-handling-across-layers): `internal/apperr`, `Handle(fn)` adapter, `writeProblem` with the kind → status lookup map, `r.NotFound` / `r.MethodNotAllowed`, `Decode` helper, `JSON` helper (sets `ETag` / `Location` when given)
+- [ ] Graceful shutdown: one shared helper for api and worker (`errgroup` + `signal.NotifyContext`): mark not ready → `server.Shutdown` with a 15 s deadline → cancel what is left → close pools
+
+**Done when:** unit tests show every error kind maps to its status and problem body, an unknown error becomes a generic `500`, a slow in-flight request finishes during SIGTERM, and a request past the deadline is cancelled.
+
+### Wave 1.3: Docker, compose skeleton, nginx
+- [ ] Multi-stage `Dockerfile` (build → distroless, non-root); one image, entrypoints `api`, `worker`, `healthcheck`
+- [ ] `docker-compose.yml`: nginx (:8080) → `api-1`, `api-2`; health checks via `api healthcheck`; `stop_grace_period: 20s`
+- [ ] nginx: upstream with passive health (`max_fails=1 fail_timeout=5s`, `proxy_next_upstream error`), two `limit_req` zones (per `key_id`, extracted from `X-API-Key` by a `map` regex so the secret never reaches nginx logs, + per IP; status 429), `client_max_body_size`, timeouts, `X-Request-ID` passthrough, `deny` on `/metrics`, `error_page` 413/429/502/503/504 → `application/problem+json` (with `Retry-After` on 429)
+- [ ] `make docker-run` brings the stack up; `http://localhost:8080/livez` returns 200
+
+**Done when:** a cold `make docker-run` works with one command; an oversized body and a burst of requests both return problem+json from nginx; stopping `api-1` under traffic sends requests to `api-2` with no client errors beyond the requests in flight.
+
+### Wave 1.4: Database
+- [ ] Postgres added to compose and `deps-up`; `pgxpool` with pool size and timeouts taken from env; the API registers Postgres in `/readyz`
+- [ ] golang-migrate + an empty baseline migration; one-shot `migrate` service, then a one-shot `seed` service (no-op until 2.1); the APIs depend on both completing
+- [ ] `sqlc.yaml` (pgx/v5 driver, output in `internal/db`)
+- [ ] Transaction helper (`WithTx(ctx, fn)`); repository error translation (`repo.Err*` sentinels from pgx errors)
+- [ ] sqlc override mapping `numeric(9,6)` coordinates to `float64`, with one integration test proving the round trip
+- [ ] testcontainers Postgres helper: one container per package; each test gets a fresh schema (dropped afterwards, never cleaned by deleting rows)
+
+**Done when:** `make migrate-up` works against compose; an integration test runs a migration up/down round trip; integration tests show a unique and an FK violation come back as `repo.ErrUniqueViolation` / `repo.ErrFKViolation`.
+
+### Wave 1.5: Instrumentation and telemetry
+- [ ] OpenTelemetry SDK: traces (OTLP → Jaeger) and metrics (Prometheus exporter on `/metrics` on an internal port, in both api and worker)
+- [ ] `otelhttp` middleware on chi (after request id), `otelpgx` on the pool
+- [ ] RED metrics per route; `http_rejected_total{reason}` for load shed, timeouts and auth
+- [ ] Compose profile `obs`: Jaeger, Prometheus (scrapes `api-1`, `api-2` and, from 2.4, the worker directly), Grafana with provisioned datasources and an "API overview" dashboard
+- [ ] Telemetry exporters fail quietly when the `obs` profile is off
+
+**Done when:** with `make docker-run-obs`, one request shows up as a trace in Jaeger and on the Grafana dashboard; without the profile, the API runs with no errors in its logs.
+
+### Wave 1.6: Clients, keys, roles
+- [ ] Migrations: `api_role` enum, `api_clients`, `api_keys` with `updated_at` and `last_used_at` (see [`entities.md`](entities.md#apiclient))
+- [ ] Seams (Q25): `Authenticator` → `Principal{Kind, ID, Name, Role, CredentialID}` and `KeyStore.Lookup`; authorization reads only the `Principal`
+- [ ] CLI subcommands in the `api` binary: `client create`, `key issue` (prints the key once), `key revoke`; usable inside the distroless container (`docker compose run api client create …`)
+- [ ] Key snapshot loader: one goroutine in the shutdown `errgroup`; loads live keys every `AUTH_REFRESH_INTERVAL` (env, default 10 s; 200 ms in `docker-compose.test.yml`) into an immutable map swapped through `atomic.Pointer`; first load must succeed before `/readyz` is ready; a snapshot older than `AUTH_MAX_SNAPSHOT_AGE` (5 min) turns `/readyz` not ready; failures keep the last snapshot and update `auth_key_refresh_errors_total` / `auth_key_snapshot_age_seconds`
+- [ ] `Authenticate` middleware (router-wide on `/api/v1`): format + CRC32 checksum check (no lookup if wrong) → map lookup → SHA-256 + constant-time compare, also for unknown key ids → expiry; `X-API-Key-Expires-At` within 14 days of expiry; `last_used_at` batched in the background; yields `Principal{ClientID, Name, Role, KeyID}` and fills the access-log carrier; one generic `401` + `WWW-Authenticate`
+- [ ] `Require(permission)` per route with the role → permission lookup map (Q22); `403 auth.forbidden`
+- [ ] Route guard test: `chi.Walk` fails if any route except `/livez`, `/readyz`, `/docs` lacks `Require`
+- [ ] Seed: one demo client per role with fixed demo keys, documented in `.env.example` (used by `make docker-run` and e2e)
+- [ ] OpenAPI: `X-API-Key` in `components.securitySchemes`; `401` and `403` on every operation
+
+**Done when:** an expired key gets 401 at once; a revoked key gets 401 within one refresh interval; a `viewer` write gets 403; 1,000 requests with random key ids cause no database queries; with Postgres stopped, a bad key still gets 401; an unauthenticated request to an unknown `/api/v1` path gets 401, not 404; the access log shows client, role and `key_id`; a key with a wrong checksum is rejected without a lookup; with Postgres down longer than 5 min the replica reports not ready.
+
+---
+
+## Phase 2: Features
+
+Each wave includes: migration (with `down`), sqlc queries, repository (integration tests), service (unit tests with mocks), handler (unit tests with `httptest`), its section of `api/openapi.yaml`, and e2e happy + error paths. sqlc's generated types (for example `db.CargoStatus`) are mapped to domain types inside the repository; they never leave it. Services own transactions (`WithTx`); handlers never open one. Every new route declares its permission with `Require` (Q22); the route guard test from 1.6 enforces it.
+
+### Wave 2.1: Vessels, position log, contract and e2e setup
+- [ ] Migrations:
+  - `ports` (code char(5) PK with the UN/LOCODE CHECK, name UNIQUE, latitude, longitude) + about 20 real ports inserted by the same migration (Q21)
+  - `vessels` (id, name UNIQUE ignoring case, capacity_tonnes > 0, latitude, longitude, port_code FK, version, created_at, updated_at) with the A6 CHECKs
+  - `vessel_positions` (id, vessel_id FK `ON DELETE CASCADE`, latitude, longitude NOT NULL, port_code FK, recorded_at); index `(vessel_id, recorded_at, id)`; trigger rejecting UPDATE
+- [ ] `POST/GET/GET{id}/PATCH/DELETE /api/v1/vessels` (PATCH: name and capacity only); `PUT /api/v1/vessels/{id}/location` (Q24, `If-Match` optional); pagination; `ETag`; `If-Match` required on PATCH/DELETE
+- [ ] Vessel create and every location change insert one `vessel_positions` row in the same transaction; a port-only location takes the port's coordinates
+- [ ] `GET /api/v1/ports` (read-only, sorted by code)
+- [ ] `db/seed/` demo vessels, applied by the compose `seed` service and by `make seed`
+- [ ] `docker-compose.test.yml` (API + Postgres, isolated ports and volumes) + e2e harness (HTTP client through nginx, API key, helpers) + `kin-openapi` check of every e2e response against `api/openapi.yaml`
+- [ ] Coverage gate turned on (see Wave 3.1 for the rule)
+
+**Done when:** CRUD works through nginx; a stale `If-Match` returns 412; a missing one returns 428; moving a vessel twice leaves 3 position rows (create + 2 moves); an unknown port code returns 422; a port-only location stores the port's coordinates; every e2e response matches the spec.
+
+### Wave 2.2: Cargoes
+- [ ] Migration: `cargo_status` enum; `cargoes` (id, description, weight_tonnes > 0, status, vessel_id FK `ON DELETE RESTRICT` NOT NULL, version, timestamps); indexes `(vessel_id)`, `(status, created_at, id)`, `(created_at, id)`
+- [ ] `POST /cargoes`, `GET /cargoes` (filter by status / vessel), `GET /cargoes/{id}`, `PATCH /cargoes/{id}` (description; weight and vessel only while `pending`)
+- [ ] Capacity check on every path in A5, including the vessel capacity PATCH from 2.1
+- [ ] Deleting a vessel that has cargo returns 409 (`vessel.in_use`)
+
+**Done when:** creating cargo on a missing vessel returns 422; going over capacity returns 422 (also when two concurrent creates would together exceed it); reassigning or changing the weight of non-pending cargo returns 409.
+
+### Wave 2.3: Tracking, status changes, outbox write
+- [ ] Migrations:
+  - `tracking_entries` (id, cargo_id FK, vessel_id FK `ON DELETE RESTRICT`, latitude, longitude, port_code FK, status_at_time, source `created|manual|status_change`, note, recorded_at); index `(cargo_id, recorded_at, id)`; triggers rejecting UPDATE/DELETE/TRUNCATE; CHECK that `manual` entries have a location
+  - `outbox` (id bigserial, event_id uuid, aggregate_id, type, payload jsonb, created_at, published_at); partial index `WHERE published_at IS NULL`
+- [ ] Cargo creation writes a `created` tracking entry (back-fills 2.2)
+- [ ] `PATCH /cargoes/{id}/status` with `If-Match`: in **one transaction**, check the transition, update the status, add a tracking entry, write an outbox row
+- [ ] `POST /cargoes/{id}/tracking` (409 on delivered cargo)
+- [ ] `GET /cargoes/{id}/tracking`: paginated, oldest first; returns the `UNION ALL` of the cargo's tracking entries and its vessel's positions recorded between its `in_transit` and `delivered` entries (`source = vessel_position`)
+- [ ] Vessel delete now also returns 409 when a tracking entry references the vessel (A3)
+
+**Done when:** pending→delivered returns 409; two concurrent status updates give one 200 and one 412; each status change leaves exactly one tracking row and one outbox row; the history can't be changed even with direct SQL; a manual entry without a location returns 422; moving a vessel that carries two in-transit cargoes adds exactly one row, and both histories show it, while its pending and delivered cargoes do not.
+
+### Wave 2.4: Idempotency (Postgres) + worker
+- [ ] Migration: `idempotency_keys` (client_id FK, method, path, key, request_hash, response_status, response_headers, response_body, created_at, expires_at); UNIQUE `(client_id, method, path, key)`: the client, not the key, so retries survive a key rotation. `path` is the real request path (`/api/v1/cargoes/<id>/tracking`), never the route pattern. `request_hash` is SHA-256 of the raw body, so any byte change (whitespace included) counts as a different body
+- [ ] Applies to every POST (vessel, cargo, tracking). The header is optional; without it there is no idempotency. The **service** runs the flow inside its `WithTx`:
+  1. `SET LOCAL lock_timeout = '2s'` (below the request timeout)
+  2. First statement: claim the key with `INSERT … ON CONFLICT … DO UPDATE … WHERE expires_at < now()`, so an expired row counts as absent and the request runs as new
+  3. A concurrent duplicate waits on the unique index; past 2 s it gets `409 idempotency.in_progress` + `Retry-After`
+  4. Live row with the same hash → replay the stored status, headers (`ETag`, `Location`) and body; different hash → `422 idempotency.key_reused`
+  5. Fresh claim → do the work; last statement stores the serialised result; commit; only then does the handler write to the client
+- [ ] Only successful (2xx) results are stored: on 4xx/5xx the transaction rolls back and the key can be reused
+- [ ] `worker` service added to compose with a job that deletes expired rows (space only; correctness does not depend on it)
+
+**Done when:** 10 parallel POSTs with the same key through nginx create exactly one cargo, and every response is either that cargo or a 409; killing the API mid-request leaves no key behind; a key used after expiry runs again, and its retry replays the new response.
+
+### Wave 2.5: Events (relay → Kafka → consumer)
+- [ ] Kafka (KRaft) added to compose and `deps-up`; topic `cargo.status_changed` created at worker startup; `cargo_events` migration (event_id UNIQUE, cargo_id, old_status, new_status, occurred_at, received_at)
+- [ ] Relay in `cmd/worker`: holds the advisory lock on a pinned connection (re-acquired after a reconnect), reads in id order, produces with `franz-go` (key = cargo_id, idempotent producer), marks `published_at` after the ack
+- [ ] Consumer: consumer group; logs + inserts into `cargo_events` with `ON CONFLICT DO NOTHING`; commits the offset after the DB commit
+  - A message that can never be processed (bad payload) → dead-letter topic
+  - A DB error → retry with backoff, offset not committed
+- [ ] Trace context carried in Kafka headers; worker `/readyz` checks Postgres + Kafka
+- [ ] Metrics: outbox lag (oldest unpublished row), consumer lag
+
+**Done when:** stopping Kafka, changing a status, then starting Kafka still delivers the event exactly once into `cargo_events`; two worker replicas never publish out of order; one trace in Jaeger covers HTTP → outbox → Kafka → consumer.
+
+---
+
+## Phase 3: Delivery
+
+### Wave 3.1: Documentation and coverage
+- [ ] `README.md` (links `docs/decisions.md`): local setup (`make deps-up && make run`) and Docker setup (database seeded automatically), `.env` reference, endpoint examples (curl, request + response), design decisions (summary of `docs/decisions.md`), Mermaid ERD + status-change sequence, units (tonnes), why cargo has no DELETE, the error-handling layers
+- [ ] OpenAPI complete; Swagger UI at `/docs`
+- [ ] `make cover`: runs unit + integration tests with `-coverpkg=./internal/...`, excludes `internal/db` (generated) and mocks, fails below 80%
+- [ ] Final run on a clean machine: `make docker-run && make test-e2e`
+
+**Done when:** every evaluation criterion of the challenge maps to a section of the README; `make cover` passes.
+
+### Wave 3.2: Load and scale checks
+- [ ] k6 scenarios in `test/load/`: burst for one API key → 429 from nginx; overload → 503 + `Retry-After` from load shedding (both replicas stay in rotation)
+- [ ] Grafana panels: rejections, p95 latency, outbox lag, consumer lag
+- [ ] Stop one API replica during load → no 5xx beyond the requests that were in flight
+
+**Done when:** the k6 report and Grafana screenshots are attached to the pull request.
+
+---
+
+## Packages (planned)
+
+| Purpose | Package |
+|---|---|
+| Router | `github.com/go-chi/chi/v5` |
+| Postgres | `github.com/jackc/pgx/v5`, `sqlc` (codegen), `github.com/golang-migrate/migrate/v4` |
+| Kafka | `github.com/twmb/franz-go` |
+| Logging | `go.uber.org/zap` |
+| Telemetry | `go.opentelemetry.io/otel`, `otelhttp`, `github.com/exaring/otelpgx`, Prometheus exporter |
+| Config / validation | `github.com/caarlos0/env/v11`, `github.com/go-playground/validator/v10` |
+| IDs | `github.com/google/uuid` (v7) |
+| Tests | `testify`, `go.uber.org/mock`, `testcontainers-go`, `github.com/getkin/kin-openapi`, k6 |
+| Lint | `golangci-lint` |
