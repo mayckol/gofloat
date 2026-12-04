@@ -47,9 +47,12 @@ func invalidVariables(issues z.ZogIssueList) error {
 
 // envProvider feeds the schema from getenv instead of the process environment.
 // Zog's zenv provider reads os.Getenv and trims every value, so " info" would pass.
+// This type depends on zog/pkgs/internals: recheck it on every Zog upgrade.
 type envProvider struct {
 	getenv func(name string) string
 }
+
+var _ p.DataProvider = envProvider{}
 
 func (e envProvider) Get(name string) any {
 	value := e.getenv(name)
