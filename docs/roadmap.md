@@ -88,7 +88,7 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
   api/openapi.yaml
   ```
 - [x] `.env.example` (all variables documented); `.env` stays ignored
-- [x] Config: Zog (`github.com/Oudwins/zog`, with `zenv`) parsing and validation at startup; the process exits on a bad config
+- [x] Config: Zog (`github.com/Oudwins/zog`) parsing and validation at startup; the process exits on a bad config
 - [x] Logging: `zap` JSON logger; request-scoped logger in `context` with `request_id`, `client`, `role`, `key_id`, `trace_id`, `span_id`
 - [x] Test tooling: `testify`, `go.uber.org/mock` (mockgen); `testcontainers-go` arrives in Wave 1.4; build tags `integration` and `e2e`
 - [x] `Makefile`: `build`, `run`, `lint`, `fmt`, `test`, `test-unit`, `test-integration`, `test-e2e`, `cover`, `sqlc`, `mocks`, `migrate-up/down/new`, `seed`, `deps-up` (Postgres + Kafka only, for running the API locally), `docker-run`, `docker-run-obs`, `docker-down`
