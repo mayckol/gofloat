@@ -1,4 +1,9 @@
+# A variable already set in the caller's environment wins over the same name in .env.
+# make would otherwise let the .env assignment replace the caller's value.
+ENV_FILE_NAMES := $(shell sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' .env 2>/dev/null)
+$(foreach v,$(ENV_FILE_NAMES),$(if $(filter environment,$(origin $(v))),$(eval _caller_$(v) := $$(value $(v)))))
 -include .env
+$(foreach v,$(ENV_FILE_NAMES),$(if $(filter-out undefined,$(origin _caller_$(v))),$(eval $(v) := $$(_caller_$(v)))))
 export
 
 # Use the installed golangci-lint when there is one, otherwise run the pinned version.
