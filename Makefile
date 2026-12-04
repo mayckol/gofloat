@@ -1,9 +1,11 @@
 # Shell prefix for the recipes that need the values of .env (run, migrate-up, migrate-down, seed).
 # It reads .env as plain NAME=value lines, not as make syntax: values are used as written,
 # with no quote removal, no $ expansion and no trailing comments. A variable already set
-# in the caller's environment wins over the same name in .env.
+# in the caller's environment wins over the same name in .env, also when it is set but empty.
+# A trailing carriage return (CRLF line endings) is removed from each line.
 LOAD_ENV = if [ -f .env ]; then \
-		while read -r line || [ -n "$$line" ]; do \
+		while IFS= read -r line || [ -n "$$line" ]; do \
+			line=$${line%$$(printf '\r')}; \
 			case "$$line" in [A-Za-z_]*=*) ;; *) continue ;; esac; \
 			name=$${line%%=*}; \
 			case "$$name" in *[!A-Za-z0-9_]*) continue ;; esac; \
