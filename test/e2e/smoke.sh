@@ -1,0 +1,606 @@
+#!/usr/bin/env bash
+# End-to-end smoke test of the compose stack: nginx in front of api-1 and api-2.
+#
+# Start the stack first with `make docker-run`, then run `bash test/e2e/smoke.sh`.
+# It needs only curl, jq and docker compose, and takes about 3 minutes.
+# It stops at the first failed check and says which check, what it got and what it wanted.
+# It ends with api-1 and api-2 stopped, so finish with `make docker-down`.
+#
+# nginx allows 100 req/s with a burst of 200 per IP, and 20 req/s with a burst of 40 per key.
+# That sets the order: every group of checks starts after a refill of the per-IP bucket (200 / 100 = 2 s),
+# sends at most 200 requests, and runs its checks that expect a 429 before it waits for anything.
+# The planned exceptions are TC-13 (a flood of 500 requests) and TC-14 (traffic paced below 50 req/s).
+
+set -euo pipefail
+
+(( BASH_VERSINFO[0] >= 5 )) || { echo "smoke.sh needs bash 5 or newer" >&2; exit 1; }
+
+export LC_ALL=C
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+
+BASE=http://localhost:8080
+WORK=$(mktemp -d)
+TC=startup
+failure_reported=0
+traffic_pids=()
+worker_container=""
+fresh_ids=()
+declare -A BURST_COUNTS=()
+
+# --- failing and cleaning up ---
+
+# fail WHAT GOT WANT stops the whole run at the first failed check.
+fail() {
+  failure_reported=1
+  echo "FAIL $TC: $1: got $2, want $3" >&2
+  exit 1
+}
+
+expect_eq() {
+  [[ $2 == "$3" ]] || fail "$1" "\"$2\"" "\"$3\""
+}
+
+check() {
+  TC=$1
+  echo "-- $1"
+}
+
+on_exit() {
+  local status=$1 command=$2 pid
+  if (( status != 0 && failure_reported == 0 )); then
+    echo "FAIL $TC: unexpected error: '$command' exited with $status" >&2
+  fi
+  for pid in "${traffic_pids[@]}"; do
+    kill "$pid" 2>/dev/null || true
+  done
+  [[ -z $worker_container ]] || docker rm -f "$worker_container" > /dev/null 2>&1 || true
+  rm -rf "$WORK"
+}
+trap 'on_exit $? "$BASH_COMMAND"' EXIT
+
+# --- waiting ---
+
+now_ms() {
+  echo $(( ${EPOCHREALTIME/./} / 1000 ))
+}
+
+# poll SECONDS INTERVAL COMMAND... runs COMMAND every INTERVAL seconds until it succeeds,
+# and returns 1 when SECONDS have passed.
+poll() {
+  local seconds=$1 interval=$2
+  shift 2
+  local deadline=$(( $(now_ms) + seconds * 1000 ))
+  until "$@"; do
+    (( $(now_ms) < deadline )) || return 1
+    sleep "$interval"
+  done
+}
+
+# refill waits until the per-IP bucket is full again: burst 200 / rate 100 per second.
+refill() {
+  echo "   (2 s for the per-IP bucket to refill)"
+  sleep 2
+}
+
+# --- random keys ---
+
+random_alnum() {
+  local length=$1 out=""
+  while (( ${#out} < length )); do
+    out+=$(head -c 256 /dev/urandom | tr -dc 'A-Za-z0-9')
+  done
+  echo "${out:0:length}"
+}
+
+# random_key is a well-formed key, gf_test_<12 alphanumerics>_<49 alphanumerics>, new on every call.
+random_key() {
+  echo "gf_test_$(random_alnum 12)_$(random_alnum 49)"
+}
+
+run_id=$(random_alnum 8)
+
+# --- one request ---
+
+# req METHOD PATH [CURL_ARG...] sends one request through nginx.
+# STATUS is its status (000 when curl got no answer), CURL_RC curl's exit code;
+# the headers and body are in $WORK/resp.h and $WORK/resp.b.
+req() {
+  local method=$1 path=$2
+  shift 2
+  : > "$WORK/resp.h"
+  : > "$WORK/resp.b"
+  CURL_RC=0
+  STATUS=$(curl -s --max-time 10 -X "$method" -D "$WORK/resp.h" -o "$WORK/resp.b" -w '%{http_code}' "$@" "$BASE$path") || CURL_RC=$?
+}
+
+# resp_header NAME prints the value of every header called NAME in the last response.
+resp_header() {
+  grep -i "^$1:" "$WORK/resp.h" | tr -d '\r' | sed 's/^[^:]*:[[:space:]]*//' || true
+}
+
+count_headers() {
+  grep -ic "^$1:" "$WORK/resp.h" || true
+}
+
+expect_not_throttled() {
+  [[ $STATUS != 429 && $STATUS != 000 ]] || fail "$1" "status $STATUS (curl exit $CURL_RC)" "any answer but 429"
+}
+
+# expect_problem STATUS TITLE CODE [DETAIL]: the last response is problem+json with exactly the API's keys,
+# and its request_id is the X-Request-ID response header.
+expect_problem() {
+  local status=$1 title=$2 code=$3 detail=${4-}
+  local request_id got want
+  request_id=$(resp_header X-Request-ID)
+  expect_eq "response status" "$STATUS" "$status"
+  expect_eq "Content-Type" "$(resp_header Content-Type)" "application/problem+json"
+  got=$(jq -c '[(keys | join(",")), .type, .title, .status, .code, .request_id]' "$WORK/resp.b" 2> /dev/null) \
+    || got="not JSON: $(head -c 200 "$WORK/resp.b")"
+  want=$(jq -nc --arg title "$title" --argjson status "$status" --arg code "$code" --arg id "$request_id" \
+    '["code,detail,request_id,status,title,type", "about:blank", $title, $status, $code, $id]')
+  expect_eq "problem body (keys, type, title, status, code, request_id)" "$got" "$want"
+  jq -e '.detail | type == "string" and length > 0' "$WORK/resp.b" > /dev/null \
+    || fail "problem detail" "$(jq -c .detail "$WORK/resp.b")" "a non-empty string"
+  [[ -z $detail ]] || expect_eq "problem detail" "$(jq -r .detail "$WORK/resp.b")" "$detail"
+}
+
+# --- logs ---
+
+# log_has SERVICE TEXT: the log of the service holds TEXT.
+log_has() {
+  docker compose logs --no-log-prefix "$1" > "$WORK/log.$1" 2> /dev/null
+  grep -qF -- "$2" "$WORK/log.$1"
+}
+
+api_log_has() {
+  log_has api-1 "$1" || log_has api-2 "$1"
+}
+
+# expect_in_logs REQUEST_ID: the id is in a line of the nginx log and in a line of an API log.
+# nginx writes its line after it answers, so both are polled.
+expect_in_logs() {
+  local needle="\"request_id\":\"$1\""
+  poll 5 0.25 log_has nginx "$needle" || fail "nginx log" "no line with $needle" "one line"
+  poll 5 0.25 api_log_has "$needle" || fail "api-1 and api-2 logs" "no line with $needle" "one line"
+}
+
+# expect_not_in_api_logs REQUEST_ID: nginx logged the id (so the logs have caught up) and no API did.
+expect_not_in_api_logs() {
+  local needle="\"request_id\":\"$1\""
+  poll 5 0.25 log_has nginx "$needle" || fail "nginx log" "no line with $needle" "one line"
+  ! api_log_has "$needle" || fail "api-1 and api-2 logs" "a line with $needle" "no line, nginx answered alone"
+}
+
+# --- bursts ---
+
+# burst API_KEY COUNT PATH... sends COUNT requests to every PATH at the same moment, from one curl --parallel.
+# API_KEY may be empty. BURST_TOTAL is the number of requests and BURST_MS how long they took;
+# BURST_COUNTS has the number of responses per status, 000 for a request that got no answer.
+# Response n is in $BURST/n.h (headers) and $BURST/n.b (body).
+burst() {
+  local key=$1 count=$2 path i
+  shift 2
+  BURST=$(mktemp -d "$WORK/burst.XXXXXX")
+  BURST_TOTAL=0
+  {
+    for path in "$@"; do
+      for (( i = 0; i < count; i++ )); do
+        BURST_TOTAL=$(( BURST_TOTAL + 1 ))
+        (( BURST_TOTAL == 1 )) || echo next
+        echo "url = \"$BASE$path\""
+        echo "output = \"$BURST/$BURST_TOTAL.b\""
+        echo "dump-header = \"$BURST/$BURST_TOTAL.h\""
+        echo "max-time = 20"
+        [[ -z $key ]] || echo "header = \"X-API-Key: $key\""
+      done
+    done
+  } > "$BURST/curl.cfg"
+
+  local started
+  started=$(now_ms)
+  curl -s --parallel --parallel-immediate --parallel-max 300 -K "$BURST/curl.cfg" || true
+  BURST_MS=$(( $(now_ms) - started ))
+
+  BURST_COUNTS=()
+  for (( i = 1; i <= BURST_TOTAL; i++ )); do
+    read_status "$BURST/$i.h"
+    BURST_COUNTS[$CODE]=$(( ${BURST_COUNTS[$CODE]:-0} + 1 ))
+  done
+}
+
+# read_status HEADER_FILE sets CODE to the status of the response in the file, 000 when there is none.
+read_status() {
+  CODE=000
+  [[ -s $1 ]] || return 0
+  read -r _ CODE _ < "$1" || true
+}
+
+# pick_burst_response STATUS loads the first response of the last burst with that status as the last
+# response, like req does. It returns 1 when there is none.
+pick_burst_response() {
+  local i
+  for (( i = 1; i <= BURST_TOTAL; i++ )); do
+    read_status "$BURST/$i.h"
+    [[ $CODE == "$1" ]] || continue
+    cp "$BURST/$i.h" "$WORK/resp.h"
+    cp "$BURST/$i.b" "$WORK/resp.b"
+    STATUS=$CODE
+    return 0
+  done
+  return 1
+}
+
+expect_no_transport_failures() {
+  expect_eq "requests of the burst that got no answer (curl failed)" "${BURST_COUNTS[000]:-0}" 0
+}
+
+# --- the stack ---
+
+api_image() {
+  docker inspect -f '{{.Image}}' "$(docker compose ps -q api-1)"
+}
+
+health_status() {
+  docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q "$1")"
+}
+
+service_is_healthy() {
+  [[ $(health_status "$1") == healthy ]]
+}
+
+livez_is_ok() {
+  req GET /livez --max-time 2
+  [[ $STATUS == 200 && $(jq -c . "$WORK/resp.b" 2> /dev/null) == '{"status":"ok"}' ]]
+}
+
+# --- TC-2 to TC-5: the stack as started ---
+
+tc4_stack_is_up() {
+  check "TC-4 both APIs are healthy and /livez answers through nginx"
+  local service
+  for service in api-1 api-2; do
+    poll 20 1 service_is_healthy "$service" || fail "$service health status" "$(health_status "$service")" healthy
+  done
+  poll 10 0.5 livez_is_ok \
+    || fail "GET /livez within 10 s" "status $STATUS (curl exit $CURL_RC), body $(head -c 200 "$WORK/resp.b")" '200 {"status":"ok"}'
+}
+
+tc2_non_root() {
+  check "TC-2 the image and nginx run as non-root"
+  local image user uids
+  image=$(api_image)
+  user=$(docker inspect -f '{{.Config.User}}' "$image")
+  [[ " nonroot nonroot:nonroot 65532 65532:65532 " == *" $user "* ]] || fail "image Config.User" "\"$user\"" "nonroot (65532)"
+  expect_eq "image entrypoint" "$(docker inspect -f '{{json .Config.Entrypoint}}' "$image")" '["/api"]'
+  uids=$(docker compose exec -T nginx sh -c 'grep -h "^Uid:" /proc/[0-9]*/status')
+  [[ -n $uids ]] || fail "uids of the processes in the nginx container" "none" "at least one"
+  ! grep -Eq '^Uid:[[:space:]]+0[[:space:]]' <<< "$uids" || fail "uid of a process in the nginx container" "0 (root)" "a uid other than 0"
+}
+
+worker_has_started() {
+  docker logs "$worker_container" 2>&1 | jq -e 'select(.msg == "starting" and .service == "worker")' > /dev/null
+}
+
+worker_has_exited() {
+  [[ $(docker inspect -f '{{.State.Status}}' "$worker_container") == exited ]]
+}
+
+tc3_worker() {
+  check "TC-3 /worker runs from the same image and exits 0 on SIGTERM"
+  worker_container=$(docker run -d --entrypoint /worker "$(api_image)")
+  poll 10 0.25 worker_has_started \
+    || fail "worker log" "$(docker logs "$worker_container" 2>&1 | tail -c 300)" 'a "starting" line with service "worker"'
+  docker kill --signal SIGTERM "$worker_container" > /dev/null
+  poll 10 0.25 worker_has_exited \
+    || fail "worker state after SIGTERM" "$(docker inspect -f '{{.State.Status}}' "$worker_container")" exited
+  expect_eq "worker exit code after SIGTERM" "$(docker inspect -f '{{.State.ExitCode}}' "$worker_container")" 0
+}
+
+tc5_replicas_not_published() {
+  check "TC-5 api-1 and api-2 publish no host port"
+  local service
+  for service in api-1 api-2; do
+    expect_eq "output of docker compose port $service 8080" "$(docker compose port "$service" 8080 2> /dev/null || true)" ""
+  done
+}
+
+# --- TC-6 to TC-9: request ids, body limit and /metrics ---
+
+hex32='^[0-9a-f]{32}$'
+
+# request_id_row HEADER ID_PATTERN sends a ping with HEADER (none when empty).
+# The response has one X-Request-ID that matches ID_PATTERN, and that id is in the nginx and API logs.
+request_id_row() {
+  local header=()
+  [[ -z $1 ]] || header=(-H "$1")
+  req GET /api/v1/ping "${header[@]}"
+  local id
+  id=$(resp_header X-Request-ID)
+  expect_eq "number of X-Request-ID response headers" "$(count_headers X-Request-ID)" 1
+  [[ $id =~ $2 ]] || fail "X-Request-ID response header" "\"$id\"" "a value matching $2"
+  expect_in_logs "$id"
+}
+
+tc6_request_ids() {
+  check "TC-6a a safe request id is kept"
+  request_id_row "X-Request-ID: abc-123" '^abc-123$'
+  check "TC-6b an unsafe request id is replaced by nginx's"
+  request_id_row 'X-Request-ID: <x>"' "$hex32"
+  check "TC-6c a request without an id gets nginx's, not a UUIDv7"
+  request_id_row "" "$hex32"
+}
+
+# make_body BYTES writes a file of that size and prints its path.
+make_body() {
+  head -c "$1" /dev/zero > "$WORK/body.$1"
+  echo "$WORK/body.$1"
+}
+
+tc7_body_limit() {
+  local body
+  check "TC-7a a body of exactly 1,048,576 bytes reaches the API"
+  body=$(make_body 1048576)
+  req POST /api/v1/ping -H 'Content-Type: application/json' --data-binary "@$body"
+  expect_problem 404 "Not Found" route.not_found
+  expect_in_logs "$(resp_header X-Request-ID)"
+
+  check "TC-7b a body of 1,048,577 bytes gets the 413 from nginx alone"
+  body=$(make_body 1048577)
+  req POST /api/v1/ping -H 'Content-Type: application/json' --data-binary "@$body"
+  expect_problem 413 "Request Entity Too Large" request.too_large "The request body is too large."
+  expect_not_in_api_logs "$(resp_header X-Request-ID)"
+}
+
+tc8_hostile_request_id() {
+  check "TC-8 a hostile request id never reaches the 413 body"
+  local body
+  body=$(make_body 1048577)
+  req POST /api/v1/ping -H 'Content-Type: application/json' -H 'X-Request-ID: x","status":200,"y' \
+    --data-binary "@$body"
+  expect_problem 413 "Request Entity Too Large" request.too_large
+  [[ $(resp_header X-Request-ID) =~ $hex32 ]] || fail "X-Request-ID response header" "\"$(resp_header X-Request-ID)\"" "32 lowercase hex characters"
+}
+
+tc9_metrics_denied() {
+  check "TC-9 /metrics is denied by nginx"
+  req GET /metrics
+  expect_problem 403 "Forbidden" auth.forbidden "You are not allowed to do this."
+  expect_not_in_api_logs "$(resp_header X-Request-ID)"
+}
+
+# --- TC-10 to TC-16: rate limits ---
+
+# The key of TC-10, kept for TC-11, TC-12 and TC-16.
+key=$(random_key)
+key_id=${key:8:12}
+secret=${key:21}
+# The same key_id with another secret, for TC-11c and TC-16.
+other_key="${key:0:21}$(random_alnum 49)"
+other_secret=${other_key:21}
+
+tc10_per_key_limit() {
+  check "TC-10 100 concurrent pings with one key: burst 40, then 20 req/s"
+  burst "$key" 100 /api/v1/ping
+  expect_no_transport_failures
+  local not_throttled=$(( BURST_TOTAL - ${BURST_COUNTS[429]:-0} ))
+  # The burst of 40 and the first request pass at once, and 20 more come back every second.
+  local most_allowed=$(( 41 + (20 * BURST_MS + 999) / 1000 ))
+  (( not_throttled >= 40 && not_throttled <= most_allowed )) \
+    || fail "responses that are not 429 (the burst took $BURST_MS ms)" "$not_throttled" "between 40 and $most_allowed"
+  pick_burst_response 429 || fail "429 responses of 100 concurrent pings" 0 "at least one"
+  expect_problem 429 "Too Many Requests" request.rate_limited
+  expect_eq "Retry-After" "$(resp_header Retry-After)" 1
+}
+
+# TC-11 runs right after TC-10, so the key is still throttled when rows c and b run.
+tc11_buckets_are_per_key_id() {
+  check "TC-11c the same key_id with another secret is throttled too"
+  # 30 requests, not 1: the key's bucket may have refilled a token or two since TC-10.
+  burst "$other_key" 30 /api/v1/ping
+  expect_no_transport_failures
+  (( ${BURST_COUNTS[429]:-0} > 0 )) \
+    || fail "429 responses of 30 pings with the same key_id and another secret" 0 "at least one (the bucket belongs to the key_id)"
+
+  check "TC-11b another key_id is not throttled"
+  burst "$(random_key)" 5 /api/v1/ping
+  expect_no_transport_failures
+  expect_eq "429 responses of 5 pings with another key_id" "${BURST_COUNTS[429]:-0}" 0
+
+  check "TC-11a after the Retry-After second the key is served again"
+  sleep 1
+  req GET /api/v1/ping -H "X-API-Key: $key"
+  expect_not_throttled "status of a ping 1 s after the 429"
+}
+
+tc12_malformed_key() {
+  check "TC-12 row 1: a malformed key is never throttled per key"
+  burst "gf_live_short" 100 /api/v1/ping
+  expect_no_transport_failures
+  expect_eq "429 responses of 100 concurrent pings with the key gf_live_short" "${BURST_COUNTS[429]:-0}" 0
+}
+
+tc12_exempt_paths() {
+  check "TC-12 row 2: a throttled key is not throttled on /livez, /readyz and /docs"
+  for _ in 1 2; do
+    burst "$key" 60 /api/v1/ping
+    if (( ${BURST_COUNTS[429]:-0} > 0 )); then
+      break
+    fi
+  done
+  (( ${BURST_COUNTS[429]:-0} > 0 )) || fail "429 responses of 60 concurrent pings with the key, in 2 tries" 0 "at least one"
+  burst "$key" 15 /livez /readyz /docs
+  expect_no_transport_failures
+  expect_eq "429 responses of 15 requests each to /livez, /readyz and /docs with the throttled key" "${BURST_COUNTS[429]:-0}" 0
+}
+
+tc16_no_secret_in_logs() {
+  check "TC-16 the logs hold the key_id and never the key secret"
+  poll 5 0.25 log_has nginx "\"key_id\":\"$key_id\"" \
+    || fail "nginx log" "no line with the key_id $key_id" "lines with the key_id of TC-10's key"
+  local service secret_part
+  for service in nginx api-1 api-2; do
+    for secret_part in "$secret" "$other_secret"; do
+      ! log_has "$service" "$secret_part" || fail "$service log" "a line with the 49-character secret part of a key" "no such line"
+    done
+  done
+}
+
+tc13_per_ip_limit() {
+  check "TC-13 500 concurrent keyless /livez: throttled per IP, then served again"
+  burst "" 500 /livez
+  expect_no_transport_failures
+  pick_burst_response 429 || fail "429 responses of 500 concurrent /livez" 0 "at least one"
+  expect_problem 429 "Too Many Requests" request.rate_limited
+  expect_eq "Retry-After" "$(resp_header Retry-After)" 1
+  poll 5 1 livez_is_ok \
+    || fail "GET /livez after the flood" "status $STATUS (curl exit $CURL_RC)" '200 {"status":"ok"} within 5 s'
+}
+
+# --- TC-14 and TC-15: replicas stopping and starting ---
+
+# probe LOG METHOD PATH [CURL_ARG...] sends one request with a 3 s limit
+# and appends "<start in ms> <method> <path> <status> <curl exit code>" to LOG.
+probe() {
+  local log=$1 method=$2 path=$3 started status rc=0
+  shift 3
+  started=$(now_ms)
+  status=$(curl -s --max-time 3 -o /dev/null -w '%{http_code}' -X "$method" "$@" "$BASE$path") || rc=$?
+  echo "$started $method $path $status $rc" >> "$log"
+}
+
+# traffic_worker LOG sends a keyless GET /livez and a small POST /api/v1/ping, one after the other, until
+# traffic.stop exists. Each loop takes at least 0.2 s, so with 4 workers the traffic stays below 50 req/s.
+traffic_worker() {
+  while [[ ! -e $WORK/traffic.stop ]]; do
+    probe "$1" GET /livez
+    probe "$1" POST /api/v1/ping -H 'Content-Type: application/json' -d '{"ping":true}'
+    sleep 0.2
+  done
+}
+
+traffic_has_samples() {
+  (( $(cat "$WORK"/traffic/*.log 2> /dev/null | wc -l) >= $1 ))
+}
+
+# expect_traffic_served STOP_END_MS: every request the workers sent got a 200 or the API's 404, within 3 s.
+expect_traffic_served() {
+  local stop_end=$1 late=0 started method path status rc when
+  cat "$WORK"/traffic/*.log > "$WORK/traffic.all"
+  while read -r started method path status rc; do
+    when="sent $(( started - stop_end )) ms after the stop returned"
+    [[ $rc == 0 ]] || fail "$method $path $when: curl exit code" "$rc" "0 (no failure, no timeout over 3 s)"
+    [[ $status == 200 || $status == 404 ]] || fail "$method $path $when: status" "$status" "200 or 404"
+    if (( started > stop_end + 6000 )); then
+      late=$(( late + 1 ))
+    fi
+  done < "$WORK/traffic.all"
+  (( late >= 20 )) || fail "requests sent more than 6 s after the stop returned (fail_timeout is 5 s)" "$late" "at least 20"
+}
+
+tc14_stop_api_1_under_traffic() {
+  check "TC-14 stopping api-1 under traffic drops no request"
+  local worker stop_started stop_end stop_ms
+  mkdir "$WORK/traffic"
+  for worker in 1 2 3 4; do
+    traffic_worker "$WORK/traffic/$worker.log" &
+    traffic_pids+=($!)
+  done
+  poll 10 0.2 traffic_has_samples 20 || fail "requests sent before the stop" "fewer than 20 in 10 s" "traffic flowing"
+
+  stop_started=$(now_ms)
+  docker compose stop api-1
+  stop_end=$(now_ms)
+  stop_ms=$(( stop_end - stop_started ))
+  (( stop_ms < 3000 )) || fail "duration of docker compose stop api-1" "$stop_ms ms" "under 3000 ms"
+
+  # fail_timeout 5 s + resolver valid 2 s + connect timeout 1 s + margin.
+  sleep 15
+  touch "$WORK/traffic.stop"
+  wait "${traffic_pids[@]}" || true
+  expect_traffic_served "$stop_end"
+}
+
+# api_1_logged_a_fresh_id sends two requests with new ids, and succeeds when api-1's log holds one of the
+# ids sent so far.
+api_1_logged_a_fresh_id() {
+  local id
+  for _ in 1 2; do
+    id="smoke-$run_id-${#fresh_ids[@]}"
+    fresh_ids+=("$id")
+    req GET /api/v1/ping -H "X-Request-ID: $id" --max-time 5
+  done
+  docker compose logs --no-log-prefix api-1 > "$WORK/log.api-1" 2> /dev/null
+  for id in "${fresh_ids[@]}"; do
+    if grep -qF -- "\"request_id\":\"$id\"" "$WORK/log.api-1"; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+tc15a_restart_api_1() {
+  check "TC-15a a restarted api-1 gets traffic again without an nginx reload"
+  docker compose start api-1
+  poll 40 1 service_is_healthy api-1 || fail "api-1 health status after start" "$(health_status api-1)" healthy
+  poll 10 0.5 api_1_logged_a_fresh_id \
+    || fail "api-1 log within 10 s of being healthy" "none of the ${#fresh_ids[@]} fresh request ids" "one of them in the log"
+}
+
+expect_no_upstream_address() {
+  ! grep -Eq '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+|:8080' "$WORK/resp.b" \
+    || fail "response body" "$(head -c 200 "$WORK/resp.b")" "no IP address and no :8080"
+}
+
+# probe_unavailable succeeds on the 502, returns 1 on the 504 that is allowed while nginx still holds
+# the old addresses, and fails the check on any other answer.
+probe_unavailable() {
+  req GET /livez --max-time 5
+  case $STATUS in
+    502) expect_problem 502 "Bad Gateway" upstream.unavailable ;;
+    504) expect_problem 504 "Gateway Timeout" upstream.timeout ;;
+    *) fail "GET /livez with both APIs stopped" "status $STATUS (curl exit $CURL_RC), body $(head -c 200 "$WORK/resp.b")" "502 upstream.unavailable (504 upstream.timeout is allowed meanwhile)" ;;
+  esac
+  expect_no_upstream_address
+  [[ $STATUS == 502 ]]
+}
+
+tc15b_both_apis_down() {
+  check "TC-15b with both APIs stopped nginx answers 502 problem+json"
+  docker compose stop api-1 api-2
+  poll 12 0.5 probe_unavailable \
+    || fail "GET /livez within 12 s of stopping both APIs" "no 502 (last status $STATUS)" "502 upstream.unavailable"
+}
+
+# --- run order ---
+
+tc4_stack_is_up
+tc2_non_root
+tc3_worker
+tc5_replicas_not_published
+
+refill
+tc6_request_ids
+tc7_body_limit
+tc8_hostile_request_id
+tc9_metrics_denied
+
+refill
+tc10_per_key_limit
+tc11_buckets_are_per_key_id
+
+refill
+tc12_malformed_key
+
+refill
+tc12_exempt_paths
+tc16_no_secret_in_logs
+
+refill
+tc13_per_ip_limit
+
+refill
+tc14_stop_api_1_under_traffic
+tc15a_restart_api_1
+tc15b_both_apis_down
+
+echo "all checks passed"
