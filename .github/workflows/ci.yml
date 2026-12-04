@@ -61,3 +61,20 @@ jobs:
           go-version-file: go.mod
       - name: Build binaries
         run: make build
+
+  docker:
+    name: Docker
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build the image and start the stack
+        run: make docker-run
+      - name: Smoke tests
+        run: bash test/e2e/smoke.sh
+      - name: Compose logs
+        if: failure()
+        run: docker compose logs
+      - name: Stop the stack
+        if: always()
+        run: make docker-down
