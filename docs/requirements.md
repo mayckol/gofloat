@@ -164,5 +164,5 @@ Each NFR names how it is checked; the wave that delivers it is in [`roadmap.md`]
 |---|---|---|
 | NFR-21 | `make docker-run` starts the full stack from a clean machine with one command; the API answers at `http://localhost:8080`. | Clean-machine run (Wave 3.1) |
 | NFR-22 | Unit tests (services, handlers with mocks), integration tests (repositories against a real Postgres) and e2e tests (against `docker-compose.test.yml`). | `make test` |
-| NFR-23 | At least 80% coverage of `internal/` (generated code and mocks excluded), from unit + integration tests. | `make cover` |
+| NFR-23 | At least 80% coverage of `internal/`, `pkg/` and `configs/` (generated sqlc code, mocks and test helpers excluded), from unit + integration tests. | `make cover` |
 | NFR-24 | README with local and Docker setup, API examples (request and response) and design decisions. | Wave 3.1 review |

@@ -55,20 +55,20 @@ test-e2e:
 	@if find test/e2e -name '*.go' 2>/dev/null | grep -q .; then go test -tags e2e ./test/e2e/...; else echo "no e2e tests yet"; fi
 
 cover:
-	go test -tags integration -coverpkg=./internal/... -coverprofile=coverage.out ./...
+	go test -tags integration -coverpkg=./internal/...,./pkg/...,./configs/... -coverprofile=coverage.out ./...
 
 migrate-up:
-	$(LOAD_ENV) migrate -path db/migrations -database "$$DATABASE_URL" up
+	$(LOAD_ENV) migrate -path internal/infra/database/migrations -database "$$DATABASE_URL" up
 
 migrate-down:
-	$(LOAD_ENV) migrate -path db/migrations -database "$$DATABASE_URL" down 1
+	$(LOAD_ENV) migrate -path internal/infra/database/migrations -database "$$DATABASE_URL" down 1
 
 migrate-new:
 	@test -n "$(name)" || { echo "usage: make migrate-new name=<migration_name>" >&2; exit 1; }
-	migrate create -ext sql -dir db/migrations -seq "$(name)"
+	migrate create -ext sql -dir internal/infra/database/migrations -seq "$(name)"
 
 seed:
-	$(LOAD_ENV) for f in db/seed/*.sql; do [ -e "$$f" ] || continue; psql "$$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$$f" || exit 1; done
+	$(LOAD_ENV) for f in internal/infra/database/seed/*.sql; do [ -e "$$f" ] || continue; psql "$$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$$f" || exit 1; done
 
 deps-up:
 	docker compose up -d postgres kafka

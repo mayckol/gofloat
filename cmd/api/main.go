@@ -5,12 +5,12 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/mayckol/gofloat/internal/config"
-	"github.com/mayckol/gofloat/internal/platform/logger"
+	"github.com/mayckol/gofloat/configs"
+	"github.com/mayckol/gofloat/internal/infra/logger"
 )
 
 func main() {
-	cfg, err := config.Load(os.Getenv)
+	cfg, err := configs.Load(os.Getenv)
 	if err != nil {
 		fail("invalid config", err)
 	}

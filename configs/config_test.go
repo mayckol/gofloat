@@ -1,4 +1,4 @@
-package config
+package configs
 
 import (
 	"os"
@@ -57,7 +57,7 @@ func TestEveryVariableTheSchemaReadsIsDocumentedInEnvExample(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, read, "the schema reads no variable")
 
-	example, err := os.ReadFile("../../.env.example")
+	example, err := os.ReadFile("../.env.example")
 	require.NoError(t, err)
 	lines := strings.Split(string(example), "\n")
 

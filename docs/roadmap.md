@@ -64,29 +64,36 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
 
 ### Wave 1.1: Layout, config, logging, test tooling
 - [x] Fix the module path to `github.com/mayckol/gofloat` (drop `.git`); remove the `cmd/gofloat` stub
-- [x] Folder structure (empty folders get a `.gitkeep`):
+- [x] Folder structure (empty folders get a `.gitkeep`). Layered as the challenge asks (handlers, services, repositories, models), following the common Go API layout (`cmd/`, `configs/`, `internal/{entity,dto,infra}`, `pkg/`), see Q31:
   ```
-  cmd/api/            # HTTP server (+ `healthcheck` subcommand)
-  cmd/worker/         # outbox relay + Kafka consumer + cleanup jobs
-  internal/config/    # env parsing + validation
-  internal/apperr/    # shared error kinds and *apperr.Error
-  internal/platform/  # logger, telemetry, postgres, kafka, httpserver, health
-  internal/http/      # router, middleware, Handle adapter, problem+json, decode, pagination
-  internal/auth/      # Authenticator, Principal, KeyStore snapshot, Require, role map, key CLI
-  internal/cargo/     # model, service, repository, handler
-  internal/vessel/    # includes ports (read-only reference data)
-  internal/tracking/
-  internal/idempotency/
-  internal/event/     # outbox, relay, consumer
-  db/migrations/      # golang-migrate SQL
-  db/queries/         # sqlc input
-  db/seed/            # demo data only (demo clients, keys, vessels): never run by migrations or a production boot
-  internal/db/        # sqlc output (generated)
-  deploy/             # nginx, prometheus, grafana, otel config
-  test/e2e/
-  test/load/
+  cmd/api/                          # HTTP server (+ `healthcheck`, client/key CLI)
+  cmd/worker/                       # outbox relay + Kafka consumer + cleanup jobs
+  configs/                          # env parsing + validation
+  internal/entity/                  # MODELS: structs + domain rules, no I/O (vessel, cargo, tracking, port, api key, role, principal)
+  internal/dto/                     # JSON request/response shapes, location, page, problem
+  internal/service/                 # SERVICES: business logic; depends only on the repository interfaces
+  internal/service/mocks/           # service mocks for handler tests
+  internal/infra/database/          # REPOSITORIES: interfaces.go (every repository interface + TxManager) and their Postgres implementations
+  internal/infra/database/mocks/    # mockgen output of interfaces.go
+  internal/infra/database/migrations/  # golang-migrate SQL, embedded in the binary
+  internal/infra/database/queries/  # sqlc input
+  internal/infra/database/seed/     # demo data only (demo clients, keys, vessels): never run by migrations or a production boot
+  internal/infra/database/sqlc/     # sqlc output (generated)
+  internal/infra/webserver/         # HANDLERS: server.go (chi router, /livez, /readyz), health.go
+  internal/infra/webserver/handlers/    # Handle adapter, decode/respond helpers, *_handlers.go
+  internal/infra/webserver/middleware/  # recover, request id, access log, timeout, body limit, load shed, auth, require, idempotency
+  internal/infra/messaging/         # Kafka client, outbox relay, consumer
+  internal/infra/logger/            # zap + request context
+  internal/infra/telemetry/         # OpenTelemetry traces + metrics
+  internal/infra/lifecycle/         # graceful shutdown shared by api and worker
+  internal/testbin/                 # builds the binaries for integration tests
+  pkg/apperr/                       # shared error kinds and *apperr.Error
+  pkg/entity/                       # UUIDv7 ID type
+  deploy/                           # nginx, prometheus, grafana, otel config
+  test/e2e/  test/load/  test/http/ # e2e tests, k6, *.http files for trying endpoints by hand
   api/openapi.yaml
   ```
+  A request flows handler → service → `database.XRepository` interface ← Postgres implementation.
 - [x] `.env.example` (all variables documented); `.env` stays ignored
 - [x] Config: Zog (`github.com/Oudwins/zog`) parsing and validation at startup; the process exits on a bad config
 - [x] Logging: `zap` JSON logger; request-scoped logger in `context` with `request_id`, `client`, `role`, `key_id`, `trace_id`, `span_id`
@@ -100,7 +107,7 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
 - [ ] chi router under `/api/v1`; `/livez`; `/readyz` built from a check registry: each process registers only what it uses (empty for now; Postgres added in 1.4; the worker registers Postgres + Kafka in 2.5)
 - [ ] `api healthcheck` subcommand (calls `/livez`, for distroless containers)
 - [ ] Middleware: recover (problem+json) → request id → access log (puts a mutable identity carrier in the context, filled by authentication in 1.6) → timeout → body limit → load shed. Authentication and permissions arrive in Wave 1.6
-- [ ] Error handling as in [`decisions.md` → "Error handling across layers"](decisions.md#error-handling-across-layers): `internal/apperr`, `Handle(fn)` adapter, `writeProblem` with the kind → status lookup map, `r.NotFound` / `r.MethodNotAllowed`, `Decode` helper, `JSON` helper (sets `ETag` / `Location` when given)
+- [ ] Error handling as in [`decisions.md` → "Error handling across layers"](decisions.md#error-handling-across-layers): `pkg/apperr`, `Handle(fn)` adapter, `writeProblem` with the kind → status lookup map, `r.NotFound` / `r.MethodNotAllowed`, `Decode` helper, `JSON` helper (sets `ETag` / `Location` when given)
 - [ ] Graceful shutdown: one shared helper for api and worker (`errgroup` + `signal.NotifyContext`): mark not ready → `server.Shutdown` with a 15 s deadline → cancel what is left → close pools
 
 **Done when:** unit tests show every error kind maps to its status and problem body, an unknown error becomes a generic `500`, a slow in-flight request finishes during SIGTERM, and a request past the deadline is cancelled.
@@ -116,7 +123,7 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
 ### Wave 1.4: Database
 - [ ] Postgres added to compose and `deps-up`; `pgxpool` with pool size and timeouts taken from env; the API registers Postgres in `/readyz`
 - [ ] golang-migrate + an empty baseline migration; one-shot `migrate` service, then a one-shot `seed` service (no-op until 1.6), started only by the dev compose file; the APIs depend on both completing
-- [ ] `sqlc.yaml` (pgx/v5 driver, output in `internal/db`)
+- [ ] `sqlc.yaml` (pgx/v5 driver, input `internal/infra/database/queries`, output `internal/infra/database/sqlc`); migrations embedded with `//go:embed`
 - [ ] Transaction helper (`WithTx(ctx, fn)`); repository error translation (`repo.Err*` sentinels from pgx errors)
 - [ ] sqlc override mapping `numeric(9,6)` coordinates to `float64`, with one integration test proving the round trip
 - [ ] testcontainers Postgres helper (Wave 1.4 also adds the `testcontainers-go` dependency): one container per package; each test gets a fresh schema (dropped afterwards, never cleaned by deleting rows)
@@ -160,7 +167,7 @@ Each wave includes: migration (with `down`), sqlc queries, repository (integrati
 - [ ] `POST/GET/GET{id}/PATCH/DELETE /api/v1/vessels` (PATCH: name and capacity only); `PUT /api/v1/vessels/{id}/location` (Q24, `If-Match` optional); pagination; `ETag`; `If-Match` required on PATCH/DELETE; DELETE is a soft delete (A3); `GET /vessels?include_deleted=true`; `POST /vessels/{id}/positions/{position_id}/correction` (UC-14); every write sets `created_by` / `updated_by` from the `Principal` (Q27)
 - [ ] Vessel create and every location change insert one `vessel_positions` row in the same transaction; a port-only location takes the port's coordinates
 - [ ] `GET /api/v1/ports` (read-only, sorted by code)
-- [ ] `db/seed/` demo vessels, applied by the compose `seed` service and by `make seed`
+- [ ] `internal/infra/database/seed/` demo vessels, applied by the compose `seed` service and by `make seed`
 - [ ] `docker-compose.test.yml` (API + Postgres, isolated ports and volumes) + e2e harness (HTTP client through nginx, API key, helpers) + `kin-openapi` check of every e2e response against `api/openapi.yaml`
 - [ ] Coverage gate turned on (see Wave 3.1 for the rule)
 
@@ -220,7 +227,7 @@ Each wave includes: migration (with `down`), sqlc queries, repository (integrati
 ### Wave 3.1: Documentation and coverage
 - [ ] `README.md` (links `docs/decisions.md`): local setup (`make deps-up && make run`) and Docker setup (database seeded automatically), `.env` reference, endpoint examples (curl, request + response), design decisions (summary of `docs/decisions.md`), Mermaid ERD + status-change sequence, units (tonnes), why cargo has no DELETE, the error-handling layers
 - [ ] OpenAPI complete; Swagger UI at `/docs`
-- [ ] `make cover`: runs unit + integration tests with `-coverpkg=./internal/...`, excludes `internal/db` (generated) and mocks, fails below 80%
+- [ ] `make cover`: runs unit + integration tests with `-coverpkg=./internal/...,./pkg/...,./configs/...`, excludes `internal/infra/database/sqlc` (generated), `mocks/` and `internal/testbin`, fails below 80%
 - [ ] Final run on a clean machine: `make docker-run && make test-e2e`
 
 **Done when:** every evaluation criterion of the challenge maps to a section of the README; `make cover` passes.

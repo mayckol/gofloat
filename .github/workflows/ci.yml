@@ -40,7 +40,7 @@ jobs:
       # Includes the unit tests again, with the race detector and coverage.
       # The runner has Docker, which the integration tests need from Wave 1.4 on.
       - name: Unit + integration tests, race detector, coverage
-        run: go test -race -tags integration -coverpkg=./internal/... -coverprofile=coverage.out ./...
+        run: go test -race -tags integration -coverpkg=./internal/...,./pkg/...,./configs/... -coverprofile=coverage.out ./...
       - name: Coverage summary
         run: go tool cover -func=coverage.out | tail -1
       - name: E2E tests

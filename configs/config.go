@@ -1,6 +1,6 @@
 // Package config reads the process configuration from environment variables
 // and validates it with one Zog schema.
-package config
+package configs
 
 import (
 	"errors"

@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/mayckol/gofloat/internal/platform/testbin"
+	"github.com/mayckol/gofloat/internal/testbin"
 )
 
 // Both binaries load the config and log the same way, so one set of tests runs against each.
