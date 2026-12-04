@@ -1,0 +1,136 @@
+// Package webserver is the HTTP server of the api: the chi router with its middleware, the health
+// probes, and the lifecycle of the http.Server behind it.
+package webserver
+
+import (
+	"cmp"
+	"context"
+	"net"
+	"net/http"
+	"sync/atomic"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/mayckol/gofloat/internal/infra/lifecycle"
+	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
+	"github.com/mayckol/gofloat/internal/infra/webserver/middleware"
+)
+
+// Server is what lifecycle runs and stops.
+var _ lifecycle.Server = (*Server)(nil)
+
+// Options configures a Server.
+type Options struct {
+	// Listener is where the server accepts connections.
+	Listener net.Listener
+	// Readiness holds the checks behind /readyz. Nil gives an empty registry.
+	Readiness *Readiness
+	// Routes mounts the handlers under /api/v1, after the timeout, body limit and load shed.
+	// Nil mounts none.
+	Routes func(r chi.Router)
+
+	// RequestTimeout is the deadline of every /api/v1 request.
+	RequestTimeout time.Duration
+	// MaxBodyBytes caps every /api/v1 request body.
+	MaxBodyBytes int64
+	// MaxInFlight is how many /api/v1 requests may run at once.
+	MaxInFlight int
+
+	// ReadHeaderTimeout is how long a client has to send its headers. Zero means 5 s.
+	ReadHeaderTimeout time.Duration
+	// IdleTimeout is how long a keep-alive connection may wait for its next request. Zero means 120 s.
+	IdleTimeout time.Duration
+}
+
+// Server is the api's HTTP server. It sets no ReadTimeout and no WriteTimeout: the request timeout
+// covers a body that arrives slowly, and a write timeout would cut a slow client's valid response.
+type Server struct {
+	httpServer *http.Server
+	listener   net.Listener
+	readiness  *Readiness
+	cancelBase context.CancelCauseFunc
+	inFlight   atomic.Int64
+}
+
+// New builds a Server. It does not accept connections until Serve is called.
+func New(opts Options) *Server {
+	baseCtx, cancelBase := context.WithCancelCause(context.Background())
+	s := &Server{
+		listener:   opts.Listener,
+		readiness:  cmp.Or(opts.Readiness, &Readiness{}),
+		cancelBase: cancelBase,
+	}
+	s.httpServer = &http.Server{
+		Handler:           s.countInFlight(newRouter(opts, s.readiness)),
+		BaseContext:       func(net.Listener) context.Context { return baseCtx },
+		ReadHeaderTimeout: cmp.Or(opts.ReadHeaderTimeout, 5*time.Second),
+		IdleTimeout:       cmp.Or(opts.IdleTimeout, 120*time.Second),
+	}
+	return s
+}
+
+// newRouter puts recover, request id and access log on everything. The probes stop there, so a
+// saturated instance still answers them; /api/v1 adds the timeout, the body limit and the load shed.
+func newRouter(opts Options, readiness *Readiness) http.Handler {
+	r := chi.NewRouter()
+	r.Use(middleware.Recover, middleware.RequestID, middleware.AccessLog)
+	r.NotFound(handlers.NotFound)
+	r.MethodNotAllowed(handlers.MethodNotAllowed)
+
+	r.Get("/livez", Livez)
+	r.Get("/readyz", readiness.Readyz)
+	r.Route("/api/v1", func(r chi.Router) {
+		r.Use(middleware.Timeout(opts.RequestTimeout), middleware.BodyLimit(opts.MaxBodyBytes), middleware.LoadShed(opts.MaxInFlight))
+		if opts.Routes != nil {
+			opts.Routes(r)
+		}
+	})
+	return r
+}
+
+// countInFlight counts the requests that have started and not yet returned. It is the outermost
+// wrapper, so the count also holds a handler that outlives its connection after a forced Close.
+func (s *Server) countInFlight(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.inFlight.Add(1)
+		defer s.inFlight.Add(-1)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// Handler is the whole router, for tests that send requests without a socket.
+func (s *Server) Handler() http.Handler {
+	return s.httpServer.Handler
+}
+
+// Serve accepts connections on the listener until the server is shut down or closed.
+func (s *Server) Serve() error {
+	return s.httpServer.Serve(s.listener)
+}
+
+// MarkNotReady makes /readyz answer 503 server.shutting_down. /livez is not affected.
+func (s *Server) MarkNotReady() {
+	s.readiness.MarkNotReady()
+}
+
+// Shutdown refuses new connections and waits for in-flight requests until ctx ends.
+func (s *Server) Shutdown(ctx context.Context) error {
+	return s.httpServer.Shutdown(ctx)
+}
+
+// CancelBase cancels the context every request inherits, with the cause handlers.Handle answers
+// as 503 server.shutting_down.
+func (s *Server) CancelBase() {
+	s.cancelBase(handlers.ErrShuttingDown)
+}
+
+// Close drops every connection. A handler that is still running keeps its goroutine.
+func (s *Server) Close() error {
+	return s.httpServer.Close()
+}
+
+// InFlight is the number of requests that have started and not yet returned.
+func (s *Server) InFlight() int {
+	return int(s.inFlight.Load())
+}

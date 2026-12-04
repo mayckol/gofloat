@@ -6,6 +6,7 @@ tool go.uber.org/mock/mockgen
 
 require (
 	github.com/Oudwins/zog v0.23.0
+	github.com/go-chi/chi/v5 v5.5.0
 	github.com/google/uuid v1.6.0
 	github.com/stretchr/testify v1.12.1
 	go.opentelemetry.io/otel/trace v1.48.0
