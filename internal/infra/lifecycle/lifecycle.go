@@ -1,0 +1,149 @@
+// Package lifecycle runs the components of a process until a signal arrives, then stops them in order.
+package lifecycle
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
+
+	"go.uber.org/zap"
+	"golang.org/x/sync/errgroup"
+
+	"github.com/mayckol/gofloat/internal/infra/logger"
+)
+
+// Server is a component that serves until it is stopped. The HTTP server wrapper implements it.
+type Server interface {
+	// Serve blocks until the server stops. A listen error is returned as is.
+	Serve() error
+	// MarkNotReady makes the readiness probe fail, so traffic moves away before the drain starts.
+	MarkNotReady()
+	// Shutdown refuses new connections and waits for in-flight requests until ctx ends.
+	Shutdown(ctx context.Context) error
+	// CancelBase cancels the context every request inherits.
+	CancelBase()
+	// Close drops every connection, including those of in-flight requests.
+	Close() error
+	// InFlight is the number of requests that have started and not yet returned.
+	InFlight() int
+}
+
+// Deadlines of the stop sequence.
+type Deadlines struct {
+	// Drain is how long in-flight requests get to finish on their own.
+	Drain time.Duration
+	// Grace is how long they get after their context is cancelled.
+	Grace time.Duration
+	// Closers is the deadline of the context all closers share.
+	Closers time.Duration
+}
+
+type closer struct {
+	name string
+	fn   func(ctx context.Context) error
+}
+
+// Lifecycle runs servers and, once they have stopped, the registered closers.
+type Lifecycle struct {
+	deadlines Deadlines
+	servers   []Server
+	closers   []closer
+}
+
+func New(deadlines Deadlines) *Lifecycle {
+	return &Lifecycle{deadlines: deadlines}
+}
+
+// AddServer registers a server to run. A process with no server, such as the worker, is valid.
+func (l *Lifecycle) AddServer(s Server) {
+	l.servers = append(l.servers, s)
+}
+
+// AddCloser registers a function that releases a resource. Closers run in reverse registration order.
+func (l *Lifecycle) AddCloser(name string, fn func(ctx context.Context) error) {
+	l.closers = append(l.closers, closer{name: name, fn: fn})
+}
+
+// Run serves until SIGINT, SIGTERM or the end of parent, then stops the servers and runs the closers.
+// A stop caused by a signal returns nil, even when requests were abandoned. A server error or a
+// closer error stops the rest and is returned.
+func (l *Lifecycle) Run(parent context.Context) error {
+	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return l.run(ctx)
+}
+
+// run is Run without the signal handling, which cannot run inside a synctest bubble.
+func (l *Lifecycle) run(ctx context.Context) error {
+	g, gctx := errgroup.WithContext(ctx)
+	for _, s := range l.servers {
+		g.Go(func() error { return serve(s) })
+	}
+	g.Go(func() error {
+		<-gctx.Done()
+		l.stopServers(ctx)
+		return nil
+	})
+	runErr := g.Wait()
+
+	return errors.Join(runErr, l.runClosers(ctx))
+}
+
+func serve(s Server) error {
+	err := s.Serve()
+	if err == nil || errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return fmt.Errorf("serve: %w", err)
+}
+
+func (l *Lifecycle) stopServers(ctx context.Context) {
+	var wg sync.WaitGroup
+	for _, s := range l.servers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			l.stopServer(ctx, s)
+		}()
+	}
+	wg.Wait()
+}
+
+func (l *Lifecycle) stopServer(ctx context.Context, s Server) {
+	s.MarkNotReady()
+	if shutdown(ctx, s, l.deadlines.Drain) == nil {
+		return
+	}
+	s.CancelBase()
+	if shutdown(ctx, s, l.deadlines.Grace) == nil {
+		return
+	}
+	_ = s.Close()
+	logger.FromContext(ctx).Warn("abandoned requests", zap.Int("count", s.InFlight()))
+}
+
+func shutdown(ctx context.Context, s Server, deadline time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deadline)
+	defer cancel()
+	return s.Shutdown(ctx)
+}
+
+func (l *Lifecycle) runClosers(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), l.deadlines.Closers)
+	defer cancel()
+
+	var errs []error
+	for i := len(l.closers) - 1; i >= 0; i-- {
+		c := l.closers[i]
+		if err := c.fn(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("close %s: %w", c.name, err))
+		}
+	}
+	return errors.Join(errs...)
+}
