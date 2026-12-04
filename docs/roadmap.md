@@ -104,11 +104,11 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
 **Done when:** `make build lint test-unit` passes; a bad env value makes the process exit with a clear error.
 
 ### Wave 1.2: HTTP server, errors, health, graceful shutdown
-- [ ] chi router under `/api/v1`; `/livez`; `/readyz` built from a check registry: each process registers only what it uses (empty for now; Postgres added in 1.4; the worker registers Postgres + Kafka in 2.5)
-- [ ] `api healthcheck` subcommand (calls `/livez`, for distroless containers)
-- [ ] Middleware: recover (problem+json) → request id → access log (puts a mutable identity carrier in the context, filled by authentication in 1.6) → timeout → body limit → load shed. Authentication and permissions arrive in Wave 1.6
-- [ ] Error handling as in [`decisions.md` → "Error handling across layers"](decisions.md#error-handling-across-layers): `pkg/apperr`, `Handle(fn)` adapter, `writeProblem` with the kind → status lookup map, `r.NotFound` / `r.MethodNotAllowed`, `Decode` helper, `JSON` helper (sets `ETag` / `Location` when given)
-- [ ] Graceful shutdown: one shared helper for api and worker (`errgroup` + `signal.NotifyContext`): mark not ready → `server.Shutdown` with a 15 s deadline → cancel what is left → close pools
+- [x] chi router under `/api/v1`; `/livez`; `/readyz` built from a check registry: each process registers only what it uses (empty for now; Postgres added in 1.4; the worker registers Postgres + Kafka in 2.5)
+- [x] `api healthcheck` subcommand (calls `/livez`, for distroless containers)
+- [x] Middleware: recover (problem+json) → request id → access log (puts a mutable identity carrier in the context, filled by authentication in 1.6) → timeout → body limit → load shed. Authentication and permissions arrive in Wave 1.6
+- [x] Error handling as in [`decisions.md` → "Error handling across layers"](decisions.md#error-handling-across-layers): `pkg/apperr`, `Handle(fn)` adapter, `writeProblem` with the kind → status lookup map, `r.NotFound` / `r.MethodNotAllowed`, `Decode` helper, `JSON` helper (sets `ETag` / `Location` when given)
+- [x] Graceful shutdown: one shared helper for api and worker (`errgroup` + `signal.NotifyContext`): mark not ready → `server.Shutdown` with a 15 s deadline → cancel what is left → close pools
 
 **Done when:** unit tests show every error kind maps to its status and problem body, an unknown error becomes a generic `500`, a slow in-flight request finishes during SIGTERM, and a request past the deadline is cancelled.
 
