@@ -15,11 +15,11 @@ Functional (FR) and non-functional (NFR) requirements of the logistics API. Each
 | ID | Requirement | Source | Worst case if it breaks |
 |---|---|---|---|
 | FR-01 | An API client can register a vessel with name, capacity in tonnes and an optional location (coordinates, a port code, or both). The response is `201` with `Location` and `ETag`. | Q1 | Vessels can't be added, so no cargo can be created |
-| FR-02 | An API client can list vessels, paginated by cursor. | Q1, Q11 | Clients can't find a vessel to assign cargo to |
+| FR-02 | An API client can list vessels, paginated by cursor. Deleted vessels are hidden unless `?include_deleted=true`. | Q1, Q11 | Clients can't find a vessel to assign cargo to |
 | FR-03 | An API client can get one vessel's details: name, capacity, current location. | Challenge | The core "vessel details" requirement fails |
 | FR-04 | An API client can update a vessel's name and capacity (`PATCH /vessels/{id}`) and, separately, its location (`PUT /vessels/{id}/location`, Q24). `If-Match` is required on the `PATCH` and optional on the location `PUT`. A capacity below the weight the vessel currently carries is rejected. | Q1, Q13, A5 | A vessel ends up carrying more than its capacity, or two editors overwrite each other |
 | FR-05 | Every vessel location change appends a position to the vessel's position log, in the same transaction. A change is any difference in latitude, longitude or port code. Past positions are never changed. | Q19 | Where a ship was is lost, and cargo history has gaps |
-| FR-06 | An API client can delete a vessel only when no cargo and no tracking entry references it; otherwise `409`. | A3 | Cargo or history points at a vessel that no longer exists |
+| FR-06 | An API client can delete a vessel, sending `If-Match`. The delete is soft: the vessel is marked with `deleted_at` and `deleted_by`, stays readable by id, and its history is untouched. It is refused with `409 vessel.has_active_cargo` while cargo on board is `pending` or `in_transit`. A deleted vessel can't receive cargo, reassignments or positions (`vessel.deleted`); its name can be reused. | A3, Q26 | A retired ship keeps getting cargo, or its history points at nothing |
 
 ### Ports
 
@@ -36,18 +36,20 @@ Functional (FR) and non-functional (NFR) requirements of the logistics API. Each
 | FR-09 | An API client can list cargoes, filtered by status and/or vessel, paginated by cursor. | Challenge, Q11 | Clients can't see what is pending or on a ship |
 | FR-10 | An API client can get one cargo, including its status and vessel. | Challenge | The core "retrieve cargo" requirement fails |
 | FR-11 | An API client can update a cargo's description (until delivered) and its weight and vessel (only while `pending`), sending `If-Match`. | Q4, A10 | Delivered records change after the fact |
-| FR-12 | An API client can change a cargo's status, forward only: `pending → in_transit → delivered`, sending `If-Match`. Any other transition is `409`. | Challenge, Q3 | A delivered cargo goes back to pending; the audit trail lies |
+| FR-12 | An API client can change a cargo's status, forward only: `pending → in_transit → delivered`, sending `If-Match`. Any other transition, including any change from `delivered` or `cancelled`, is `409`. Cancelling goes through FR-34. | Challenge, Q3 | A delivered cargo goes back to pending; the audit trail lies |
 | FR-13 | A status change writes, in one transaction: the new status, a `status_change` tracking entry and an outbox event. Either all three are saved or none. | Q2, Q8 | Status and history disagree, or an event is lost |
-| FR-14 | The total weight of non-delivered cargo on a vessel never exceeds its capacity. Checked on cargo create, reassignment, weight change and vessel capacity decrease, safely under concurrent requests. | A5 | A ship is overloaded on paper |
-| FR-15 | Cargo cannot be deleted. | A3 | Audit history disappears |
+| FR-14 | The total weight of `pending` and `in_transit` cargo on a vessel never exceeds its capacity. Checked on cargo create, reassignment, weight change and vessel capacity decrease, safely under concurrent requests. | A5 | A ship is overloaded on paper |
+| FR-15 | Cargo cannot be deleted; it is closed as `delivered` or `cancelled`. | A3, Q26 | Audit history disappears |
+| FR-34 | An API client can cancel a `pending` cargo (`POST /cargoes/{id}/cancel`, `If-Match`, optional `note`). In one transaction: status `cancelled`, a `status_change` tracking entry, an outbox event; the vessel's capacity is freed. From any other status: `409 cargo.invalid_transition`. | Q3, Q26 | A dropped booking keeps blocking a ship's capacity forever |
 
 ### Tracking
 
 | ID | Requirement | Source | Worst case if it breaks |
 |---|---|---|---|
-| FR-16 | An API client can add a manual tracking entry (location required: coordinates, a port code or both, where a port-only location takes the port's coordinates; optional note) to a cargo that is not delivered. The vessel and status at that moment are recorded automatically; `recorded_at` is set by the server. | Q2, A7, A9 | Movements can't be reported |
-| FR-17 | An API client can read a cargo's complete movement history: its tracking entries plus its vessel's positions while the cargo was `in_transit`, oldest first, paginated. Every item carries the same `location` object. | Challenge, Q19 | The core "tracking history" requirement fails |
+| FR-16 | An API client can add a manual tracking entry (location required: coordinates, a port code or both, where a port-only location takes the port's coordinates; optional note) to a cargo that is not `delivered` or `cancelled`. The vessel and status at that moment are recorded automatically; `recorded_at` is set by the server. | Q2, A7, A9 | Movements can't be reported |
+| FR-17 | An API client can read a cargo's complete movement history: its tracking entries plus its vessel's positions while the cargo was `in_transit`, oldest first, paginated. Every item carries the same `location` object; a corrected item carries `corrected_by` and stays in the list. | Challenge, Q19 | The core "tracking history" requirement fails |
 | FR-18 | Tracking entries can never be changed or deleted, not even with direct SQL. | Challenge, A4 | History can be rewritten; the audit requirement fails |
+| FR-35 | An API client can correct a wrong `manual` tracking entry (`POST /cargoes/{id}/tracking` with `corrects_id` and a required `note`) or a wrong vessel position (`POST /vessels/{id}/positions/{position_id}/correction`). The original stays; history marks it `corrected_by`. Each row can be corrected once. Correcting the vessel's latest position also updates its current location. | A4, Q26 | A wrong report stays in the history as truth forever |
 
 ### Events (bonus)
 
@@ -57,6 +59,7 @@ Functional (FR) and non-functional (NFR) requirements of the logistics API. Each
 | FR-20 | No event is lost when Kafka is down: it is published once Kafka is back. Events of one cargo are published in the order they happened. | Q8 | Missing or out-of-order events |
 | FR-21 | A background consumer logs each event and stores it in `cargo_events` exactly once, even if Kafka delivers it twice. | Challenge | Duplicate or missing audit rows |
 | FR-22 | A message the consumer can never process goes to a dead-letter topic; a database error is retried without losing the message. | Q8 | One bad message blocks all events, or a DB outage loses events |
+| FR-37 | Published outbox rows older than 7 days (`OUTBOX_RETENTION`) are deleted by the worker in small batches; unpublished rows are never deleted. | Q26 | The outbox table grows forever |
 
 ### Cross-cutting API behaviour
 
@@ -65,6 +68,8 @@ Functional (FR) and non-functional (NFR) requirements of the logistics API. Each
 | FR-23 | Every endpoint except `/livez`, `/readyz` and `/docs` requires a valid key (`X-API-Key: gf_<env>_<key_id>_<secret><checksum>`): well-formed with a valid checksum, known, not revoked, not expired, its client not disabled. Otherwise one generic `401` with `WWW-Authenticate: ApiKey realm="gofloat"`; the specific reason is only logged. Unknown paths under `/api/v1` also return `401` to unauthenticated callers, not `404`. | Q15, A8 | Anyone can change data |
 | FR-32 | Every route requires a permission (reads included); a key whose role lacks it gets `403 auth.forbidden`, checked before the body, `If-Match` or idempotency key is looked at. Roles and permissions as in [`roles.md`](roles.md). | Q22 | A read-only client changes data, or a port system deletes ships |
 | FR-33 | Keys expire (at most 90 days), can be rotated with overlap and revoked, without restarting the API. A new or revoked key takes effect on every replica within `AUTH_REFRESH_INTERVAL` (10 s); expiry is exact. A replica whose key snapshot is older than `AUTH_MAX_SNAPSHOT_AGE` (5 min) reports not ready. Within 14 days of expiry, responses carry `X-API-Key-Expires-At`. | Q15, Q23 | A leaked key works forever, or a partner is cut off without warning |
+| FR-36 | Every business change records who made it: `created_by` / `updated_by` on vessels and cargoes, `deleted_by` on vessels, `created_by` on tracking entries and vessel positions, each the client of the API key used. Disabling a client or revoking a key records the person (`--by`). | Q27 | Nobody can tell which system changed or deleted a record |
+| FR-38 | Each cargo belongs to the client that created it (`owner_client_id`). A client without `cargoes:all` (`viewer`, `operator`) lists, reads, edits, cancels, changes status of and reads or writes tracking for only its own cargo; any other cargo id returns `404`. Clients with `cargoes:all` (`tracker`, `fleet_admin`, `admin`) see all. Vessels and ports are visible to every client. | Q28 | One customer reads another customer's cargo, contents and route |
 | FR-24 | Input is validated against the rules below; malformed JSON or unknown fields → `400`, rule violations → `422` with a per-field error list. | Challenge | Bad data reaches the database |
 | FR-25 | Every response is JSON: resources as objects, lists as `{data, next_cursor}`, errors as `application/problem+json` with a stable `code`. Errors from nginx use the same format. | Challenge, A2 | Clients can't parse errors reliably |
 | FR-26 | Versioned resources (vessel, cargo) return an `ETag`; writes require `If-Match` (`428` if missing, `412` if stale), except `PUT /vessels/{id}/location`, where it is optional and checked only when sent (Q24). | Q13 | Lost updates between concurrent clients |
@@ -86,8 +91,9 @@ Functional (FR) and non-functional (NFR) requirements of the logistics API. Each
 | `cargo.description` | Required, 1–500 characters after trimming |
 | `cargo.weight_tonnes` | Required, number > 0, up to 3 decimals |
 | `cargo.vessel_id` | Required, UUID of an existing vessel (`422` if it doesn't exist) |
-| `status` | One of `pending`, `in_transit`, `delivered` |
-| `tracking.note` | Optional, ≤ 500 characters |
+| `status` (on `PATCH /cargoes/{id}/status`) | `in_transit` or `delivered`; `cancelled` is only reachable through the cancel endpoint (`422` here) |
+| `tracking.note` | Optional, ≤ 500 characters; required (1–500) on a correction |
+| `corrects_id` | UUID of a `manual` tracking entry of the same cargo (or a position of the same vessel) not already corrected; else `422` / `409` |
 | `Idempotency-Key` | Optional, 1–255 printable ASCII characters |
 | `If-Match` | A quoted version, e.g. `"3"` |
 | `X-API-Key` | `gf_` + `live` or `test` + `_` + 12 base62 `key_id` + `_` + 43 base62 secret + 6 base62 CRC32 checksum; anything else, or a wrong checksum, is `401` without any lookup |

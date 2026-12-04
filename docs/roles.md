@@ -34,11 +34,14 @@ Every API client is a row in `api_clients` with exactly one role, and holds one 
 |---|---|---|---|---|---|
 | `vessels:read`, `cargoes:read`, `tracking:read`, `ports:read` | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `vessels:write` (create; edit name, capacity) | | | | ✓ | ✓ |
-| `vessels:location` (report a vessel's position) | | ✓ | | ✓ | ✓ |
-| `vessels:delete` | | | | ✓ | ✓ |
-| `cargoes:write` (create; edit description, weight, vessel) | | | ✓ | | ✓ |
+| `vessels:location` (report or correct a vessel's position) | | ✓ | | ✓ | ✓ |
+| `vessels:delete` (soft delete: marks the ship out of service) | | | | ✓ | ✓ |
+| `cargoes:write` (create; edit description, weight, vessel; cancel) | | | ✓ | | ✓ |
 | `cargoes:status` (pending → in transit → delivered) | | ✓ | ✓ | | ✓ |
-| `tracking:write` (add a tracking entry) | | ✓ | ✓ | | ✓ |
+| `tracking:write` (add or correct a tracking entry) | | ✓ | ✓ | | ✓ |
+| `cargoes:all` (see every client's cargo, not only its own) | | ✓ | | ✓ | ✓ |
+
+**Whose cargo:** a cargo belongs to the client that created it. `viewer` and `operator` are customer systems: they see and change only their own cargo, and someone else's cargo answers `404` as if it didn't exist. `tracker`, `fleet_admin` and `admin` are the platform's own systems and see all. Vessels and ports are shared by everyone (Q28).
 
 ### viewer
 - **Typical client:** a dashboard or a customer portal.
@@ -49,19 +52,19 @@ Every API client is a row in `api_clients` with exactly one role, and holds one 
 ### tracker
 - **Typical client:** a port system, a carrier system, an AIS feed.
 - **Purpose:** report what physically happens: a ship moved, a cargo left or arrived, a cargo was seen somewhere.
-- **Can:** everything `viewer` can; `PUT /vessels/{id}/location`; change cargo status (including marking it delivered, which is final and emits an event); add tracking entries.
+- **Can:** everything `viewer` can; report and correct vessel positions (`PUT /vessels/{id}/location`, position corrections); change cargo status (including marking it delivered, which is final and emits an event); add tracking entries.
 - **Cannot:** create, edit or delete vessels; create or edit cargo.
 
 ### operator
 - **Typical client:** the booking or operations system.
 - **Purpose:** own the cargo's commercial life: register it, correct it, assign it to a vessel, move its status.
-- **Can:** everything `viewer` can; create and edit cargo; change cargo status; add tracking entries.
+- **Can:** everything `viewer` can; create, edit and cancel cargo; change cargo status; add and correct tracking entries.
 - **Cannot:** create, edit, move or delete vessels.
 
 ### fleet_admin
 - **Typical client:** the fleet management system.
 - **Purpose:** keep the fleet register correct.
-- **Can:** everything `viewer` can; create and edit vessels; report vessel locations; delete vessels (only when nothing references them).
+- **Can:** everything `viewer` can; create and edit vessels; report vessel locations; delete vessels (soft delete; refused while cargo on board is pending or in transit).
 - **Cannot:** create or edit cargo, change cargo status, add tracking entries.
 
 ### admin
@@ -105,9 +108,13 @@ Every API client is a row in `api_clients` with exactly one role, and holds one 
 
 **Who:** a periodic job inside the `worker` process.
 
-**Purpose:** keep the `idempotency_keys` table small by deleting expired rows. Correctness never depends on it: an expired row is already treated as absent.
+**Purpose:** delete technical rows whose job is done (Q26). Correctness never depends on it.
 
-**Can:** delete expired `idempotency_keys` rows. Nothing else.
+**Can:**
+- delete expired `idempotency_keys` rows (an expired row is already treated as absent);
+- delete `outbox` rows published more than 7 days ago (Kafka and `cargo_events` already hold them).
+
+Nothing else: business data is never deleted.
 
 ---
 
@@ -123,9 +130,9 @@ Every API client is a row in `api_clients` with exactly one role, and holds one 
 - Runs migrations and seed (automatic in compose; `make migrate-up`, `make seed` locally). The seed creates one demo client per role with fixed demo keys, documented in `.env.example` and the README
 - Manages API access with CLI subcommands (UC-11):
   - `api client create --name <name> --role <role>`
-  - `api client disable --name <name>` (cuts every key of that client at the next reload)
+  - `api client disable --name <name> --by <your name>` (cuts every key of that client at the next reload; records who did it)
   - `api key create --client <name> --ttl <duration>` (default and maximum 90 days; the key is printed once and never stored in clear)
-  - `api key revoke <key_id>`
+  - `api key revoke <key_id> --by <your name>`
 - Watches Grafana dashboards and Jaeger traces; reads structured logs
 
 **Has no API role:** to call the API, the platform team uses a key like any API client.

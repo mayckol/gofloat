@@ -11,6 +11,7 @@ Common to every API use case (not repeated below):
 | API accepts the request | Instance at its in-flight limit, or shutting down | `503` + `Retry-After` |
 | API checks the key (in-memory snapshot, no database call) | Missing, malformed, unknown, revoked or expired key, or disabled client | `401` (one generic body, `WWW-Authenticate: ApiKey realm="gofloat"`) |
 | API checks the route's permission | The key's role lacks it | `403` `auth.forbidden` |
+| API loads a cargo (any `/cargoes/{id}…` route) | The cargo belongs to another client and the key's role lacks `cargoes:all` (Q28) | `404`, the same answer as a cargo that doesn't exist |
 | API decodes the body | Malformed JSON or unknown field | `400` |
 | API runs the request | Unexpected failure | `500` with a generic message and `request_id` |
 
@@ -61,7 +62,7 @@ All paths are under `/api/v1`.
 1. Client sends `PATCH /vessels/{id}` with `If-Match: "<version>"` and any of `name`, `capacity_tonnes`.
 2. The system validates the input.
 3. In one transaction, the system locks the vessel row and checks the version.
-4. If capacity decreased, the system checks it still covers the weight of the vessel's non-delivered cargo.
+4. If capacity decreased, the system checks it still covers the weight of the vessel's `pending` and `in_transit` cargo.
 5. The system saves the vessel with version + 1 and returns `200` with the vessel and the new `ETag`.
 
 **Errors**
@@ -107,28 +108,29 @@ All paths are under `/api/v1`.
 
 ---
 
-## UC-03 Delete a vessel
+## UC-03 Delete a vessel (soft delete)
 
 - **Actor:** `fleet_admin` or `admin`
 - **Permission:** `vessels:delete`
-- **Goal:** remove a ship registered by mistake or retired with no history
-- **Requirements:** FR-06, FR-26
-- **Preconditions:** the vessel exists; the client has its current `ETag`
+- **Goal:** take a ship out of service (sold, scrapped, registered by mistake) without losing any history
+- **Requirements:** FR-06, FR-26, FR-36
+- **Preconditions:** the vessel exists and is not deleted; the client has its current `ETag`
 
 **Main flow**
 1. Client sends `DELETE /vessels/{id}` with `If-Match`.
-2. The system checks the version and deletes the vessel and its position log.
-3. The system returns `204`.
+2. In one transaction, the system locks the vessel, checks the version, and checks that no cargo on board is `pending` or `in_transit`.
+3. The system sets `deleted_at = now()` and `deleted_by = <the client>`, version + 1. Nothing is physically removed.
+4. The system returns `204`.
 
 **Errors**
 
 | When | Result |
 |---|---|
-| Vessel not found | `404` |
+| Vessel not found, or already deleted | `404` |
 | No `If-Match` / stale version | `428` / `412` |
-| A cargo or a tracking entry references the vessel | `409` `vessel.in_use` |
+| Cargo on board is `pending` or `in_transit` | `409` `vessel.has_active_cargo` (reassign, deliver or cancel it first) |
 
-**Postconditions:** the vessel and its positions are gone; nothing referenced them.
+**Postconditions:** the vessel is hidden from `GET /vessels` (shown with `?include_deleted=true`), still returned by `GET /vessels/{id}` with `deleted_at` and `deleted_by`; its past cargo, positions and history are unchanged; new cargo, reassignment or positions to it are refused with `vessel.deleted`; its name can be reused.
 
 ---
 
@@ -137,14 +139,14 @@ All paths are under `/api/v1`.
 - **Actor:** `operator` or `admin`
 - **Permission:** `cargoes:write`
 - **Goal:** register goods to be shipped on a vessel
-- **Requirements:** FR-07, FR-08, FR-14, FR-24, FR-27
+- **Requirements:** FR-07, FR-08, FR-14, FR-24, FR-27, FR-38
 - **Preconditions:** the target vessel exists
 
 **Main flow**
 1. Client sends `POST /cargoes` with `description`, `weight_tonnes`, `vessel_id` (optionally `Idempotency-Key`).
 2. The system validates the input.
-3. In one transaction, the system locks the vessel row and checks that the vessel's non-delivered load plus this weight stays within capacity.
-4. The system creates the cargo as `pending` (version 1) and a `created` tracking entry at the vessel's current location.
+3. In one transaction, the system locks the vessel row and checks that the vessel's `pending` and `in_transit` load plus this weight stays within capacity, and that the vessel is not deleted (`422 vessel.deleted`).
+4. The system creates the cargo as `pending` (version 1), owned by the calling client (`owner_client_id`, Q28), and a `created` tracking entry at the vessel's current location.
 5. The system returns `201` with the cargo, `Location` and `ETag: "1"`.
 
 **Alternate flows**
@@ -189,7 +191,8 @@ All paths are under `/api/v1`.
 | Cargo not found | `404` |
 | Unknown status value | `422` |
 | No `If-Match` / stale version | `428` / `412` |
-| Transition not allowed (backwards, skipping a step, same status, or from `delivered`) | `409` `cargo.invalid_transition` |
+| Transition not allowed (backwards, skipping a step, same status, or from `delivered` / `cancelled`) | `409` `cargo.invalid_transition` |
+| `status: "cancelled"` sent here | `422` (use UC-13) |
 
 **Postconditions:** status, history and outbox agree; nothing is saved if any part fails.
 
@@ -248,7 +251,7 @@ All paths are under `/api/v1`.
 | Validation failure | `422` |
 | Missing location | `422` |
 | Unknown port code | `422` `location.port_not_found` |
-| Cargo is `delivered` | `409` `tracking.cargo_delivered` |
+| Cargo is `delivered` or `cancelled` | `409` `tracking.cargo_closed` |
 | Idempotency errors | as in UC-01 |
 
 **Postconditions:** the history has one more entry; no earlier entry changed.
@@ -335,6 +338,63 @@ All paths are under `/api/v1`.
 
 ---
 
+## UC-13 Cancel a cargo
+
+- **Actor:** `operator` or `admin`
+- **Permission:** `cargoes:write`
+- **Goal:** drop a booking that won't ship, and free the ship's capacity
+- **Requirements:** FR-14, FR-26, FR-34, FR-36
+- **Preconditions:** the cargo exists and is `pending`; the client has its current `ETag`
+
+**Main flow**
+1. Client sends `POST /cargoes/{id}/cancel` with `If-Match` and an optional `note` (the reason).
+2. In one transaction, the system locks the cargo, checks the version and that the status is `pending`.
+3. The system sets the status to `cancelled` (version + 1, `updated_by`), writes a `status_change` tracking entry and an outbox event (`old_status: pending`, `new_status: cancelled`).
+4. The system returns `200` with the cargo and the new `ETag`.
+
+**Errors**
+
+| When | Result |
+|---|---|
+| Cargo not found | `404` |
+| No `If-Match` / stale version | `428` / `412` |
+| Cargo is not `pending` | `409` `cargo.invalid_transition` |
+
+**Postconditions:** the cargo is final; its weight no longer counts against the vessel's capacity; it still appears in lists (filter `status=cancelled`) and keeps its history.
+
+---
+
+## UC-14 Correct a wrong tracking entry or vessel position
+
+- **Actor:** for entries: `tracker`, `operator` or `admin` (`tracking:write`); for positions: `tracker`, `fleet_admin` or `admin` (`vessels:location`)
+- **Goal:** fix a report that was wrong (wrong port, wrong coordinates) without erasing it
+- **Requirements:** FR-17, FR-18, FR-35, FR-36
+- **Preconditions:** the wrong row exists and has not been corrected yet
+
+**Main flow (tracking entry)**
+1. Client sends `POST /cargoes/{id}/tracking` with the right `location`, `corrects_id: <wrong entry>` and a `note` with the reason.
+2. The system checks the wrong entry belongs to this cargo, is a `manual` entry and isn't corrected yet.
+3. The system adds an entry with `source = correction`.
+4. The system returns `201`. In history both rows appear; the wrong one carries `corrected_by`.
+
+**Main flow (vessel position)**
+1. Client sends `POST /vessels/{id}/positions/{position_id}/correction` with the right `location` and a `note`.
+2. The system adds a position row with `corrects_id`; if the wrong one was the vessel's latest, the vessel's current location is updated too (version + 1).
+3. The system returns `201`.
+
+**Errors**
+
+| When | Result |
+|---|---|
+| Wrong row not found, or not of this cargo / vessel | `404` |
+| Missing `note` or location | `422` |
+| Trying to correct an automatic entry (`created`, `status_change`) | `422` `tracking.not_correctable` (correct the vessel position instead) |
+| Already corrected | `409` `tracking.already_corrected` / `position.already_corrected` |
+
+**Postconditions:** nothing was changed or removed; the history shows what was reported, what replaced it, by whom and why. Corrections are allowed on any cargo status, `delivered` included.
+
+---
+
 ## UC-11 Issue, rotate and revoke an API key
 
 - **Actor:** Platform team (person), on the command line; not an HTTP endpoint (Q23)
@@ -350,8 +410,8 @@ All paths are under `/api/v1`.
 
 **Alternate flows**
 - **Rotate:** the platform team issues a second key for the same client, the client switches to it, then the platform team revokes the old one. Both keys work in between; idempotency records follow the client, so retries still match.
-- **Revoke:** `api key revoke <key_id>` sets `revoked_at`; the key gets `401` on every replica within one refresh interval.
-- **Disable a client:** `api client disable --name <name>` sets `disabled_at`; all its keys stop working at the next reload.
+- **Revoke:** `api key revoke <key_id> --by <name>` sets `revoked_at` and `revoked_by`; the key gets `401` on every replica within one refresh interval.
+- **Disable a client:** `api client disable --name <name> --by <name>` sets `disabled_at` and `disabled_by`; all its keys stop working at the next reload.
 - **Expiry:** from 14 days before `expires_at`, responses carry `X-API-Key-Expires-At`; at `expires_at` the key gets `401` immediately (checked in memory on every request).
 - **Is the old key still used?** `last_used_at` shows it before the platform team revokes.
 
@@ -382,7 +442,12 @@ All paths are under `/api/v1`.
 | FR-11 | UC-06 |
 | FR-12, FR-13 | UC-05 |
 | FR-14 | UC-02, UC-04, UC-06 |
-| FR-15 | No delete endpoint for cargo (checked: `DELETE /cargoes/{id}` → `405`) |
+| FR-15 | No delete endpoint for cargo (checked: `DELETE /cargoes/{id}` → `405`); UC-05, UC-13 close it |
+| FR-34 | UC-13 |
+| FR-35 | UC-14 |
+| FR-38 | UC-04 (sets the owner); common table (404 on another client's cargo); UC-05 – UC-08, UC-13, UC-14 |
+| FR-36 | UC-01, UC-03, UC-04, UC-07, UC-11, UC-12 (who is recorded on each write) |
+| FR-37 | Maintenance job ([`roles.md`](roles.md)) |
 | FR-16 | UC-07 |
 | FR-17 | UC-08 |
 | FR-18 | UC-07 (postcondition), checked in integration tests |

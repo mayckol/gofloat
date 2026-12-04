@@ -49,7 +49,7 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
 ### Wave 0.2: Diagrams (archify)
 - [ ] `docs/assets/diagrams/context.html`: system context (client → nginx → api-1/api-2 → Postgres; worker → Postgres / Kafka)
 - [ ] `docs/assets/diagrams/erd.html`: ports, api_clients, api_keys, vessels, vessel_positions, cargoes, tracking_entries, idempotency_keys, outbox, cargo_events
-- [ ] `docs/assets/diagrams/cargo-status.html`: state machine pending → in_transit → delivered
+- [ ] `docs/assets/diagrams/cargo-status.html`: state machine pending → in_transit → delivered, and pending → cancelled
 - [ ] `docs/assets/diagrams/seq-status-change.html`: PATCH status → transaction (cargo + tracking + outbox) → relay → Kafka → consumer → cargo_events
 - [ ] `docs/assets/diagrams/seq-idempotent-post.html`: first request, concurrent duplicate (waits, then 409), replay, body mismatch, expired key
 - [ ] `docs/assets/diagrams/deployment.html`: compose services, profiles, ports, networks, health dependencies
@@ -135,7 +135,7 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
 ### Wave 1.6: Clients, keys, roles
 - [ ] Migrations: `api_role` enum, `api_clients`, `api_keys` with `updated_at` and `last_used_at` (see [`entities.md`](entities.md#apiclient))
 - [ ] Seams (Q25): `Authenticator` → `Principal{Kind, ID, Name, Role, CredentialID}` and `KeyStore.Lookup`; authorization reads only the `Principal`
-- [ ] CLI subcommands in the `api` binary: `client create`, `client disable`, `key create` (prints the key once), `key revoke`; run through `make` targets (`make client-create`, `make key-create`, …) that call `docker compose exec api-1 /api …`
+- [ ] CLI subcommands in the `api` binary: `client create`, `client disable --by`, `key create` (prints the key once), `key revoke --by`; run through `make` targets (`make client-create`, `make key-create`, …) that call `docker compose exec api-1 /api …`
 - [ ] Key snapshot loader: one goroutine in the shutdown `errgroup`; loads live keys every `AUTH_REFRESH_INTERVAL` (env, default 10 s; 200 ms in `docker-compose.test.yml`) into an immutable map swapped through `atomic.Pointer`; first load must succeed before `/readyz` is ready; a snapshot older than `AUTH_MAX_SNAPSHOT_AGE` (5 min) turns `/readyz` not ready; failures keep the last snapshot and update `auth_key_refresh_errors_total` / `auth_key_snapshot_age_seconds`
 - [ ] `Authenticate` middleware (router-wide on `/api/v1`): format + CRC32 checksum check (no lookup if wrong) → map lookup → SHA-256 + constant-time compare, also for unknown key ids → expiry; `X-API-Key-Expires-At` within 14 days of expiry; `last_used_at` batched in the background; yields `Principal{Kind, ID, Name, Role, CredentialID}` and fills the access-log carrier; one generic `401` + `WWW-Authenticate`
 - [ ] `Require(permission)` per route with the role → permission lookup map (Q22); `403 auth.forbidden`
@@ -155,39 +155,41 @@ Each wave includes: migration (with `down`), sqlc queries, repository (integrati
 ### Wave 2.1: Vessels, position log, contract and e2e setup
 - [ ] Migrations:
   - `ports` (code char(5) PK with the UN/LOCODE CHECK, name UNIQUE, latitude, longitude) + about 20 real ports inserted by the same migration (Q21)
-  - `vessels` (id, name UNIQUE ignoring case, capacity_tonnes > 0, latitude, longitude, port_code FK, version, created_at, updated_at) with the A6 CHECKs
-  - `vessel_positions` (id, vessel_id FK `ON DELETE CASCADE`, latitude, longitude NOT NULL, port_code FK, recorded_at); index `(vessel_id, recorded_at, id)`; trigger rejecting UPDATE
-- [ ] `POST/GET/GET{id}/PATCH/DELETE /api/v1/vessels` (PATCH: name and capacity only); `PUT /api/v1/vessels/{id}/location` (Q24, `If-Match` optional); pagination; `ETag`; `If-Match` required on PATCH/DELETE
+  - `vessels` (id, name, capacity_tonnes > 0, latitude, longitude, port_code FK, version, created_at, updated_at, created_by, updated_by, deleted_at, deleted_by) with the A6 CHECKs; UNIQUE index on `lower(name) WHERE deleted_at IS NULL`; index `(created_at, id) WHERE deleted_at IS NULL`
+  - `vessel_positions` (id, vessel_id FK `ON DELETE RESTRICT`, latitude, longitude NOT NULL, port_code FK, recorded_at, corrects_id, note, created_by); index `(vessel_id, recorded_at, id)`; UNIQUE `(corrects_id) WHERE corrects_id IS NOT NULL`; triggers rejecting UPDATE/DELETE/TRUNCATE
+- [ ] `POST/GET/GET{id}/PATCH/DELETE /api/v1/vessels` (PATCH: name and capacity only); `PUT /api/v1/vessels/{id}/location` (Q24, `If-Match` optional); pagination; `ETag`; `If-Match` required on PATCH/DELETE; DELETE is a soft delete (A3); `GET /vessels?include_deleted=true`; `POST /vessels/{id}/positions/{position_id}/correction` (UC-14); every write sets `created_by` / `updated_by` from the `Principal` (Q27)
 - [ ] Vessel create and every location change insert one `vessel_positions` row in the same transaction; a port-only location takes the port's coordinates
 - [ ] `GET /api/v1/ports` (read-only, sorted by code)
 - [ ] `db/seed/` demo vessels, applied by the compose `seed` service and by `make seed`
 - [ ] `docker-compose.test.yml` (API + Postgres, isolated ports and volumes) + e2e harness (HTTP client through nginx, API key, helpers) + `kin-openapi` check of every e2e response against `api/openapi.yaml`
 - [ ] Coverage gate turned on (see Wave 3.1 for the rule)
 
-**Done when:** CRUD works through nginx; a stale `If-Match` returns 412; a missing one returns 428; moving a vessel twice leaves 3 position rows (create + 2 moves); an unknown port code returns 422; a port-only location stores the port's coordinates; every e2e response matches the spec.
+**Done when:** CRUD works through nginx; a stale `If-Match` returns 412; a missing one returns 428; moving a vessel twice leaves 3 position rows (create + 2 moves); an unknown port code returns 422; a port-only location stores the port's coordinates; every e2e response matches the spec; a deleted vessel is hidden from the list, still readable by id, refuses a new position, and its name can be reused; correcting the latest position moves the vessel.
 
 ### Wave 2.2: Cargoes
-- [ ] Migration: `cargo_status` enum; `cargoes` (id, description, weight_tonnes > 0, status, vessel_id FK `ON DELETE RESTRICT` NOT NULL, version, timestamps); indexes `(vessel_id)`, `(status, created_at, id)`, `(created_at, id)`
+- [ ] Migration: `cargo_status` enum (`pending`, `in_transit`, `delivered`, `cancelled`); `cargoes` (id, description, weight_tonnes > 0, status, vessel_id FK `ON DELETE RESTRICT` NOT NULL, version, timestamps, created_by, updated_by, owner_client_id FK NOT NULL); indexes `(owner_client_id, created_at, id)`, `(owner_client_id, status, created_at, id)`, `(vessel_id, created_at, id)`, `(status, created_at, id)`, `(created_at, id)`, and partial `(vessel_id) INCLUDE (weight_tonnes) WHERE status IN ('pending', 'in_transit')` for the capacity check (see the index plan in [`entities.md`](entities.md#index-plan))
 - [ ] `POST /cargoes`, `GET /cargoes` (filter by status / vessel), `GET /cargoes/{id}`, `PATCH /cargoes/{id}` (description; weight and vessel only while `pending`)
 - [ ] Capacity check on every path in A5, including the vessel capacity PATCH from 2.1
-- [ ] Deleting a vessel that has cargo returns 409 (`vessel.in_use`)
+- [ ] Deleting a vessel with `pending` or `in_transit` cargo returns 409 (`vessel.has_active_cargo`); a deleted vessel refuses new cargo and reassignment (`422 vessel.deleted`)
+- [ ] Owner filter (Q28): cargo create sets `owner_client_id` from the `Principal`; every cargo query takes the principal and adds `owner_client_id = $client` unless it has `cargoes:all`; another client's cargo returns 404. Applied in the repository layer, so 2.3 tracking routes inherit it
+- [ ] `POST /cargoes/{id}/cancel` (UC-13): from `pending` only; frees capacity (its tracking entry and outbox row arrive with 2.3)
 
-**Done when:** creating cargo on a missing vessel returns 422; going over capacity returns 422 (also when two concurrent creates would together exceed it); reassigning or changing the weight of non-pending cargo returns 409.
+**Done when:** creating cargo on a missing vessel returns 422; going over capacity returns 422 (also when two concurrent creates would together exceed it); reassigning or changing the weight of non-pending cargo returns 409. An `operator` key of client A gets 404 for client B's cargo on get, edit and cancel, and doesn't see it in lists; a `tracker` key sees both.
 
 ### Wave 2.3: Tracking, status changes, outbox write
 - [ ] Migrations:
-  - `tracking_entries` (id, cargo_id FK, vessel_id FK `ON DELETE RESTRICT`, latitude, longitude, port_code FK, status_at_time, source `created|manual|status_change`, note, recorded_at); index `(cargo_id, recorded_at, id)`; triggers rejecting UPDATE/DELETE/TRUNCATE; CHECK that `manual` entries have a location
+  - `tracking_entries` (id, cargo_id FK, vessel_id FK `ON DELETE RESTRICT`, latitude, longitude, port_code FK, status_at_time, source `created|manual|status_change|correction`, note, recorded_at, corrects_id, created_by); indexes `(cargo_id, recorded_at, id)` and UNIQUE `(corrects_id) WHERE corrects_id IS NOT NULL`; triggers rejecting UPDATE/DELETE/TRUNCATE; CHECK that `manual` and `correction` entries have a location
   - `outbox` (id bigserial, event_id uuid, aggregate_id, type, payload jsonb, created_at, published_at); partial index `WHERE published_at IS NULL`
 - [ ] Cargo creation writes a `created` tracking entry (back-fills 2.2)
 - [ ] `PATCH /cargoes/{id}/status` with `If-Match`: in **one transaction**, check the transition, update the status, add a tracking entry, write an outbox row
-- [ ] `POST /cargoes/{id}/tracking` (409 on delivered cargo)
+- [ ] `POST /cargoes/{id}/tracking` (409 `tracking.cargo_closed` on delivered or cancelled cargo); corrections with `corrects_id` + `note` (UC-14), each entry once; history marks corrected items with `corrected_by`
+- [ ] Cancel (from 2.2) now also writes its `status_change` tracking entry and outbox row
 - [ ] `GET /cargoes/{id}/tracking`: paginated, oldest first; returns the `UNION ALL` of the cargo's tracking entries and its vessel's positions recorded after its `in_transit` entry and before its `delivered` entry (no upper bound while still in transit; strictly after, so the position already on the status-change entry isn't repeated) (`source = vessel_position`). Both legs apply the cursor `(recorded_at, id) > (…)` and `LIMIT n+1` before the outer `ORDER BY … LIMIT`, so each leg uses its index (NFR-13)
-- [ ] Vessel delete now also returns 409 when a tracking entry references the vessel (A3)
 
 **Done when:** pending→delivered returns 409; two concurrent status updates give one 200 and one 412; each status change leaves exactly one tracking row and one outbox row; the history can't be changed even with direct SQL; a manual entry without a location returns 422; moving a vessel that carries two in-transit cargoes adds exactly one row, and both histories show it, while its pending and delivered cargoes do not.
 
 ### Wave 2.4: Idempotency (Postgres) + worker
-- [ ] Migration: `idempotency_keys` (client_id FK, method, path, key, request_hash, response_status, response_headers, response_body, created_at, expires_at); UNIQUE `(client_id, method, path, key)`: the client, not the key, so retries survive a key rotation. `path` is the real request path (`/api/v1/cargoes/<id>/tracking`), never the route pattern. `request_hash` is SHA-256 of the raw body, so any byte change (whitespace included) counts as a different body
+- [ ] Migration: `idempotency_keys` (client_id FK, method, path, key, request_hash, response_status, response_headers, response_body, created_at, expires_at); index `(expires_at)` for the cleanup job; UNIQUE `(client_id, method, path, key)`: the client, not the key, so retries survive a key rotation. `path` is the real request path (`/api/v1/cargoes/<id>/tracking`), never the route pattern. `request_hash` is SHA-256 of the raw body, so any byte change (whitespace included) counts as a different body
 - [ ] Applies to every POST (vessel, cargo, tracking). The header is optional; without it there is no idempotency. The **service** runs the flow inside its `WithTx`:
   1. `SET LOCAL lock_timeout = '2s'` (below the request timeout)
   2. First statement: claim the key with `INSERT … ON CONFLICT … DO UPDATE … WHERE expires_at < now()`, so an expired row counts as absent and the request runs as new
@@ -207,6 +209,7 @@ Each wave includes: migration (with `down`), sqlc queries, repository (integrati
   - A DB error → retry with backoff, offset not committed
 - [ ] Trace context carried in Kafka headers; worker `/readyz` checks Postgres + Kafka
 - [ ] Metrics: outbox lag (oldest unpublished row), consumer lag
+- [ ] Cleanup job deletes published outbox rows older than `OUTBOX_RETENTION` (7 days) in batches (FR-37); index `(published_at) WHERE published_at IS NOT NULL`
 
 **Done when:** stopping Kafka, changing a status, then starting Kafka still delivers the event exactly once into `cargo_events`; two worker replicas never publish out of order; one trace in Jaeger covers HTTP → outbox → Kafka → consumer.
 
@@ -226,8 +229,9 @@ Each wave includes: migration (with `down`), sqlc queries, repository (integrati
 - [ ] k6 scenarios in `test/load/`: burst for one API key → 429 from nginx; overload → 503 + `Retry-After` from load shedding (both replicas stay in rotation)
 - [ ] Grafana panels: rejections, p95 latency, outbox lag, consumer lag
 - [ ] Stop one API replica during load → no 5xx beyond the requests that were in flight
+- [ ] Index benchmark analysis as described in [`entities.md` → "Benchmark analysis"](entities.md#benchmark-analysis-after-implementation): `make bench-seed`, `EXPLAIN (ANALYZE, BUFFERS)` for every planned query, k6 with `pg_stat_statements`, unused indexes from `pg_stat_user_indexes`, write cost per optional index; results and keep/remove decisions in `docs/benchmarks.md`
 
-**Done when:** the k6 report and Grafana screenshots are attached to the pull request.
+**Done when:** the k6 report and Grafana screenshots are attached to the pull request; `docs/benchmarks.md` records a measured keep/remove decision for every index in the plan.
 
 ---
 

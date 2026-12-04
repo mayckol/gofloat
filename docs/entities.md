@@ -19,16 +19,16 @@ Port   1 ──< Vessel / VesselPosition / TrackingEntry   (optional port_code o
 
 | Entity | Kind | Mutable | Deletable |
 |---|---|---|---|
-| Vessel | Business | Yes (versioned) | Only when unreferenced |
-| VesselPosition | Business, history | No | Only together with its vessel |
-| Cargo | Business | Yes (versioned, status forward only) | Never |
-| TrackingEntry | Business, history | No | Never |
+| Vessel | Business | Yes (versioned) | Soft delete only (`deleted_at`, `deleted_by`) |
+| VesselPosition | Business, history | No (fixed by a correction row) | Never |
+| Cargo | Business | Yes (versioned, status forward only) | Never (closed as `delivered` or `cancelled`) |
+| TrackingEntry | Business, history | No (fixed by a correction row) | Never |
 | CargoEvent | Audit | No | Never |
-| OutboxMessage | Technical | Only `published_at` | Not in scope (kept) |
+| OutboxMessage | Technical | Only `published_at` | Published rows, after 7 days |
 | IdempotencyKey | Technical | Replaced once expired | By the maintenance job after expiry |
 | Port | Reference | No | Never |
-| ApiClient | Security | Only `disabled_at` | Never (disabled instead) |
-| ApiKey | Security | Only `revoked_at` | Never (revoked or expired instead) |
+| ApiClient | Security | Only `disabled_at`, `disabled_by` | Never (disabled instead) |
+| ApiKey | Security | Only `revoked_at`, `revoked_by` | Never (revoked or expired instead) |
 
 ### How to read this table
 
@@ -50,12 +50,12 @@ The table answers three questions for each entity: why it exists, whether a row 
 
 | Entity | In plain words |
 |---|---|
-| Vessel | A ship. Its name, capacity and location change over time, so it is editable (versioned). It can be deleted only when no cargo and no tracking entry points to it; otherwise history would point to a ship that no longer exists (A3). |
-| VesselPosition | "Ship X was at Y at time Z." A past fact, so never edited. It disappears only with its ship, and a ship can only be deleted when no cargo ever used it, so no cargo history loses anything. |
-| Cargo | The goods. Editable, but its status only moves forward (pending → in transit → delivered). Never deleted: the challenge requires a full audit trail (A3). |
-| TrackingEntry | One line in a cargo's movement history. Never edited, never deleted; database triggers block it even with direct SQL (A4). This is the challenge's "cargo movements must be fully logged, not overwritten". |
+| Vessel | A ship. Its name, capacity and location change over time, so it is editable (versioned). "Deleting" a ship (sold, scrapped, registered by mistake) only marks it with `deleted_at` and who did it: the row stays, so past cargo and history still point to a real ship (A3). It can't be deleted while cargo on board is pending or in transit. |
+| VesselPosition | "Ship X was at Y at time Z." A past fact, so never edited or deleted. If a report was wrong, a correction row is added that points to it; both stay (A4). |
+| Cargo | The goods. Editable, but its status only moves forward (pending → in transit → delivered, or pending → cancelled). Never deleted: a booking that falls through is **cancelled**, which keeps the record and frees the ship's capacity (Q3, A3). |
+| TrackingEntry | One line in a cargo's movement history. Never edited, never deleted; database triggers block it even with direct SQL (A4). This is the challenge's "cargo movements must be fully logged, not overwritten". A wrong entry is fixed by adding a correction that points to it. |
 | CargoEvent | The challenge's bonus: a record of each status change, written after the event went through Kafka. A permanent audit record. |
-| OutboxMessage | A "to send" note saved in the same transaction as the status change. The worker sends it to Kafka and stamps `published_at`; that stamp is the only change ever made. Old rows are kept: cleaning them up is out of scope (a later job could remove published rows). |
+| OutboxMessage | A "to send" note saved in the same transaction as the status change. The worker sends it to Kafka and stamps `published_at`; that stamp is the only change ever made. Published rows are deleted after 7 days: by then Kafka and `cargo_events` hold the event (Q26). |
 | IdempotencyKey | Remembers "client A already sent request K, and this was the answer" for 24 h, so a retry doesn't create a duplicate. After 24 h the row counts as expired: a new request with the same key replaces it, and the maintenance job deletes old rows to save space. |
 | Port | A real port (Santos, Rotterdam…) that locations point to by code. Loaded once by a migration; never changed or deleted (Q21). |
 | ApiClient | A system allowed to call the API, with one role. Disabled rather than deleted, so logs and idempotency records keep pointing to a real client. |
@@ -75,20 +75,26 @@ The table answers three questions for each entity: why it exists, whether a row 
 | Field | Type | Rules |
 |---|---|---|
 | `id` | uuid | Primary key |
-| `name` | text | Required, 1–100 characters after trimming, unique ignoring case |
+| `name` | text | Required, 1–100 characters after trimming, unique ignoring case among vessels not deleted (UNIQUE index on `lower(name)` `WHERE deleted_at IS NULL`), so a deleted ship's name can be reused |
 | `capacity_tonnes` | numeric(12,3) | Required, > 0 and ≤ 1,000,000 |
 | `latitude` | numeric(9,6) | −90..90; set together with `longitude` or both empty (A6) |
 | `longitude` | numeric(9,6) | −180..180 |
 | `port_code` | char(5) | Optional, FK → Port `ON DELETE RESTRICT`; requires coordinates in the row (Q21) |
 | `version` | integer | Starts at 1, +1 on every change; exposed as `ETag` (Q13) |
 | `created_at`, `updated_at` | timestamptz | Set by the server |
+| `created_by`, `updated_by` | uuid | FK → ApiClient: the client that created it and the last one that changed it (Q27) |
+| `deleted_at` | timestamptz | Empty while in service; set by `DELETE` (soft delete, A3) |
+| `deleted_by` | uuid | FK → ApiClient: who deleted it |
 
 **Rules:**
-- Lowering `capacity_tonnes` below the weight it currently carries (non-delivered cargo) is rejected with `422` (A5).
+- Lowering `capacity_tonnes` below the weight it currently carries (cargo `pending` or `in_transit`) is rejected with `422` (A5).
 - The location changes only through `PUT /vessels/{id}/location` (Q24); every change appends a `VesselPosition` row in the same transaction (Q19).
-- Delete is refused with `409` while any cargo or tracking entry references it (A3).
+- `DELETE` is a soft delete: sets `deleted_at` and `deleted_by`. Refused with `409 vessel.has_active_cargo` while any cargo on board is `pending` or `in_transit` (reassign or deliver it first). A second delete returns `404` (A3).
+- A deleted vessel is still returned by `GET /vessels/{id}` (with `deleted_at`), hidden from `GET /vessels` unless `?include_deleted=true`, and refuses new cargo, reassignment and positions (`vessel.deleted`).
 
-**Relationships:** has many `Cargo`, many `VesselPosition`, is referenced by many `TrackingEntry`.
+**Indexes:** UNIQUE `lower(name) WHERE deleted_at IS NULL`; `(created_at, id) WHERE deleted_at IS NULL` for the default list (the rare `include_deleted` list reads the small table without it).
+
+**Relationships:** has many `Cargo`, many `VesselPosition`, is referenced by many `TrackingEntry`. Shared by all clients: any client with `vessels:read` sees every vessel (Q28).
 
 **Written by:** API clients with `vessels:write` (create; name, capacity), `vessels:location` (location) or `vessels:delete` (Q22).
 
@@ -101,16 +107,23 @@ The table answers three questions for each entity: why it exists, whether a row 
 | Field | Type | Rules |
 |---|---|---|
 | `id` | uuid | Primary key |
-| `vessel_id` | uuid | FK → Vessel, `ON DELETE CASCADE` |
+| `vessel_id` | uuid | FK → Vessel, `ON DELETE RESTRICT` (vessels are only soft-deleted) |
 | `latitude`, `longitude` | numeric(9,6) | NOT NULL: copy of the vessel's location at that moment |
 | `port_code` | char(5) | Optional, FK → Port |
 | `recorded_at` | timestamptz | Set by the server |
+| `corrects_id` | uuid | Optional, FK → VesselPosition of the same vessel: this row fixes that one |
+| `note` | text | Required on a correction (the reason), ≤ 500 characters |
+| `created_by` | uuid | FK → ApiClient: the system that reported the position (Q27) |
 
-**Rules:** add-only (a trigger rejects `UPDATE`). Rows are created on vessel creation (if a location is given) and on every location change.
+**Rules:**
+- Add-only: triggers reject `UPDATE`, `DELETE` and `TRUNCATE` (A4).
+- Rows are created on vessel creation (if a location is given), on every location change, and by `POST /vessels/{id}/positions/{position_id}/correction`.
+- A position can be corrected once (`409 position.already_corrected`). If the corrected position is the vessel's latest, the vessel's current location is updated too.
+- In history, a corrected position carries `corrected_by` so clients can hide it.
 
-**Index:** `(vessel_id, recorded_at, id)`.
+**Indexes:** `(vessel_id, recorded_at, id)`; UNIQUE `(corrects_id) WHERE corrects_id IS NOT NULL` (one correction per row, and finds the correction when reading).
 
-**Written by:** the system, as a side effect of a vessel create or update.
+**Written by:** the system, as a side effect of a vessel create or location change, and API clients with `vessels:location` (corrections).
 
 ---
 
@@ -123,32 +136,37 @@ The table answers three questions for each entity: why it exists, whether a row 
 | `id` | uuid | Primary key |
 | `description` | text | Required, 1–500 characters |
 | `weight_tonnes` | numeric(12,3) | Required, > 0 |
-| `status` | enum `cargo_status` | `pending` → `in_transit` → `delivered` (Q3) |
+| `status` | enum `cargo_status` | `pending` → `in_transit` → `delivered`, or `pending` → `cancelled` (Q3) |
 | `vessel_id` | uuid | FK → Vessel, required, `ON DELETE RESTRICT` (Q4) |
+| `owner_client_id` | uuid | FK → ApiClient, required: the client whose key created it; never changed. Clients without `cargoes:all` see only cargo they own (Q28) |
 | `version` | integer | Optimistic locking, exposed as `ETag` (Q13) |
 | `created_at`, `updated_at` | timestamptz | Set by the server |
+| `created_by`, `updated_by` | uuid | FK → ApiClient: the client that created it and the last one that changed it (Q27) |
 
 **Lifecycle:**
 
 ```
 pending ──► in_transit ──► delivered
+   │
+   └──────► cancelled        (booking dropped before departure)
 ```
 
-| Field | Editable while `pending` | `in_transit` | `delivered` |
-|---|---|---|---|
-| `description` | Yes | Yes | No (A10) |
-| `weight_tonnes` | Yes (capacity re-checked) | No | No |
-| `vessel_id` | Yes (capacity re-checked on the new vessel) | No | No |
-| `status` | → `in_transit` | → `delivered` | Final |
+| Field | Editable while `pending` | `in_transit` | `delivered` | `cancelled` |
+|---|---|---|---|---|
+| `description` | Yes | Yes | No (A10) | No |
+| `weight_tonnes` | Yes (capacity re-checked) | No | No | No |
+| `vessel_id` | Yes (capacity re-checked on the new vessel) | No | No | No |
+| `status` | → `in_transit`, or cancel | → `delivered` | Final | Final |
 
 **Rules:**
-- Never deleted (A3).
-- Creating a cargo writes a `created` tracking entry; each status change writes a `status_change` tracking entry and an `OutboxMessage`, all in one transaction.
-- The sum of `weight_tonnes` of non-delivered cargo on a vessel never exceeds that vessel's capacity (A5).
+- Owned by the client that created it (Q28). A client without `cargoes:all` gets `404` for any cargo it doesn't own, on every cargo route, tracking included. `?vessel_id=` with such a client also shows only its own cargo.
+- Never deleted (A3). A booking that falls through is cancelled with `POST /cargoes/{id}/cancel` (permission `cargoes:write`, `If-Match`, optional `note`), only from `pending`.
+- Creating a cargo writes a `created` tracking entry; each status change, cancellation included, writes a `status_change` tracking entry and an `OutboxMessage`, all in one transaction.
+- The sum of `weight_tonnes` of `pending` and `in_transit` cargo on a vessel never exceeds that vessel's capacity (A5); cancelling or delivering frees it.
 
-**Indexes:** `(vessel_id)`, `(status, created_at, id)`, `(created_at, id)`.
+**Indexes:** `(owner_client_id, created_at, id)` and `(owner_client_id, status, created_at, id)` (lists of a client that sees only its own cargo), `(vessel_id, created_at, id)` (list by vessel), `(status, created_at, id)`, `(created_at, id)`, and the partial `(vessel_id) INCLUDE (weight_tonnes) WHERE status IN ('pending', 'in_transit')` for the capacity check and the vessel delete check.
 
-**Written by:** API clients with `cargoes:write` (create; description, weight, vessel) or `cargoes:status` (status) (Q22).
+**Written by:** API clients with `cargoes:write` (create; description, weight, vessel; cancel) or `cargoes:status` (in transit, delivered) (Q22).
 
 ---
 
@@ -161,22 +179,26 @@ pending ──► in_transit ──► delivered
 | `id` | uuid | Primary key |
 | `cargo_id` | uuid | FK → Cargo |
 | `vessel_id` | uuid | FK → Vessel, `ON DELETE RESTRICT`: the vessel carrying the cargo at that moment |
-| `latitude`, `longitude`, `port_code` | as in Vessel | Location of the entry (A6). Required on `manual` entries (CHECK `source <> 'manual' OR latitude IS NOT NULL`); empty on an automatic entry written while the vessel had no location |
+| `latitude`, `longitude`, `port_code` | as in Vessel | Location of the entry (A6). Required on `manual` and `correction` entries (CHECK `source NOT IN ('manual','correction') OR latitude IS NOT NULL`); empty on an automatic entry written while the vessel had no location |
 | `status_at_time` | `cargo_status` | The cargo's status when the entry was written |
-| `source` | enum | `created`, `manual`, `status_change` |
-| `note` | text | Optional, ≤ 500 characters |
+| `source` | enum | `created`, `manual`, `status_change`, `correction` |
+| `note` | text | Optional, ≤ 500 characters; required on a correction (the reason) |
 | `recorded_at` | timestamptz | Set by the server (A9) |
+| `corrects_id` | uuid | Optional, FK → TrackingEntry of the same cargo: this entry fixes that one |
+| `created_by` | uuid | FK → ApiClient: the system that reported it, or the client whose request wrote an automatic entry (Q27) |
 
 **Rules:**
 - Add-only: triggers reject `UPDATE`, `DELETE` and `TRUNCATE` (A4).
 - `created` and `status_change` entries take their location from the vessel's current location (A7).
-- `manual` entries are rejected with `409` on delivered cargo.
+- `manual` entries are rejected with `409` on `delivered` or `cancelled` cargo.
+- Corrections: `POST /cargoes/{id}/tracking` with `corrects_id` and a `note`. Only `manual` entries can be corrected (an automatic entry copies the vessel's location, so fix the vessel position instead); each entry once (`409 tracking.already_corrected`). Allowed on any cargo status, delivered included, because fixing history after the fact is the point.
+- In history, a corrected entry carries `corrected_by` so clients can hide it; both rows stay.
 
 **Read model:** the history endpoint returns tracking entries **plus** the vessel's positions recorded while the cargo was `in_transit`, the latter with `source = vessel_position`. Positions are joined at read time, not copied.
 
-**Index:** `(cargo_id, recorded_at, id)`.
+**Indexes:** `(cargo_id, recorded_at, id)` for the history; UNIQUE `(corrects_id) WHERE corrects_id IS NOT NULL` (one correction per entry, and finds it when reading).
 
-**Written by:** API clients with `tracking:write` (`manual`) and the system (`created`, `status_change`).
+**Written by:** API clients with `tracking:write` (`manual`, `correction`) and the system (`created`, `status_change`).
 
 ---
 
@@ -193,6 +215,8 @@ pending ──► in_transit ──► delivered
 | `received_at` | timestamptz | When the consumer stored it |
 
 **Rules:** add-only; exactly one row per status change even if Kafka delivers the message twice.
+
+**Indexes:** UNIQUE `event_id`. Not yet: `(cargo_id, occurred_at)`, only when something reads events per cargo.
 
 **Written by:** event consumer.
 
@@ -212,9 +236,11 @@ pending ──► in_transit ──► delivered
 | `created_at` | timestamptz | |
 | `published_at` | timestamptz | Empty until Kafka acknowledges |
 
-**Index:** partial on `id WHERE published_at IS NULL`.
+**Rules:** published rows older than `OUTBOX_RETENTION` (7 days) are deleted by the worker in small batches (Q26); unpublished rows are never deleted.
 
-**Written by:** the system (insert, during a status change) and the outbox relay (`published_at`).
+**Indexes:** partial on `id WHERE published_at IS NULL` (relay); partial on `published_at WHERE published_at IS NOT NULL` (cleanup).
+
+**Written by:** the system (insert, during a status change), the outbox relay (`published_at`) and the worker's cleanup job (delete).
 
 ---
 
@@ -232,6 +258,8 @@ pending ──► in_transit ──► delivered
 | `created_at`, `expires_at` | timestamptz | Expires 24 h after creation |
 
 **Rules:** unique on `(client_id, method, path, key)`; written in the same transaction as the resource it created; only 2xx responses are stored; an expired row counts as absent.
+
+**Indexes:** UNIQUE `(client_id, method, path, key)`; `(expires_at)` for the cleanup job.
 
 **Written by:** the system during a POST; removed by the maintenance job.
 
@@ -263,6 +291,7 @@ pending ──► in_transit ──► delivered
 | `name` | text | Unique, 1–64 characters, `[a-z0-9-]` (appears in logs) |
 | `role` | enum `api_role` | `viewer`, `tracker`, `operator`, `fleet_admin`, `admin` |
 | `disabled_at` | timestamptz | Empty while active; set to cut every key of the client at once |
+| `disabled_by` | text | The person who ran `api client disable --by <name>` (Q26) |
 | `created_at`, `updated_at` | timestamptz | Set by the server |
 
 **Rules:** never deleted; a disabled client's keys stop working at the next snapshot reload. `updated_at` changes when the client is disabled or its role changes.
@@ -284,6 +313,7 @@ pending ──► in_transit ──► delivered
 | `created_at` | timestamptz | Set by the server |
 | `expires_at` | timestamptz | NOT NULL, at most 90 days after creation |
 | `revoked_at` | timestamptz | Empty until revoked |
+| `revoked_by` | text | The person who ran `api key revoke --by <name>` (Q26) |
 | `updated_at` | timestamptz | Changes on revoke; lets a later version reload only changed keys (Q25) |
 | `last_used_at` | timestamptz | Written in background batches; shows whether a key is still used before revoking it. Writing it must **not** change `updated_at` (no generic "touch" trigger), or every active key would look changed on every reload |
 
@@ -295,3 +325,89 @@ pending ──► in_transit ──► delivered
 **Index:** partial on `client_id WHERE revoked_at IS NULL`.
 
 **Written by:** the platform team's CLI (`api key create`, `api key revoke`) and the seed (fixed demo keys).
+
+---
+
+## Index plan
+
+Every index exists because a named query needs it. The plan is a **hypothesis**: it is checked with measurements after implementation (see "Benchmark analysis" below), and indexes that don't earn their cost are removed.
+
+### Rules
+1. Every list endpoint sorts by a fixed key and paginates by cursor, so it needs an index on exactly `(filter…, sort key…, id)`.
+2. Postgres does not index foreign keys automatically. A child column gets an index when the parent can be deleted (Postgres scans the child to enforce `RESTRICT`) or when a query filters by it.
+3. Primary keys and `UNIQUE` constraints create their own index.
+
+### Indexes and the query each one serves
+
+| Table | Index | Query it serves | Wave |
+|---|---|---|---|
+| vessels | PK `id` | `GET /vessels/{id}` | 2.1 |
+| vessels | UNIQUE `lower(name) WHERE deleted_at IS NULL` | unique name ignoring case among vessels in service (A11) | 2.1 |
+| vessels | `(created_at, id) WHERE deleted_at IS NULL` | `GET /vessels` sorted + paginated, deleted ships hidden | 2.1 |
+| vessel_positions | `(vessel_id, recorded_at, id)` | history `UNION ALL` half; the vessel's latest position | 2.1 |
+| vessel_positions | UNIQUE `(corrects_id) WHERE corrects_id IS NOT NULL` | one correction per position; marking `corrected_by` when reading | 2.1 |
+| ports | PK `code`, UNIQUE `name` | port lookup and validation | 2.1 |
+| cargoes | PK `id` | `GET /cargoes/{id}` | 2.2 |
+| cargoes | `(created_at, id)` | `GET /cargoes`, no filter, for clients with `cargoes:all` | 2.2 |
+| cargoes | `(owner_client_id, created_at, id)` | `GET /cargoes` for a client that sees only its own cargo (Q28) | 2.2 |
+| cargoes | `(owner_client_id, status, created_at, id)` | `GET /cargoes?status=` for that client | 2.2 |
+| cargoes | `(status, created_at, id)` | `GET /cargoes?status=` | 2.2 |
+| cargoes | `(vessel_id, created_at, id)` | `GET /cargoes?vessel_id=` | 2.2 |
+| cargoes | `(vessel_id) INCLUDE (weight_tonnes) WHERE status IN ('pending', 'in_transit')` | capacity check (sum of weight on board, read from the index alone); vessel delete check ("any active cargo?") | 2.2 |
+| tracking_entries | `(cargo_id, recorded_at, id)` | history; finding a cargo's in-transit and delivered entries | 2.3 |
+| tracking_entries | UNIQUE `(corrects_id) WHERE corrects_id IS NOT NULL` | one correction per entry; marking `corrected_by` when reading | 2.3 |
+| outbox | PK `id` (bigserial) | publish in insert order | 2.3 |
+| outbox | `(id) WHERE published_at IS NULL` | relay reads unpublished rows | 2.3 |
+| outbox | `(published_at) WHERE published_at IS NOT NULL` | cleanup deletes published rows older than 7 days | 2.5 |
+| idempotency_keys | UNIQUE `(client_id, method, path, key)` | claim or replay a key | 2.4 |
+| idempotency_keys | `(expires_at)` | cleanup job deletes expired rows | 2.4 |
+| cargo_events | UNIQUE `event_id` | consumer ignores duplicates | 2.5 |
+| api_clients | PK `id`, UNIQUE `name` | CLI by name | 1.6 |
+| api_keys | PK `key_id` | CLI revoke | 1.6 |
+| api_keys | `(client_id) WHERE revoked_at IS NULL` | a client's live keys | 1.6 |
+
+### Deliberately not indexed (yet)
+
+| Candidate | Why not now | Add when |
+|---|---|---|
+| `api_keys (updated_at)` | Full snapshot reload; small table | The "reload only changes" step is built (Q25) |
+| `cargo_events (cargo_id, occurred_at)` | No endpoint reads events per cargo | An audit endpoint or report needs it |
+| `*_port_code` on positions and tracking | No query filters by port | "All cargo that passed port X" is requested |
+| FKs to `ports`, `api_clients` and `vessels` (`tracking_entries.vessel_id`, `*_by` columns) | Those rows are never physically deleted, so no `RESTRICT` scan runs | Never, unless hard deletion is allowed |
+| `*_by` audit columns | No query filters by who made a change | An endpoint or report asks "what did client X change?" |
+| Snapshot query on `api_keys` | Reads every live key; a scan is cheaper than an index on a small table | The key count passes the Q25 thresholds |
+
+### Benchmark analysis (after implementation)
+
+Run once all Phase 2 waves are merged, as part of Wave 3.2, and record the results in `docs/benchmarks.md`.
+
+**1. Data volume.** A `make bench-seed` target loads a realistic, repeatable dataset (fixed random seed):
+
+| Table | Rows |
+|---|---|
+| vessels | 5,000 |
+| ports | 20 (fixed) |
+| cargoes | 1,000,000 (mixed statuses; some vessels with 5,000 active cargoes) |
+| tracking_entries | 10,000,000 |
+| vessel_positions | 5,000,000 |
+| idempotency_keys | 500,000 (half expired) |
+| outbox | 1,000,000 published + 10,000 unpublished |
+
+These are estimates, not known volumes (see "What we did not know" in `decisions.md`); the point is to see how each query grows, not to hit exact numbers.
+
+**2. Query plans.** For every query in the table above, capture `EXPLAIN (ANALYZE, BUFFERS)`:
+- the plan uses the intended index (no `Seq Scan` on a large table, no separate sort step for paginated lists);
+- buffers read stay flat when the table grows ×10, because pagination bounds the work;
+- the capacity check is an `Index Only Scan`.
+
+These checks also become integration tests (NFR-13), so a dropped or unused index fails CI.
+
+**3. Load.** Run the k6 scenarios against the seeded stack and record p50, p95, p99 per endpoint, with `pg_stat_statements` enabled: top queries by total time, mean time and rows.
+
+**4. Index usefulness.** After the load run, read `pg_stat_user_indexes`:
+- `idx_scan = 0` → the index is unused: remove it, or find out why the planner skips it;
+- index size from `pg_relation_size`, compared to its table: write cost versus read benefit.
+
+**5. Write cost.** Measure insert throughput for cargoes, tracking entries and status changes with all indexes, then without each optional one (the partial capacity index, the `corrects_id` indexes, the two `owner_client_id` indexes), to put a number on what each index costs on writes.
+
+**6. Decision record.** For each index, `docs/benchmarks.md` lists: kept, removed or changed, and the measurement behind it. Any change updates this plan and its wave.

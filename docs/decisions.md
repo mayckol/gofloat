@@ -60,7 +60,9 @@ Points the challenge leaves open, and where each one is answered. Every answer i
 |---|---|
 | Who creates tracking entries: clients, the system, or both? | Q2: both |
 | Does a vessel move appear in its cargo's history? | Q19, A7: yes, through `vessel_positions`, without copying rows |
-| Can cargo, vessels or tracking entries be deleted? | A3, A4: cargo never; vessels only when unreferenced; tracking entries never |
+| Can cargo, vessels or tracking entries be deleted? | Q26, A3, A4: business data is never erased. Vessels are soft-deleted (who + when); cargo is closed as `delivered` or `cancelled`; wrong tracking entries and positions are corrected by a new entry |
+| Can one client see another client's cargo? | Q28: no. Cargo belongs to the client that created it; `viewer` and `operator` see only their own, internal roles see all |
+| Who created or changed a record? | Q27: `created_by` / `updated_by` / `deleted_by` hold the client that made the change |
 | What exactly is in an event, and what if the queue is down? | Q8: outbox; nothing is lost while Kafka is down |
 
 ### API behaviour
@@ -92,7 +94,7 @@ Taken with the owner in the grill session on 2026-12-03 and after two independen
 |---|---|---|
 | Q1 | Vessels | Full CRUD (create, list, get, update, delete), plus demo seed data |
 | Q2 | Tracking | Explicit (`POST /cargoes/{id}/tracking`) **and** automatic (one entry when a cargo is created and one on every status change) |
-| Q3 | Cargo status | Enum `pending`, `in_transit`, `delivered`. Moves forward only; any other transition returns `409`. Postgres `ENUM` type plus a Go typed constant |
+| Q3 | Cargo status | Enum `pending`, `in_transit`, `delivered`, `cancelled`. Moves forward only: `pending → in_transit → delivered`, or `pending → cancelled` (a booking dropped before departure, through `POST /cargoes/{id}/cancel`). `delivered` and `cancelled` are final. Any other transition returns `409`. Postgres `ENUM` type plus a Go typed constant |
 | Q4 | Cargo and vessel | `vessel_id` is required when the cargo is created. It can be reassigned only while the cargo is `pending` |
 | Q5 | Router | `chi` |
 | Q6 | Data access | `pgx/v5` + **sqlc** (queries generated from SQL) + `golang-migrate` |
@@ -115,6 +117,9 @@ Taken with the owner in the grill session on 2026-12-03 and after two independen
 | Q23 | Key management; no JWT | Keys are managed by CLI subcommands of the same binary (`api client create`, `api client disable`, `api key create`, `api key revoke`), not by HTTP endpoints. JWT and an external identity provider were rejected: a client secret would still be long-lived and need the same table; tokens can't be revoked before they expire on stateless replicas without a denylist (the same snapshot again); one service gets nothing from offline verification. Full reasoning in "Why API keys and not JWT" below; when to add JWT is in Q25 |
 | Q24 | Vessel location route | A vessel's location changes only through `PUT /vessels/{id}/location` (permission `vessels:location`), so port and AIS systems can report moves without the right to edit or delete ships. `PATCH /vessels/{id}` changes name and capacity only. `If-Match` is optional on the location route: a position report is a new fact, so a feed doesn't have to read the vessel first; when sent, it is checked |
 | Q25 | Auth growth path | The number of keys and users is unknown, so the code depends on two seams, not on today's mechanism: `Authenticator.Authenticate(r) → Principal{Kind: client or user, ID, Name, Role, CredentialID}` (authorization reads only the `Principal`) and `KeyStore.Lookup(keyID)`. Measured estimates (one local run, order of magnitude): ~160 bytes per key in memory; a full reload of 100k keys ≈ 0.26 s, of 1M keys ≈ 1.2 s and 106 MB per replica every interval; checking a key ≈ 90 ns. Steps, each triggered by a real number, not built ahead: **(1)** about 50–100k keys → reload only rows with `updated_at` after the last reload, plus an occasional full reload; **(2)** about 1M keys or many replicas → per-key cache with TTL, negative cache and request coalescing behind the same `KeyStore`; **(3)** people log in → a second `Authenticator` for `Authorization: Bearer` JWTs from an identity provider (algorithm pinned; `iss`, `aud`, `exp`, `typ` checked), mapped onto the same five roles, while API keys stay for systems; **(4)** a partner requires OAuth → a client-credentials endpoint issuing 5–15 minute JWTs. Industry reference: Kong and Envoy keep credentials in memory; AWS authorizer results are cached 5 min by default; Auth0 tokens live 24 h, so 10 s revocation is strict |
+| Q26 | Deleting things | Business data is never erased; it is closed with a status or a timestamp plus who did it. Technical data is removed when its job is done. **Vessel**: soft delete (A3). **Cargo**: `cancelled` status from `pending` (Q3), frees capacity, writes a tracking entry and emits an event like any status change. **Tracking entry, vessel position**: correction rows (A4). **API client / key**: disabled or revoked, with `disabled_by` / `revoked_by` (the person's name from the CLI `--by` flag). **Idempotency keys**: deleted after 24 h. **Outbox**: published rows deleted after `OUTBOX_RETENTION` (7 days) by the worker, because Kafka and `cargo_events` already hold the events. **Cargo events, ports**: never deleted |
+| Q27 | Who changed what | Vessels and cargoes have `created_by` and `updated_by`; vessels also `deleted_by`; tracking entries and vessel positions have `created_by`. Each holds the `client_id` of the API key that made the change (from the `Principal`), so every business change can be traced to a client system. A full change-history table (old and new values) was not chosen: the add-only history tables already record movements and status changes |
+| Q28 | Who sees which cargo | Each cargo has an owner: `owner_client_id`, the client whose key created it, never changed. Clients with `cargoes:all` (`tracker`, `fleet_admin`, `admin`: the platform's own systems) see and act on every cargo. Everyone else (`viewer`, `operator`: customer systems) sees and acts only on cargo it owns. The filter covers every cargo route: list, get, edit, cancel, status, tracking read and write. Someone else's cargo answers `404`, never `403`, so a client can't even learn that an id exists. Vessels and ports stay shared: every client needs them to book cargo. Events keep `owner_client_id` in the payload. Full multi-tenancy (organisations owning clients, cargo and vessels) was not chosen: it touches every table, and nothing asks for isolated fleets |
 
 ### Running several instances
 
@@ -156,22 +161,25 @@ Taken with the owner in the grill session on 2026-12-03 and after two independen
 |---|---|
 | `vessels:read` | `GET /vessels`, `GET /vessels/{id}` |
 | `vessels:write` | `POST /vessels`, `PATCH /vessels/{id}` (name, capacity) |
-| `vessels:location` | `PUT /vessels/{id}/location` |
-| `vessels:delete` | `DELETE /vessels/{id}` |
+| `vessels:location` | `PUT /vessels/{id}/location`, `POST /vessels/{id}/positions/{position_id}/correction` |
+| `vessels:delete` | `DELETE /vessels/{id}` (soft delete) |
 | `cargoes:read` | `GET /cargoes`, `GET /cargoes/{id}` |
-| `cargoes:write` | `POST /cargoes`, `PATCH /cargoes/{id}` |
+| `cargoes:write` | `POST /cargoes`, `PATCH /cargoes/{id}`, `POST /cargoes/{id}/cancel` |
 | `cargoes:status` | `PATCH /cargoes/{id}/status` |
 | `tracking:read` | `GET /cargoes/{id}/tracking` |
-| `tracking:write` | `POST /cargoes/{id}/tracking` |
+| `tracking:write` | `POST /cargoes/{id}/tracking` (including corrections) |
 | `ports:read` | `GET /ports` |
+| `cargoes:all` | Not a route: lifts the owner filter, so cargo routes see every client's cargo (Q28) |
 
-| Role | All `*:read` | vessels:write | vessels:location | vessels:delete | cargoes:write | cargoes:status | tracking:write |
-|---|---|---|---|---|---|---|---|
-| `viewer` | ✓ | | | | | | |
-| `tracker` | ✓ | | ✓ | | | ✓ | ✓ |
-| `operator` | ✓ | | | | ✓ | ✓ | ✓ |
-| `fleet_admin` | ✓ | ✓ | ✓ | ✓ | | | |
-| `admin` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Role | All `*:read` | vessels:write | vessels:location | vessels:delete | cargoes:write | cargoes:status | tracking:write | cargoes:all |
+|---|---|---|---|---|---|---|---|---|
+| `viewer` | ✓ | | | | | | | |
+| `tracker` | ✓ | | ✓ | | | ✓ | ✓ | ✓ |
+| `operator` | ✓ | | | | ✓ | ✓ | ✓ | |
+| `fleet_admin` | ✓ | ✓ | ✓ | ✓ | | | | ✓ |
+| `admin` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+
+`viewer` and `operator` see and change only their own client's cargo (Q28).
 
 ### Why API keys and not JWT
 
@@ -222,9 +230,9 @@ chi plugs into this through `r.NotFound` and `r.MethodNotAllowed` (both set to p
 
 - A1. IDs are UUIDv7, generated by the application only. Timestamps are `timestamptz`, stored and returned in UTC as RFC 3339.
 - A2. Error format as in "API conventions", including nginx-generated errors.
-- A3. Cargo is never deleted (it is part of the audit trail; the README explains why). A vessel can be deleted only when no cargo **and no tracking entry** references it: both FKs are `ON DELETE RESTRICT`, and either violation maps to `409`. The vessel's position log is deleted with it.
-- A4. Tracking entries can only be added. Triggers reject `UPDATE`, `DELETE` and `TRUNCATE` on `tracking_entries`.
-- A5. Capacity is in tonnes (stated in the README). The total weight of non-delivered cargo on a vessel must stay within its capacity (`422` otherwise). The check takes a lock on the vessel row (`FOR UPDATE`) and runs on: cargo create, reassignment, weight change, and a vessel capacity decrease. Weight can change only while the cargo is `pending`.
+- A3. Business records are never physically deleted (Q26). Cargo is closed as `delivered` or `cancelled`, never deleted (the README explains why). A vessel is **soft-deleted**: `DELETE /vessels/{id}` sets `deleted_at` and `deleted_by`, and is refused with `409 vessel.has_active_cargo` while any cargo on board is `pending` or `in_transit`. A deleted vessel stays readable by id, is hidden from `GET /vessels` unless `?include_deleted=true`, can't receive cargo, reassignments or positions (`422`/`409 vessel.deleted`), and its name can be reused. A second delete returns `404`. Its position log and history stay; all FKs to vessels are `ON DELETE RESTRICT`.
+- A4. Tracking entries and vessel positions can only be added. Triggers reject `UPDATE`, `DELETE` and `TRUNCATE`. A wrong entry is fixed by a **correction**: a new row that points to the wrong one (`corrects_id`) and carries a required `note` with the reason. The history returns both; the wrong one is marked `corrected_by` so clients can hide it.
+- A5. Capacity is in tonnes (stated in the README). The total weight of cargo that is `pending` or `in_transit` on a vessel must stay within its capacity (cancelling or delivering frees it) (`422` otherwise). The check takes a lock on the vessel row (`FOR UPDATE`) and runs on: cargo create, reassignment, weight change, and a vessel capacity decrease. Weight can change only while the cargo is `pending`.
 - A6. A location is latitude (−90..90) and longitude (−180..180) stored as `numeric(9,6)`, both or neither, plus an optional `port_code` (Q21). A row with a `port_code` always has coordinates: a location sent with only a port takes the port's coordinates; a location with only coordinates means "at sea". Enforced with CHECKs and an FK. JSON: one nested object, identical on vessels, positions and tracking entries: `"location": {"latitude": -23.960833, "longitude": -46.333333, "port_code": "BRSSZ"}` or `null`. Responses carry the code only, not the port name.
 - A7. A vessel location change appends one row to `vessel_positions` and writes no tracking entries. A cargo's history is its tracking entries plus its vessel's positions recorded while it was `in_transit`, returned with `source = vessel_position`. Each tracking entry stores the `vessel_id` that carried the cargo at that moment. An automatic entry takes its location from the vessel's current location. Tracking entries are rejected (`409`) on `delivered` cargo.
 - A8. All endpoints require a valid API key and the route's permission, except `/livez`, `/readyz` and `/docs`. `/metrics` is never exposed through nginx (`deny`); Prometheus scrapes each replica and the worker directly on the internal network. Exempt paths skip the per-key rate limit but keep the per-IP one.
