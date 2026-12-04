@@ -1,0 +1,13 @@
+*
+
+!go.mod
+!go.sum
+!cmd/
+!configs/
+!internal/
+!pkg/
+
+# Never in the build context, even inside an allowed directory.
+**/.env
+**/bin/
+**/*.out
