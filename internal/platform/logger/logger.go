@@ -25,6 +25,12 @@ func New(level string) (*zap.Logger, error) {
 	return l, nil
 }
 
+// NewStderr builds the JSON logger for startup failures, which happen before the configured
+// logger exists. It writes error lines to stderr and leaves the base logger alone.
+func NewStderr() *zap.Logger {
+	return zap.New(newCore(zapcore.ErrorLevel, os.Stderr))
+}
+
 func build(level string, out io.Writer) (*zap.Logger, error) {
 	parsed, err := zapcore.ParseLevel(level)
 	if err != nil {

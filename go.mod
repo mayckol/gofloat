@@ -1,4 +1,4 @@
-module github.com/mayckol/gofloat.git
+module github.com/mayckol/gofloat
 
 go 1.27.4
 
