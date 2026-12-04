@@ -1,13 +1,19 @@
-# A variable already set in the caller's environment wins over the same name in .env.
-# make would otherwise let the .env assignment replace the caller's value.
-ENV_FILE_NAMES := $(shell sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' .env 2>/dev/null)
-$(foreach v,$(ENV_FILE_NAMES),$(if $(filter environment,$(origin $(v))),$(eval _caller_$(v) := $$(value $(v)))))
--include .env
-$(foreach v,$(ENV_FILE_NAMES),$(if $(filter-out undefined,$(origin _caller_$(v))),$(eval $(v) := $$(_caller_$(v)))))
-export
+# Shell prefix for the recipes that need the values of .env (run, migrate-up, migrate-down, seed).
+# It reads .env as plain NAME=value lines, not as make syntax: values are used as written,
+# with no quote removal, no $ expansion and no trailing comments. A variable already set
+# in the caller's environment wins over the same name in .env.
+LOAD_ENV = if [ -f .env ]; then \
+		while read -r line || [ -n "$$line" ]; do \
+			case "$$line" in [A-Za-z_]*=*) ;; *) continue ;; esac; \
+			name=$${line%%=*}; \
+			case "$$name" in *[!A-Za-z0-9_]*) continue ;; esac; \
+			printenv "$$name" > /dev/null || export "$$name=$${line\#*=}"; \
+		done < .env; \
+	fi;
 
-# Use the installed golangci-lint when there is one, otherwise run the pinned version.
-GOLANGCI_LINT := $(or $(shell command -v golangci-lint),go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0)
+# The pinned version keeps `make lint` the same on every machine.
+# To use another binary: make lint GOLANGCI_LINT=golangci-lint
+GOLANGCI_LINT ?= go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 
 .PHONY: build run lint fmt mocks sqlc \
 	test test-unit test-integration test-e2e cover \
@@ -18,7 +24,7 @@ build:
 	go build -o bin/ ./cmd/api ./cmd/worker
 
 run:
-	go run ./cmd/api
+	$(LOAD_ENV) go run ./cmd/api
 
 lint:
 	$(GOLANGCI_LINT) run ./...
@@ -32,7 +38,8 @@ mocks:
 sqlc:
 	sqlc generate
 
-test: test-unit test-integration
+# test-integration also runs the untagged tests, so it already covers unit + integration in one run.
+test: test-integration
 
 test-unit:
 	go test -short ./...
@@ -42,27 +49,23 @@ test-integration:
 
 # go test exits 1 when the pattern matches no package, so skip it while test/e2e has no Go file.
 test-e2e:
-ifneq ($(shell find test/e2e -name '*.go' 2>/dev/null),)
-	go test -tags e2e ./test/e2e/...
-else
-	@echo "no e2e tests yet"
-endif
+	@if find test/e2e -name '*.go' 2>/dev/null | grep -q .; then go test -tags e2e ./test/e2e/...; else echo "no e2e tests yet"; fi
 
 cover:
 	go test -tags integration -coverpkg=./internal/... -coverprofile=coverage.out ./...
 
 migrate-up:
-	migrate -path db/migrations -database "$$DATABASE_URL" up
+	$(LOAD_ENV) migrate -path db/migrations -database "$$DATABASE_URL" up
 
 migrate-down:
-	migrate -path db/migrations -database "$$DATABASE_URL" down 1
+	$(LOAD_ENV) migrate -path db/migrations -database "$$DATABASE_URL" down 1
 
 migrate-new:
 	@test -n "$(name)" || { echo "usage: make migrate-new name=<migration_name>" >&2; exit 1; }
 	migrate create -ext sql -dir db/migrations -seq "$(name)"
 
 seed:
-	for f in db/seed/*.sql; do psql "$$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$$f" || exit 1; done
+	$(LOAD_ENV) for f in db/seed/*.sql; do psql "$$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$$f" || exit 1; done
 
 deps-up:
 	docker compose up -d postgres kafka

@@ -28,6 +28,15 @@ func parseLines(t *testing.T, out *bytes.Buffer) []map[string]any {
 	return lines
 }
 
+// bufferedLogger builds a logger at level and returns it with the buffer it writes to.
+func bufferedLogger(t *testing.T, level string) (*bytes.Buffer, *zap.Logger) {
+	t.Helper()
+	var out bytes.Buffer
+	l, err := build(level, &out)
+	require.NoError(t, err)
+	return &out, l
+}
+
 // useBase makes l the base logger until the test ends.
 func useBase(t *testing.T, l *zap.Logger) {
 	t.Helper()
@@ -48,9 +57,7 @@ func TestBuildWritesOnlyLinesAtOrAboveTheLevel(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.level, func(t *testing.T) {
-			var out bytes.Buffer
-			l, err := build(tt.level, &out)
-			require.NoError(t, err)
+			out, l := bufferedLogger(t, tt.level)
 
 			l.Debug("line")
 			l.Info("line")
@@ -58,7 +65,7 @@ func TestBuildWritesOnlyLinesAtOrAboveTheLevel(t *testing.T) {
 			l.Error("line")
 
 			var written []string
-			for _, line := range parseLines(t, &out) {
+			for _, line := range parseLines(t, out) {
 				written = append(written, line["level"].(string))
 			}
 			assert.Equal(t, tt.want, written)
@@ -71,13 +78,11 @@ func TestBuildWritesOneJSONObjectWithLowercaseLevelAndUTCTimestamp(t *testing.T)
 	local := time.Local
 	time.Local = time.FixedZone("UTC+2", 2*60*60)
 	t.Cleanup(func() { time.Local = local })
-	var out bytes.Buffer
-	l, err := build("info", &out)
-	require.NoError(t, err)
+	out, l := bufferedLogger(t, "info")
 
 	l.Info("started", zap.String("service", "api"))
 
-	lines := parseLines(t, &out)
+	lines := parseLines(t, out)
 	require.Len(t, lines, 1)
 	assert.Equal(t, "info", lines[0]["level"])
 	assert.Equal(t, "started", lines[0]["msg"])
@@ -91,9 +96,7 @@ func TestBuildWritesOneJSONObjectWithLowercaseLevelAndUTCTimestamp(t *testing.T)
 }
 
 func TestNewRejectsAnUnknownLevelAndKeepsTheBaseLogger(t *testing.T) {
-	var out bytes.Buffer
-	kept, err := build("info", &out)
-	require.NoError(t, err)
+	_, kept := bufferedLogger(t, "info")
 	useBase(t, kept)
 
 	l, err := New("loud")
@@ -104,9 +107,7 @@ func TestNewRejectsAnUnknownLevelAndKeepsTheBaseLogger(t *testing.T) {
 }
 
 func TestNewMakesTheLoggerItBuildsTheBaseLogger(t *testing.T) {
-	var out bytes.Buffer
-	earlier, err := build("info", &out)
-	require.NoError(t, err)
+	_, earlier := bufferedLogger(t, "info")
 	useBase(t, earlier)
 
 	l, err := New("warn")

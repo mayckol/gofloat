@@ -13,10 +13,8 @@ import (
 
 func newTestLogger(t *testing.T) (*bytes.Buffer, context.Context) {
 	t.Helper()
-	var out bytes.Buffer
-	l, err := build("debug", &out)
-	require.NoError(t, err)
-	return &out, WithContext(context.Background(), l)
+	out, l := bufferedLogger(t, "debug")
+	return out, WithContext(context.Background(), l)
 }
 
 func withSpan(t *testing.T, ctx context.Context, traceID, spanID string) context.Context {
@@ -33,14 +31,12 @@ func withSpan(t *testing.T, ctx context.Context, traceID, spanID string) context
 }
 
 func TestFromContextWithoutALoggerWritesToTheBaseLogger(t *testing.T) {
-	var out bytes.Buffer
-	l, err := build("info", &out)
-	require.NoError(t, err)
+	out, l := bufferedLogger(t, "info")
 	useBase(t, l)
 
 	FromContext(context.Background()).Info("from the base")
 
-	lines := parseLines(t, &out)
+	lines := parseLines(t, out)
 	require.Len(t, lines, 1)
 	assert.Equal(t, "from the base", lines[0]["msg"])
 }
