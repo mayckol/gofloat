@@ -1,0 +1,7 @@
+openapi: 3.1.0
+info:
+  title: gofloat API
+  version: 0.1.0
+servers:
+  - url: /api/v1
+paths: {}

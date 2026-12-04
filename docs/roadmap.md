@@ -63,8 +63,8 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
 ## Phase 1: Bootstrap (no business logic)
 
 ### Wave 1.1: Layout, config, logging, test tooling
-- [ ] Fix the module path to `github.com/mayckol/gofloat` (drop `.git`); remove the `cmd/gofloat` stub
-- [ ] Folder structure (empty folders get a `.gitkeep`):
+- [x] Fix the module path to `github.com/mayckol/gofloat` (drop `.git`); remove the `cmd/gofloat` stub
+- [x] Folder structure (empty folders get a `.gitkeep`):
   ```
   cmd/api/            # HTTP server (+ `healthcheck` subcommand)
   cmd/worker/         # outbox relay + Kafka consumer + cleanup jobs
@@ -87,12 +87,12 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
   test/load/
   api/openapi.yaml
   ```
-- [ ] `.env.example` (all variables documented); `.env` stays ignored
-- [ ] Config: `caarlos0/env` + validation at startup; the process exits on a bad config
-- [ ] Logging: `zap` JSON logger; request-scoped logger in `context` with `request_id`, `client`, `role`, `key_id`, `trace_id`, `span_id`
-- [ ] Test tooling: `testify`, `go.uber.org/mock` (mockgen), `testcontainers-go`; build tags `integration` and `e2e`
-- [ ] `Makefile`: `build`, `run`, `lint`, `fmt`, `test`, `test-unit`, `test-integration`, `test-e2e`, `cover`, `sqlc`, `mocks`, `migrate-up/down/new`, `seed`, `deps-up` (Postgres + Kafka only, for running the API locally), `docker-run`, `docker-run-obs`, `docker-down`
-- [ ] `golangci-lint` config
+- [x] `.env.example` (all variables documented); `.env` stays ignored
+- [x] Config: Zog (`github.com/Oudwins/zog`) parsing and validation at startup; the process exits on a bad config
+- [x] Logging: `zap` JSON logger; request-scoped logger in `context` with `request_id`, `client`, `role`, `key_id`, `trace_id`, `span_id`
+- [x] Test tooling: `testify`, `go.uber.org/mock` (mockgen); `testcontainers-go` arrives in Wave 1.4; build tags `integration` and `e2e`
+- [x] `Makefile`: `build`, `run`, `lint`, `fmt`, `test`, `test-unit`, `test-integration`, `test-e2e`, `cover`, `sqlc`, `mocks`, `migrate-up/down/new`, `seed`, `deps-up` (Postgres + Kafka only, for running the API locally), `docker-run`, `docker-run-obs`, `docker-down`
+- [x] `golangci-lint` config
 
 **Done when:** `make build lint test-unit` passes; a bad env value makes the process exit with a clear error.
 
@@ -119,7 +119,7 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
 - [ ] `sqlc.yaml` (pgx/v5 driver, output in `internal/db`)
 - [ ] Transaction helper (`WithTx(ctx, fn)`); repository error translation (`repo.Err*` sentinels from pgx errors)
 - [ ] sqlc override mapping `numeric(9,6)` coordinates to `float64`, with one integration test proving the round trip
-- [ ] testcontainers Postgres helper: one container per package; each test gets a fresh schema (dropped afterwards, never cleaned by deleting rows)
+- [ ] testcontainers Postgres helper (Wave 1.4 also adds the `testcontainers-go` dependency): one container per package; each test gets a fresh schema (dropped afterwards, never cleaned by deleting rows)
 
 **Done when:** `make migrate-up` works against compose; an integration test runs a migration up/down round trip; integration tests show a unique and an FK violation come back as `repo.ErrUniqueViolation` / `repo.ErrFKViolation`.
 
@@ -244,7 +244,7 @@ Each wave includes: migration (with `down`), sqlc queries, repository (integrati
 | Kafka | `github.com/twmb/franz-go` |
 | Logging | `go.uber.org/zap` |
 | Telemetry | `go.opentelemetry.io/otel`, `otelhttp`, `github.com/exaring/otelpgx`, Prometheus exporter |
-| Config / validation | `github.com/caarlos0/env/v11`, `github.com/go-playground/validator/v10` |
+| Config / validation | `github.com/Oudwins/zog` |
 | IDs | `github.com/google/uuid` (v7) |
 | Tests | `testify`, `go.uber.org/mock`, `testcontainers-go`, `github.com/getkin/kin-openapi`, k6 |
 | Lint | `golangci-lint` |
