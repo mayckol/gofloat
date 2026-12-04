@@ -104,6 +104,62 @@ func TestABodyStillArrivingAtTheDeadlineGets503AndFreesTheSlot(t *testing.T) {
 	assert.Equal(t, http.StatusOK, nextResp.StatusCode, "the slot of the timed-out request was not freed")
 }
 
+// A request that outlives its deadline must not poison the keep-alive connection it ran on:
+// the next request on it starts with a live context.
+func TestARequestThatTimesOutLeavesItsConnectionUsable(t *testing.T) {
+	waitForContext := func(w http.ResponseWriter, r *http.Request) error {
+		<-r.Context().Done()
+		return r.Context().Err()
+	}
+	decodeThenWait := func(w http.ResponseWriter, r *http.Request) error {
+		var body echoBody
+		if err := handlers.Decode(r, &body); err != nil {
+			return err
+		}
+		return waitForContext(w, r)
+	}
+	liveContext := func(w http.ResponseWriter, r *http.Request) error {
+		if err := r.Context().Err(); err != nil {
+			return err
+		}
+		return handlers.JSON(w, http.StatusOK, map[string]string{"status": "fine"}, handlers.JSONOptions{})
+	}
+	body := `{"name": "ship"}`
+	tests := []struct {
+		name    string
+		request string
+	}{
+		{"request without a body", "GET /api/v1/slow HTTP/1.1\r\nHost: gofloat\r\n\r\n"},
+		{
+			"request with a complete body",
+			"POST /api/v1/slow-post HTTP/1.1\r\nHost: gofloat\r\nContent-Type: application/json\r\nContent-Length: 16\r\n\r\n" + body,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := testOptions(func(r chi.Router) {
+				r.Get("/slow", handlers.Handle(waitForContext))
+				r.Post("/slow-post", handlers.Handle(decodeThenWait))
+				r.Get("/live", handlers.Handle(liveContext))
+			})
+			opts.RequestTimeout = 100 * time.Millisecond
+			conn := dial(t, start(t, opts))
+
+			_, err := io.WriteString(conn, tt.request)
+			require.NoError(t, err)
+			resp, respBody := readResponse(t, conn, 2*time.Second)
+			require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+			require.Equal(t, "request.timeout", respBody["code"])
+
+			_, err = io.WriteString(conn, "GET /api/v1/live HTTP/1.1\r\nHost: gofloat\r\n\r\n")
+			require.NoError(t, err)
+			next, _ := readResponse(t, conn, 2*time.Second)
+
+			assert.Equal(t, http.StatusOK, next.StatusCode, "the connection's context was cancelled by the first request's deadline")
+		})
+	}
+}
+
 func TestTheServerClosesConnectionsOfSlowOrIdleClients(t *testing.T) {
 	tests := []struct {
 		name      string

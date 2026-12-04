@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -141,7 +142,7 @@ func TestTimeoutSetsTheConnectionReadDeadlineToTheContextDeadline(t *testing.T) 
 				contextDeadline, hasContextDeadline = r.Context().Deadline()
 			}))
 			w := &readDeadlineWriter{ResponseRecorder: httptest.NewRecorder(), err: tt.setErr}
-			req := httptest.NewRequest(http.MethodGet, "/api/v1/vessels", nil)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/vessels", strings.NewReader(`{"name":"ship"}`))
 			req = req.WithContext(logger.WithContext(req.Context(), zap.New(core)))
 			start := time.Now()
 
@@ -154,4 +155,13 @@ func TestTimeoutSetsTheConnectionReadDeadlineToTheContextDeadline(t *testing.T) 
 			assert.Equal(t, tt.wantWarnings, logs.FilterLevelExact(zap.WarnLevel).Len())
 		})
 	}
+}
+
+func TestTimeoutSetsNoReadDeadlineOnARequestWithoutABody(t *testing.T) {
+	h := middleware.Timeout(timeoutWindow)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	w := &readDeadlineWriter{ResponseRecorder: httptest.NewRecorder()}
+
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/vessels", nil))
+
+	assert.True(t, w.deadline.IsZero(), "a bodiless request got read deadline %s", w.deadline)
 }
