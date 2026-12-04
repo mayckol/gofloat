@@ -3,9 +3,15 @@
 package cmd_test
 
 import (
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -15,13 +21,16 @@ import (
 	"github.com/mayckol/gofloat/internal/testbin"
 )
 
+const apiPkg = "github.com/mayckol/gofloat/cmd/api"
+
 // Both binaries load the config and log the same way, so one set of tests runs against each.
 var binaries = []struct {
-	service string
-	pkg     string
+	service    string
+	pkg        string
+	servesHTTP bool
 }{
-	{"api", "github.com/mayckol/gofloat/cmd/api"},
-	{"worker", "github.com/mayckol/gofloat/cmd/worker"},
+	{"api", apiPkg, true},
+	{"worker", "github.com/mayckol/gofloat/cmd/worker", false},
 }
 
 func TestInvalidLogLevelExitsWithOneJSONErrorLineOnStderr(t *testing.T) {
@@ -44,20 +53,107 @@ func TestInvalidLogLevelExitsWithOneJSONErrorLineOnStderr(t *testing.T) {
 	}
 }
 
-func TestStartsWithTheDefaultLevelAndIgnoresADotEnvFile(t *testing.T) {
+func TestStartsIgnoresADotEnvFileAndStopsWithExitZeroOnSIGTERM(t *testing.T) {
 	for _, bin := range binaries {
 		t.Run(bin.service, func(t *testing.T) {
 			workDir := t.TempDir()
 			require.NoError(t, os.WriteFile(filepath.Join(workDir, ".env"), []byte("LOG_LEVEL=loud\n"), 0o600))
+			port := testbin.FreePort(t)
+			p := testbin.StartBinary(t, bin.pkg, workDir, []string{"HTTP_PORT=" + strconv.Itoa(port)})
 
-			stdout, stderr, exitCode := testbin.RunBinary(t, bin.pkg, workDir, []string{})
+			starting := p.WaitForLog("starting", testbin.Bound)
+			assert.Equal(t, "info", starting["level"])
+			assert.Equal(t, bin.service, starting["service"])
+			if bin.servesHTTP {
+				status, requestID := getLivez(t, port)
+				assert.Equal(t, http.StatusOK, status)
+				assert.NotEmpty(t, requestID, "/livez must answer with an X-Request-ID")
+			}
+			p.Signal(syscall.SIGTERM)
+			stdout, stderr, exitCode := p.Wait(testbin.Bound)
 
 			assert.Equal(t, 0, exitCode)
 			assert.Empty(t, stderr)
-			line := testbin.OneJSONLine(t, stdout)
-			assert.Equal(t, "info", line["level"])
-			assert.Equal(t, "starting", line["msg"])
-			assert.Equal(t, bin.service, line["service"])
+			lines := jsonLines(t, stdout)
+			assert.Equal(t, "stopped", lines[len(lines)-1]["msg"], "stopped must be the last line")
 		})
 	}
+}
+
+func TestAPIExitsWithOneJSONErrorLineWhenItsPortIsTaken(t *testing.T) {
+	taken, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", ":0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = taken.Close() })
+	_, port, err := net.SplitHostPort(taken.Addr().String())
+	require.NoError(t, err)
+
+	p := testbin.StartBinary(t, apiPkg, t.TempDir(), []string{"HTTP_PORT=" + port})
+	_, stderr, exitCode := p.Wait(testbin.Bound)
+
+	assert.Equal(t, 1, exitCode)
+	line := testbin.OneJSONLine(t, stderr)
+	assert.Equal(t, "error", line["level"])
+	assert.Contains(t, line["error"], "address already in use")
+}
+
+func TestHealthcheckExitsZeroWhileTheAPIIsLive(t *testing.T) {
+	env := []string{"HTTP_PORT=" + strconv.Itoa(testbin.FreePort(t))}
+	api := testbin.StartBinary(t, apiPkg, t.TempDir(), env)
+	api.WaitForLog("starting", testbin.Bound)
+
+	check := testbin.StartBinary(t, apiPkg, t.TempDir(), env, "healthcheck")
+	stdout, stderr, exitCode := check.Wait(testbin.Bound)
+
+	assert.Equal(t, 0, exitCode)
+	assert.Empty(t, stdout, "the healthcheck must not start a server")
+	assert.Empty(t, stderr)
+}
+
+func TestHealthcheckExitsOneWithOneJSONErrorLineWhenNothingListens(t *testing.T) {
+	env := []string{"HTTP_PORT=" + strconv.Itoa(testbin.FreePort(t))}
+
+	check := testbin.StartBinary(t, apiPkg, t.TempDir(), env, "healthcheck")
+	stdout, stderr, exitCode := check.Wait(3 * time.Second)
+
+	assert.Equal(t, 1, exitCode)
+	assert.Empty(t, stdout, "the healthcheck must not start a server")
+	line := testbin.OneJSONLine(t, stderr)
+	assert.Equal(t, "error", line["level"])
+}
+
+func TestAnUnknownArgumentExitsOneWithOneJSONLineNamingHealthcheck(t *testing.T) {
+	env := []string{"HTTP_PORT=" + strconv.Itoa(testbin.FreePort(t))}
+
+	p := testbin.StartBinary(t, apiPkg, t.TempDir(), env, "bogus")
+	stdout, stderr, exitCode := p.Wait(testbin.Bound)
+
+	assert.Equal(t, 1, exitCode)
+	assert.Empty(t, stdout, "no server may start")
+	line := testbin.OneJSONLine(t, stderr)
+	assert.Contains(t, line["error"], "healthcheck")
+}
+
+// getLivez returns the status and the X-Request-ID of GET /livez on the api at port.
+func getLivez(t *testing.T, port int) (status int, requestID string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), testbin.Bound)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+"/livez", nil)
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	return resp.StatusCode, resp.Header.Get("X-Request-ID")
+}
+
+// jsonLines decodes every line of out, which must hold one JSON object per line.
+func jsonLines(t *testing.T, out string) []map[string]any {
+	t.Helper()
+	var lines []map[string]any
+	for text := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
+		var line map[string]any
+		require.NoError(t, json.Unmarshal([]byte(text), &line), "line is not a JSON object: %s", text)
+		lines = append(lines, line)
+	}
+	return lines
 }
