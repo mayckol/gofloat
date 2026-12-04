@@ -61,6 +61,12 @@ func inBlock(ds []directive, block string) []directive {
 	return slices.DeleteFunc(slices.Clone(ds), func(d directive) bool { return d.Block != block })
 }
 
+// The characters that end a directive or open or close a block, and the ones that quote a word.
+const (
+	punctuation = ";{}"
+	quotes      = `"'`
+)
+
 // token is a word or one of the characters ; { } met outside quotes.
 type token struct {
 	text    string
@@ -113,10 +119,10 @@ func skipSpaceAndComments(s string) string {
 
 func nextToken(s string) (token, string, error) {
 	first := s[0]
-	if strings.IndexByte(";{}", first) >= 0 {
+	if strings.IndexByte(punctuation, first) >= 0 {
 		return token{text: s[:1], isPunct: true}, s[1:], nil
 	}
-	if first == '"' || first == '\'' {
+	if strings.IndexByte(quotes, first) >= 0 {
 		return quotedWord(s)
 	}
 	end := strings.IndexAny(s, " \t\r\n;{}")
