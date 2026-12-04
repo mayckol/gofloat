@@ -3,6 +3,7 @@
 # with no quote removal, no $ expansion and no trailing comments. A variable already set
 # in the caller's environment wins over the same name in .env, also when it is set but empty.
 # A trailing carriage return (CRLF line endings) is removed from each line.
+# If .env defines a name twice, the first definition wins, and `export X=` lines are ignored.
 LOAD_ENV = if [ -f .env ]; then \
 		while IFS= read -r line || [ -n "$$line" ]; do \
 			line=$${line%$$(printf '\r')}; \
@@ -67,7 +68,7 @@ migrate-new:
 	migrate create -ext sql -dir db/migrations -seq "$(name)"
 
 seed:
-	$(LOAD_ENV) for f in db/seed/*.sql; do psql "$$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$$f" || exit 1; done
+	$(LOAD_ENV) for f in db/seed/*.sql; do [ -e "$$f" ] || continue; psql "$$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$$f" || exit 1; done
 
 deps-up:
 	docker compose up -d postgres kafka
