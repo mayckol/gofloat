@@ -113,10 +113,10 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
 **Done when:** unit tests show every error kind maps to its status and problem body, an unknown error becomes a generic `500`, a slow in-flight request finishes during SIGTERM, and a request past the deadline is cancelled.
 
 ### Wave 1.3: Docker, compose skeleton, nginx
-- [ ] Multi-stage `Dockerfile` (build → distroless, non-root); one image, entrypoints `api`, `worker`, `healthcheck`
-- [ ] `docker-compose.yml`: nginx (:8080) → `api-1`, `api-2`; health checks via `api healthcheck`; `stop_grace_period: 20s`
-- [ ] nginx: upstream with passive health (`max_fails=1 fail_timeout=5s`, `proxy_next_upstream error`), two `limit_req` zones (per `key_id`, extracted from `X-API-Key` by a `map` regex so the secret never reaches nginx logs, + per IP; status 429), `client_max_body_size`, timeouts, `X-Request-ID` passthrough, `deny` on `/metrics`, `error_page` 413/429/502/503/504 → `application/problem+json` (with `Retry-After` on 429)
-- [ ] `make docker-run` brings the stack up; `http://localhost:8080/livez` returns 200
+- [x] Multi-stage `Dockerfile` (build → distroless, non-root); one image, entrypoints `api`, `worker`, `healthcheck`
+- [x] `docker-compose.yml`: nginx (:8080) → `api-1`, `api-2`; health checks via `api healthcheck`; `stop_grace_period: 20s`
+- [x] nginx: upstream with passive health (`max_fails=1 fail_timeout=5s`, `proxy_next_upstream error timeout`), two `limit_req` zones (per `key_id`, extracted from `X-API-Key` by a `map` regex so the secret never reaches nginx logs, + per IP; status 429), `client_max_body_size`, timeouts, `X-Request-ID` passthrough, `deny` on `/metrics`, `error_page` 413/429/502/503/504 → `application/problem+json` (with `Retry-After` on 429)
+- [x] `make docker-run` brings the stack up; `http://localhost:8080/livez` returns 200
 
 **Done when:** a cold `make docker-run` works with one command; an oversized body and a burst of requests both return problem+json from nginx; stopping `api-1` under traffic sends requests to `api-2` with no client errors beyond the requests in flight.
 
