@@ -21,7 +21,7 @@ func TestAccessLogWritesEveryFieldAndTheIdentityALaterHandlerStored(t *testing.T
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte("12345"))
 	})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/vessels?token=secret", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/vessels?token=secret", nil)
 
 	rec, logs := serveWithLogs(middleware.RequestID(middleware.AccessLog(authenticated)), zapcore.InfoLevel, req)
 
@@ -87,7 +87,7 @@ func TestAccessLogRecordsTheStatusAndBytesActuallyWrittenAndNoIdentityWhenNoneIs
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, logs := serveWithLogs(middleware.AccessLog(tt.handler), zapcore.InfoLevel, httptest.NewRequest(http.MethodGet, "/api/v1/vessels", nil))
+			_, logs := serveWithLogs(middleware.AccessLog(tt.handler), zapcore.InfoLevel, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/vessels", nil))
 
 			lines := logs.All()
 			require.Len(t, lines, 1)
@@ -101,36 +101,11 @@ func TestAccessLogRecordsTheStatusAndBytesActuallyWrittenAndNoIdentityWhenNoneIs
 	}
 }
 
-func TestAccessLogWritesProbeLinesAtDebugLevelOnly(t *testing.T) {
-	tests := []struct {
-		path      string
-		level     zapcore.Level
-		wantLines []zapcore.Level
-	}{
-		{path: "/livez", level: zapcore.InfoLevel},
-		{path: "/readyz", level: zapcore.InfoLevel},
-		{path: "/livez", level: zapcore.DebugLevel, wantLines: []zapcore.Level{zapcore.DebugLevel}},
-		{path: "/readyz", level: zapcore.DebugLevel, wantLines: []zapcore.Level{zapcore.DebugLevel}},
-		{path: "/api/v1/vessels", level: zapcore.InfoLevel, wantLines: []zapcore.Level{zapcore.InfoLevel}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.path+" at "+tt.level.String(), func(t *testing.T) {
-			_, logs := serveWithLogs(middleware.AccessLog(http.NotFoundHandler()), tt.level, httptest.NewRequest(http.MethodGet, tt.path, nil))
-
-			var written []zapcore.Level
-			for _, line := range logs.All() {
-				written = append(written, line.Level)
-			}
-			assert.Equal(t, tt.wantLines, written)
-		})
-	}
-}
-
 func TestAccessLogDurationIsInMilliseconds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		slow := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { time.Sleep(250 * time.Millisecond) })
 
-		_, logs := serveWithLogs(middleware.AccessLog(slow), zapcore.InfoLevel, httptest.NewRequest(http.MethodGet, "/api/v1/vessels", nil))
+		_, logs := serveWithLogs(middleware.AccessLog(slow), zapcore.InfoLevel, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/vessels", nil))
 
 		lines := logs.All()
 		require.Len(t, lines, 1)

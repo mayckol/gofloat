@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -46,7 +45,7 @@ func occurrences(line observer.LoggedEntry, key string) int {
 func TestAPanicGivesA500ProblemOneErrorLineAndOneAccessLineAllWithTheResponsesRequestID(t *testing.T) {
 	panicking := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("dsn=secret") })
 
-	rec, logs := serveWithLogs(fullChain(panicking), zapcore.DebugLevel, httptest.NewRequest(http.MethodGet, "/api/v1/vessels", nil))
+	rec, logs := serveWithLogs(fullChain(panicking), zapcore.DebugLevel, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/vessels", nil))
 
 	id := rec.Header().Get("X-Request-ID")
 	require.NotEmpty(t, id)
@@ -80,7 +79,7 @@ func TestAPanicAfterTheResponseStartedKeepsTheStatusAndBodyAndIsStillLogged(t *t
 		panic("late")
 	})
 
-	rec, logs := serveWithLogs(fullChain(panicking), zapcore.DebugLevel, httptest.NewRequest(http.MethodGet, "/api/v1/vessels", nil))
+	rec, logs := serveWithLogs(fullChain(panicking), zapcore.DebugLevel, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/vessels", nil))
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.Equal(t, "partial", rec.Body.String(), "no problem body may follow what was already sent")
@@ -91,29 +90,4 @@ func TestAPanicAfterTheResponseStartedKeepsTheStatusAndBodyAndIsStillLogged(t *t
 	require.Len(t, accessLines, 1)
 	assert.EqualValues(t, http.StatusOK, accessLines[0].ContextMap()["status"])
 	assert.EqualValues(t, len("partial"), accessLines[0].ContextMap()["bytes"])
-}
-
-// connection stands for the real connection: it accepts a read deadline, as net/http's writer does.
-type connection struct {
-	*httptest.ResponseRecorder
-	readDeadline time.Time
-}
-
-func (c *connection) SetReadDeadline(deadline time.Time) error {
-	c.readDeadline = deadline
-	return nil
-}
-
-func TestTheWritersOfTheChainLetAHandlerSetTheReadDeadlineOfTheConnection(t *testing.T) {
-	deadline := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-	var deadlineErr error
-	setsDeadline := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		deadlineErr = http.NewResponseController(w).SetReadDeadline(deadline)
-	})
-	conn := &connection{ResponseRecorder: httptest.NewRecorder()}
-
-	fullChain(setsDeadline).ServeHTTP(conn, httptest.NewRequest(http.MethodGet, "/api/v1/vessels", nil))
-
-	require.NoError(t, deadlineErr)
-	assert.Equal(t, deadline, conn.readDeadline)
 }

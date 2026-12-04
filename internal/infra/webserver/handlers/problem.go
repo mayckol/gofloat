@@ -43,21 +43,29 @@ type problem struct {
 	fields []apperr.FieldError
 }
 
-// kindProblems is what a bare kind, with no *apperr.Error around it, answers.
-var kindProblems = map[error]problem{
-	apperr.ErrNotFound:           {status: http.StatusNotFound, code: "resource.not_found", detail: "The resource was not found."},
-	apperr.ErrConflict:           {status: http.StatusConflict, code: "resource.conflict", detail: "The request conflicts with the current state of the resource."},
-	apperr.ErrValidation:         {status: http.StatusUnprocessableEntity, code: "validation.failed", detail: "The request failed validation."},
-	apperr.ErrPreconditionFailed: {status: http.StatusPreconditionFailed, code: "precondition.failed", detail: "The resource does not match the precondition of the request."},
-	apperr.ErrUnavailable:        {status: http.StatusServiceUnavailable, code: "server.unavailable", detail: "The service is temporarily unavailable. Retry the request."},
-	apperr.ErrUnauthenticated:    {status: http.StatusUnauthorized, code: "auth.unauthenticated", detail: "Authentication is required."},
-	apperr.ErrForbidden:          {status: http.StatusForbidden, code: "auth.forbidden", detail: "You are not allowed to do this."},
+type kindProblem struct {
+	kind    error
+	problem problem
+}
+
+// kindProblems gives the status of every kind, and the default code and detail that an *apperr.Error
+// of that kind may override. It is a slice, not a map, so an error that wraps two kinds is always
+// answered with the first of them in this list.
+var kindProblems = []kindProblem{
+	{apperr.ErrNotFound, problem{status: http.StatusNotFound, code: "resource.not_found", detail: "The resource was not found."}},
+	{apperr.ErrConflict, problem{status: http.StatusConflict, code: "resource.conflict", detail: "The request conflicts with the current state of the resource."}},
+	{apperr.ErrValidation, problem{status: http.StatusUnprocessableEntity, code: "validation.failed", detail: "The request failed validation."}},
+	{apperr.ErrPreconditionFailed, problem{status: http.StatusPreconditionFailed, code: "precondition.failed", detail: "The resource does not match the precondition of the request."}},
+	{apperr.ErrUnavailable, problem{status: http.StatusServiceUnavailable, code: "server.unavailable", detail: "The service is temporarily unavailable. Retry the request."}},
+	{apperr.ErrUnauthenticated, problem{status: http.StatusUnauthorized, code: "auth.unauthenticated", detail: "Authentication is required."}},
+	{apperr.ErrForbidden, problem{status: http.StatusForbidden, code: "auth.forbidden", detail: "You are not allowed to do this."}},
 }
 
 var (
 	internalProblem     = problem{status: http.StatusInternalServerError, code: "internal", detail: "An internal error occurred."}
 	timeoutProblem      = problem{status: http.StatusServiceUnavailable, code: "request.timeout", detail: "The request took too long. Retry it."}
 	shuttingDownProblem = problem{status: http.StatusServiceUnavailable, code: "server.shutting_down", detail: "The server is shutting down. Retry the request."}
+	overloadedProblem   = problem{status: http.StatusServiceUnavailable, code: "server.overloaded", detail: "The server is busy. Retry the request."}
 )
 
 type responseHeader struct {
@@ -109,6 +117,25 @@ func WriteProblem(w http.ResponseWriter, status int, code, detail string, fields
 	}
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
+}
+
+// WriteInternal answers 500 internal with the generic detail, for code that answers outside Handle.
+func WriteInternal(w http.ResponseWriter) {
+	writeKnown(w, internalProblem)
+}
+
+// WriteShuttingDown answers 503 server.shutting_down, for code that answers outside Handle.
+func WriteShuttingDown(w http.ResponseWriter) {
+	writeKnown(w, shuttingDownProblem)
+}
+
+// WriteOverloaded answers 503 server.overloaded, for code that answers outside Handle.
+func WriteOverloaded(w http.ResponseWriter) {
+	writeKnown(w, overloadedProblem)
+}
+
+func writeKnown(w http.ResponseWriter, p problem) {
+	WriteProblem(w, p.status, p.code, p.detail, p.fields...)
 }
 
 // nonNil makes an empty list encode as [] and not null.

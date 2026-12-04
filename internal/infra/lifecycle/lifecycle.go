@@ -5,9 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -20,7 +20,8 @@ import (
 
 // Server is a component that serves until it is stopped. The HTTP server wrapper implements it.
 type Server interface {
-	// Serve blocks until the server stops. A listen error is returned as is.
+	// Serve blocks until the server stops. It returns nil after Shutdown or Close; any other error,
+	// such as a listen error, is a failure.
 	Serve() error
 	// MarkNotReady makes the readiness probe fail, so traffic moves away before the drain starts.
 	MarkNotReady()
@@ -43,6 +44,10 @@ type Deadlines struct {
 	// Closers is the deadline of the context all closers share.
 	Closers time.Duration
 }
+
+// DefaultDeadlines is what the api and the worker run with. Drain 15 s + grace 2 s + closers 2 s is
+// 19 s, under the 20 s stop_grace_period of the compose file.
+var DefaultDeadlines = Deadlines{Drain: 15 * time.Second, Grace: 2 * time.Second, Closers: 2 * time.Second}
 
 type closer struct {
 	name string
@@ -96,21 +101,16 @@ func (l *Lifecycle) run(ctx context.Context) error {
 }
 
 func serve(s Server) error {
-	err := s.Serve()
-	if err == nil || errors.Is(err, http.ErrServerClosed) {
-		return nil
+	if err := s.Serve(); err != nil {
+		return fmt.Errorf("serve: %w", err)
 	}
-	return fmt.Errorf("serve: %w", err)
+	return nil
 }
 
 func (l *Lifecycle) stopServers(ctx context.Context) {
 	var wg sync.WaitGroup
 	for _, s := range l.servers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			l.stopServer(ctx, s)
-		}()
+		wg.Go(func() { l.stopServer(ctx, s) })
 	}
 	wg.Wait()
 }
@@ -124,8 +124,11 @@ func (l *Lifecycle) stopServer(ctx context.Context, s Server) {
 	if shutdown(ctx, s, l.deadlines.Grace) == nil {
 		return
 	}
-	_ = s.Close()
-	logger.FromContext(ctx).Warn("abandoned requests", zap.Int("count", s.InFlight()))
+	log := logger.FromContext(ctx)
+	if err := s.Close(); err != nil {
+		log.Warn("close server", zap.Error(err))
+	}
+	log.Warn("abandoned requests", zap.Int("count", s.InFlight()))
 }
 
 func shutdown(ctx context.Context, s Server, deadline time.Duration) error {
@@ -139,8 +142,7 @@ func (l *Lifecycle) runClosers(ctx context.Context) error {
 	defer cancel()
 
 	var errs []error
-	for i := len(l.closers) - 1; i >= 0; i-- {
-		c := l.closers[i]
+	for _, c := range slices.Backward(l.closers) {
 		if err := c.fn(ctx); err != nil {
 			errs = append(errs, fmt.Errorf("close %s: %w", c.name, err))
 		}

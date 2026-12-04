@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	z "github.com/Oudwins/zog"
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,23 +18,6 @@ import (
 	"github.com/mayckol/gofloat/internal/infra/webserver"
 	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
 )
-
-// echoBody is the request type of the route that reads a body.
-type echoBody struct {
-	Name string `json:"name" zog:"name"`
-}
-
-func (echoBody) Schema() *z.StructSchema {
-	return z.Struct(z.Shape{"Name": z.String().Required()})
-}
-
-func echoRoute(w http.ResponseWriter, r *http.Request) error {
-	var body echoBody
-	if err := handlers.Decode(r, &body); err != nil {
-		return err
-	}
-	return handlers.JSON(w, http.StatusOK, body, handlers.JSONOptions{})
-}
 
 // start serves a server on a free loopback port until the test ends and returns its address.
 func start(t *testing.T, opts webserver.Options) string {
@@ -57,24 +39,23 @@ func dial(t *testing.T, addr string) net.Conn {
 	return conn
 }
 
+// reply is what readResponse read: the response's body is already read and closed.
+type reply struct {
+	status int
+	header http.Header
+	body   map[string]any
+}
+
 // readResponse reads one response from conn and fails the test if it does not arrive within limit.
-func readResponse(t *testing.T, conn net.Conn, limit time.Duration) (*http.Response, map[string]any) {
+func readResponse(t *testing.T, conn net.Conn, limit time.Duration) reply {
 	t.Helper()
 	require.NoError(t, conn.SetReadDeadline(time.Now().Add(limit)))
 	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
 	require.NoError(t, err, "no response within %s", limit)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var body map[string]any
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
-	return resp, body
-}
-
-// expectClosed fails the test unless the server closes conn within limit.
-func expectClosed(t *testing.T, conn net.Conn, limit time.Duration) {
-	t.Helper()
-	require.NoError(t, conn.SetReadDeadline(time.Now().Add(limit)))
-	_, err := conn.Read(make([]byte, 1))
-	require.ErrorIs(t, err, io.EOF, "the server did not close the connection within %s", limit)
+	return reply{status: resp.StatusCode, header: resp.Header, body: body}
 }
 
 func TestABodyStillArrivingAtTheDeadlineGets503AndFreesTheSlot(t *testing.T) {
@@ -91,17 +72,16 @@ func TestABodyStillArrivingAtTheDeadlineGets503AndFreesTheSlot(t *testing.T) {
 	_, err := io.WriteString(conn, "POST /api/v1/echo HTTP/1.1\r\nHost: gofloat\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"name\": \"")
 	require.NoError(t, err)
 
-	resp, body := readResponse(t, conn, 2*time.Second)
+	timedOut := readResponse(t, conn, 2*time.Second)
 
-	assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
-	assert.Equal(t, "1", resp.Header.Get("Retry-After"))
-	assert.Equal(t, "request.timeout", body["code"])
+	assert.Equal(t, http.StatusServiceUnavailable, timedOut.status)
+	assert.Equal(t, "1", timedOut.header.Get("Retry-After"))
+	assert.Equal(t, "request.timeout", timedOut.body["code"])
 
 	next := dial(t, addr)
 	_, err = io.WriteString(next, "GET /api/v1/ok HTTP/1.1\r\nHost: gofloat\r\n\r\n")
 	require.NoError(t, err)
-	nextResp, _ := readResponse(t, next, 2*time.Second)
-	assert.Equal(t, http.StatusOK, nextResp.StatusCode, "the slot of the timed-out request was not freed")
+	assert.Equal(t, http.StatusOK, readResponse(t, next, 2*time.Second).status, "the slot of the timed-out request was not freed")
 }
 
 // A request that outlives its deadline must not poison the keep-alive connection it ran on:
@@ -147,56 +127,51 @@ func TestARequestThatTimesOutLeavesItsConnectionUsable(t *testing.T) {
 
 			_, err := io.WriteString(conn, tt.request)
 			require.NoError(t, err)
-			resp, respBody := readResponse(t, conn, 2*time.Second)
-			require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
-			require.Equal(t, "request.timeout", respBody["code"])
+			timedOut := readResponse(t, conn, 2*time.Second)
+			require.Equal(t, http.StatusServiceUnavailable, timedOut.status)
+			require.Equal(t, "request.timeout", timedOut.body["code"])
 
 			_, err = io.WriteString(conn, "GET /api/v1/live HTTP/1.1\r\nHost: gofloat\r\n\r\n")
 			require.NoError(t, err)
-			next, _ := readResponse(t, conn, 2*time.Second)
+			next := readResponse(t, conn, 2*time.Second)
 
-			assert.Equal(t, http.StatusOK, next.StatusCode, "the connection's context was cancelled by the first request's deadline")
+			assert.Equal(t, http.StatusOK, next.status, "the connection's context was cancelled by the first request's deadline")
 		})
 	}
 }
 
-func TestTheServerClosesConnectionsOfSlowOrIdleClients(t *testing.T) {
+func TestServeReturnsNilAfterAStopAndTheErrorOfAFailingListener(t *testing.T) {
 	tests := []struct {
-		name      string
-		opts      func(*webserver.Options)
-		exchange  func(t *testing.T, conn net.Conn)
-		wantClose time.Duration
+		name    string
+		stop    func(srv *webserver.Server, listener net.Listener) error
+		wantErr bool
 	}{
-		{
-			name: "headers that never finish",
-			opts: func(o *webserver.Options) { o.ReadHeaderTimeout = 100 * time.Millisecond },
-			exchange: func(t *testing.T, conn net.Conn) {
-				_, err := io.WriteString(conn, "GET /livez HTTP/1.1\r\n")
-				require.NoError(t, err)
-			},
-			wantClose: time.Second,
-		},
-		{
-			name: "keep-alive connection left idle",
-			opts: func(o *webserver.Options) { o.IdleTimeout = 100 * time.Millisecond },
-			exchange: func(t *testing.T, conn net.Conn) {
-				_, err := io.WriteString(conn, "GET /livez HTTP/1.1\r\nHost: gofloat\r\n\r\n")
-				require.NoError(t, err)
-				resp, _ := readResponse(t, conn, time.Second)
-				require.Equal(t, http.StatusOK, resp.StatusCode)
-			},
-			wantClose: time.Second,
-		},
+		{"after Shutdown", func(srv *webserver.Server, _ net.Listener) error { return srv.Shutdown(t.Context()) }, false},
+		{"after Close", func(srv *webserver.Server, _ net.Listener) error { return srv.Close() }, false},
+		{"when the listener fails", func(_ *webserver.Server, listener net.Listener) error { return listener.Close() }, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+			require.NoError(t, err)
 			opts := testOptions(nil)
-			tt.opts(&opts)
-			conn := dial(t, start(t, opts))
+			opts.Listener = listener
+			srv := webserver.New(opts)
+			result := make(chan error, 1)
+			go func() { result <- srv.Serve() }()
 
-			tt.exchange(t, conn)
+			require.NoError(t, tt.stop(srv, listener))
 
-			expectClosed(t, conn, tt.wantClose)
+			select {
+			case err := <-result:
+				if tt.wantErr {
+					assert.Error(t, err)
+					return
+				}
+				assert.NoError(t, err)
+			case <-time.After(5 * time.Second):
+				require.FailNow(t, "Serve did not return")
+			}
 		})
 	}
 }

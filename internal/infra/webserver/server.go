@@ -5,6 +5,7 @@ package webserver
 import (
 	"cmp"
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"sync/atomic"
@@ -30,11 +31,11 @@ type Options struct {
 	// Nil mounts none.
 	Routes func(r chi.Router)
 
-	// RequestTimeout is the deadline of every /api/v1 request.
+	// RequestTimeout is the deadline of every /api/v1 request. Zero means 10 s.
 	RequestTimeout time.Duration
-	// MaxBodyBytes caps every /api/v1 request body.
+	// MaxBodyBytes caps every /api/v1 request body. Zero means 1 MiB.
 	MaxBodyBytes int64
-	// MaxInFlight is how many /api/v1 requests may run at once.
+	// MaxInFlight is how many /api/v1 requests may run at once. Zero means 100.
 	MaxInFlight int
 
 	// ReadHeaderTimeout is how long a client has to send its headers. Zero means 5 s.
@@ -81,7 +82,11 @@ func newRouter(opts Options, readiness *Readiness) http.Handler {
 	r.Get("/livez", Livez)
 	r.Get("/readyz", readiness.Readyz)
 	r.Route("/api/v1", func(r chi.Router) {
-		r.Use(middleware.Timeout(opts.RequestTimeout), middleware.BodyLimit(opts.MaxBodyBytes), middleware.LoadShed(opts.MaxInFlight))
+		r.Use(
+			middleware.Timeout(cmp.Or(opts.RequestTimeout, 10*time.Second)),
+			middleware.BodyLimit(cmp.Or(opts.MaxBodyBytes, 1<<20)),
+			middleware.LoadShed(cmp.Or(opts.MaxInFlight, 100)),
+		)
 		if opts.Routes != nil {
 			opts.Routes(r)
 		}
@@ -104,9 +109,13 @@ func (s *Server) Handler() http.Handler {
 	return s.httpServer.Handler
 }
 
-// Serve accepts connections on the listener until the server is shut down or closed.
+// Serve accepts connections on the listener until the server is shut down or closed, and then
+// returns nil. Any other error, such as a failing listener, is returned.
 func (s *Server) Serve() error {
-	return s.httpServer.Serve(s.listener)
+	if err := s.httpServer.Serve(s.listener); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
 }
 
 // MarkNotReady makes /readyz answer 503 server.shutting_down. /livez is not affected.

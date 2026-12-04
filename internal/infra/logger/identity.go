@@ -11,7 +11,8 @@ type identityKey struct{}
 // Identity is the caller a request was made by. The access log puts an empty one in the
 // context before the handlers run and reads it when they are done, so whatever a later
 // handler (the authentication, once it exists) stores here appears in the access line.
-// It belongs to one request: a handler fills it from the request's own goroutine.
+// It belongs to one request: a handler fills it from the request's own goroutine, and it is
+// not safe for concurrent use.
 type Identity struct {
 	client string
 	role   string

@@ -50,7 +50,7 @@ func answerPanic(w *startedWriter, r *http.Request, panicValue any) {
 	if w.hasStarted {
 		return
 	}
-	handlers.WriteProblem(w, http.StatusInternalServerError, "internal", "An internal error occurred.")
+	handlers.WriteInternal(w)
 }
 
 // startedWriter remembers whether the response has started, because a second status or a

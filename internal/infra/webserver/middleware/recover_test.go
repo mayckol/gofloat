@@ -17,7 +17,7 @@ import (
 func TestRecoverRaisesAnAbortHandlerPanicAgainAndWritesNothing(t *testing.T) {
 	aborting := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) })
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/vessels", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/vessels", nil)
 
 	assert.PanicsWithValue(t, http.ErrAbortHandler, func() {
 		middleware.Recover(aborting).ServeHTTP(rec, req)
@@ -29,7 +29,7 @@ func TestRecoverRaisesAnAbortHandlerPanicAgainAndWritesNothing(t *testing.T) {
 func TestRecoverWithoutARequestIDMiddlewareBeforeItMakesAUUIDv7ForTheHeaderBodyAndLog(t *testing.T) {
 	panicking := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("before request id") })
 
-	rec, logs := serveWithLogs(middleware.Recover(panicking), zapcore.DebugLevel, httptest.NewRequest(http.MethodGet, "/api/v1/vessels", nil))
+	rec, logs := serveWithLogs(middleware.Recover(panicking), zapcore.DebugLevel, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/vessels", nil))
 
 	id := rec.Header().Get("X-Request-ID")
 	assertUUIDv7(t, id)

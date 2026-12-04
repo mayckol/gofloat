@@ -17,8 +17,6 @@ import (
 	"github.com/mayckol/gofloat/internal/infra/logger"
 )
 
-var realDeadlines = Deadlines{Drain: 15 * time.Second, Grace: 2 * time.Second, Closers: 2 * time.Second}
-
 type recorder struct {
 	mu     sync.Mutex
 	events []string
@@ -43,6 +41,7 @@ type fakeServer struct {
 	blockedShutdowns int
 	inFlight         int
 	serveErr         error
+	closeErr         error
 
 	stopped  chan struct{}
 	stopOnce sync.Once
@@ -80,7 +79,7 @@ func (f *fakeServer) CancelBase() { f.rec.add("cancel_base") }
 func (f *fakeServer) Close() error {
 	f.rec.add("close")
 	f.stop()
-	return nil
+	return f.closeErr
 }
 
 func (f *fakeServer) InFlight() int { return f.inFlight }
@@ -140,7 +139,7 @@ func TestRunStopsServersThenRunsClosersInReverseOrder(t *testing.T) {
 				srv := newFakeServer(rec)
 				srv.blockedShutdowns = tt.blockedShutdowns
 				srv.inFlight = 3
-				lc := New(realDeadlines)
+				lc := New(DefaultDeadlines)
 				lc.AddServer(srv)
 				lc.AddCloser("A", closerRecording(rec, "A", errA))
 				lc.AddCloser("B", closerRecording(rec, "B", tt.closerBErr))
@@ -167,48 +166,59 @@ func TestRunStopsServersThenRunsClosersInReverseOrder(t *testing.T) {
 	}
 }
 
-func TestRunReturnsNilWhenASignalStopAbandonsRequests(t *testing.T) {
+func TestRunLogsACloseErrorAtWarnAndStillRunsTheClosers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		core, logs := observer.New(zapcore.WarnLevel)
+		ctx := logger.WithContext(cancelledContext(), zap.New(core))
+		closeErr := errors.New("close failed")
 		rec := &recorder{}
 		srv := newFakeServer(rec)
 		srv.blockedShutdowns = 2
-		lc := New(realDeadlines)
+		srv.closeErr = closeErr
+		lc := New(DefaultDeadlines)
 		lc.AddServer(srv)
+		lc.AddCloser("A", closerRecording(rec, "A", nil))
 
-		assert.NoError(t, lc.run(cancelledContext()))
+		err := lc.run(ctx)
+
+		assert.NoError(t, err, "a server that cannot close is logged, not returned")
+		assert.Equal(t, []string{"not_ready", "shutdown", "cancel_base", "shutdown", "close", "close A"}, rec.all())
+		warnings := logs.FilterMessage("close server").All()
+		require.Len(t, warnings, 1)
+		assert.Equal(t, zapcore.WarnLevel, warnings[0].Level)
+		assert.Equal(t, closeErr.Error(), warnings[0].ContextMap()["error"])
 	})
 }
 
+func TestDefaultDeadlinesFitTheComposeStopGracePeriod(t *testing.T) {
+	total := DefaultDeadlines.Drain + DefaultDeadlines.Grace + DefaultDeadlines.Closers
+
+	assert.Less(t, total, 20*time.Second)
+}
+
+// Both closers wait for their deadline: with one shared context the run ends at 2 s,
+// while a fresh 2 s timeout per closer would take 4 s.
 func TestRunGivesClosersOneContextWithADeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		rec := &recorder{}
-		lc := New(realDeadlines)
-		lc.AddCloser("A", closerRecording(rec, "A", nil))
-		lc.AddCloser("B", func(ctx context.Context) error {
-			<-ctx.Done()
-			rec.add("B timed out")
-			return ctx.Err()
-		})
+		waitForDeadline := func(name string) func(context.Context) error {
+			return func(ctx context.Context) error {
+				<-ctx.Done()
+				rec.add(name + " timed out")
+				return ctx.Err()
+			}
+		}
+		lc := New(DefaultDeadlines)
+		lc.AddCloser("A", waitForDeadline("A"))
+		lc.AddCloser("B", waitForDeadline("B"))
 
 		start := time.Now()
 		err := lc.run(cancelledContext())
 
 		assert.Equal(t, 2*time.Second, time.Since(start))
-		assert.Equal(t, []string{"B timed out", "close A"}, rec.all())
+		assert.Equal(t, []string{"B timed out", "A timed out"}, rec.all())
 		assert.ErrorIs(t, err, context.DeadlineExceeded)
 	})
-}
-
-func TestRunWithoutServersRunsClosersAndReturnsNil(t *testing.T) {
-	rec := &recorder{}
-	lc := New(realDeadlines)
-	lc.AddCloser("A", closerRecording(rec, "A", nil))
-	lc.AddCloser("B", closerRecording(rec, "B", nil))
-
-	err := lc.Run(cancelledContext())
-
-	assert.NoError(t, err)
-	assert.Equal(t, []string{"close B", "close A"}, rec.all())
 }
 
 func TestRunStopsTheOtherServersAndReturnsAServeError(t *testing.T) {

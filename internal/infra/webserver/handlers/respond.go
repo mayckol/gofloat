@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -15,8 +16,13 @@ type JSONOptions struct {
 }
 
 // JSON writes v as a JSON body with the given status. The headers are set
-// before the status is written, otherwise net/http drops them.
+// before the status is written, otherwise net/http drops them. v is encoded first: when that fails,
+// the error is returned and nothing is written, so Handle can still answer 500.
 func JSON(w http.ResponseWriter, status int, v any, opts JSONOptions) error {
+	var body bytes.Buffer
+	if err := json.NewEncoder(&body).Encode(v); err != nil {
+		return err
+	}
 	w.Header().Set("Content-Type", "application/json")
 	if opts.Version > 0 {
 		w.Header().Set("ETag", `"`+strconv.FormatInt(opts.Version, 10)+`"`)
@@ -25,5 +31,6 @@ func JSON(w http.ResponseWriter, status int, v any, opts JSONOptions) error {
 		w.Header().Set("Location", opts.Location)
 	}
 	w.WriteHeader(status)
-	return json.NewEncoder(w).Encode(v)
+	_, err := w.Write(body.Bytes())
+	return err
 }

@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"go.uber.org/zap"
 
@@ -29,7 +28,7 @@ func main() {
 	defer stop()
 
 	// The worker has no server and no closer yet: it waits for the signal and stops.
-	lc := lifecycle.New(lifecycle.Deadlines{Drain: 15 * time.Second, Grace: 2 * time.Second, Closers: 2 * time.Second})
+	lc := lifecycle.New(lifecycle.DefaultDeadlines)
 	log.Info("starting", zap.String("service", "worker"))
 	if err := lc.Run(ctx); err != nil {
 		fail("stop", err)

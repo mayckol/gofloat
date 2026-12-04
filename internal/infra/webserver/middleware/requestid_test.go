@@ -39,7 +39,7 @@ func TestRequestIDReusesASafeIDAndReplacesAnyOtherWithAUUIDv7(t *testing.T) {
 				idSeenByHandler = w.Header().Get("X-Request-ID")
 				logger.FromContext(r.Context()).Info("from the handler")
 			})
-			req := httptest.NewRequest(http.MethodGet, "/api/v1/vessels", nil)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/vessels", nil)
 			if tt.sent != "" {
 				req.Header.Set("X-Request-ID", tt.sent)
 			}

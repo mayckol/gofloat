@@ -15,15 +15,21 @@ import (
 
 // Handle adapts a handler that returns an error to an http.HandlerFunc.
 // A returned error becomes a problem+json response; a handler that returns nil has written its own response.
+// An error returned after the response has started is only logged: the client keeps what was sent.
 func Handle(fn func(w http.ResponseWriter, r *http.Request) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		err := fn(w, r)
+		started := &startTrackingWriter{ResponseWriter: w}
+		err := fn(started, r)
 		if err == nil {
+			return
+		}
+		if started.hasStarted {
+			logger.FromContext(r.Context()).Error("request failed after the response started", zap.Error(err))
 			return
 		}
 		p := classify(r, err)
 		logServerError(r, p, err)
-		WriteProblem(w, p.status, p.code, p.detail, p.fields...)
+		writeKnown(w, p)
 	}
 }
 
@@ -62,18 +68,25 @@ func deadlinePassed(ctx context.Context, err error) bool {
 	return hasDeadline && time.Until(deadline) <= 0
 }
 
-// ruleKind answers an error that holds a kind. An *apperr.Error speaks for itself;
-// a bare kind gets the default code and a fixed detail, never err.Error().
+// ruleKind answers an error that holds a kind. An *apperr.Error speaks for itself, and its own Kind
+// decides the status; a bare kind gets the default code and a fixed detail, never err.Error().
+// An error that wraps several kinds is answered the same way every time.
 func ruleKind(_ *http.Request, err error) (problem, bool) {
-	for kind, p := range kindProblems {
-		if !errors.Is(err, kind) {
-			continue
+	var appErr *apperr.Error
+	if errors.As(err, &appErr) {
+		if p, ok := problemOfKind(appErr.Kind); ok {
+			return withOwnText(p, appErr), true
 		}
-		var appErr *apperr.Error
-		if errors.As(err, &appErr) {
-			p = withOwnText(p, appErr)
+	}
+	return problemOfKind(err)
+}
+
+// problemOfKind returns the default problem of the first kind in kindProblems that err holds.
+func problemOfKind(err error) (problem, bool) {
+	for _, kp := range kindProblems {
+		if errors.Is(err, kp.kind) {
+			return kp.problem, true
 		}
-		return p, true
 	}
 	return problem{}, false
 }
@@ -97,10 +110,30 @@ func ruleHTTPError(_ *http.Request, err error) (problem, bool) {
 	return problem{status: httpErr.Status, code: httpErr.Code, detail: httpErr.Detail}, true
 }
 
+// startTrackingWriter records whether the status or any body byte has been written.
+type startTrackingWriter struct {
+	http.ResponseWriter
+	hasStarted bool
+}
+
+func (w *startTrackingWriter) WriteHeader(status int) {
+	w.hasStarted = true
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *startTrackingWriter) Write(body []byte) (int, error) {
+	w.hasStarted = true
+	return w.ResponseWriter.Write(body)
+}
+
+// Unwrap lets http.ResponseController reach the real connection, for example to set a read deadline.
+func (w *startTrackingWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
 // logServerError writes the one error line a 5xx gets, with the cause the client never sees.
-// An overloaded server sheds load on purpose, so it logs nothing.
 func logServerError(r *http.Request, p problem, err error) {
-	if p.status < http.StatusInternalServerError || p.code == "server.overloaded" {
+	if p.status < http.StatusInternalServerError {
 		return
 	}
 	logger.FromContext(r.Context()).Error("request failed",

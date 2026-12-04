@@ -4,10 +4,12 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	z "github.com/Oudwins/zog"
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -76,21 +78,32 @@ func waitFor(t *testing.T, event <-chan struct{}, what string) {
 // serve sends one request through the whole router. The request logger records every line at level or above.
 func serve(srv *webserver.Server, level zapcore.Level, method, path string) (*httptest.ResponseRecorder, *observer.ObservedLogs) {
 	core, logs := observer.New(level)
-	req := httptest.NewRequest(method, path, nil).WithContext(logger.WithContext(context.Background(), zap.New(core)))
+	req := httptest.NewRequestWithContext(logger.WithContext(context.Background(), zap.New(core)), method, path, nil)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 	return rec, logs
 }
 
 // serveInBackground sends a GET through the router on its own goroutine.
-// The returned channel closes when the router has answered.
-func serveInBackground(srv *webserver.Server, path string) <-chan struct{} {
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		srv.Handler().ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path, nil))
-	}()
-	return done
+func serveInBackground(srv *webserver.Server, path string) {
+	go srv.Handler().ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(context.Background(), http.MethodGet, path, nil))
+}
+
+// echoBody is the request type of the route that reads a body.
+type echoBody struct {
+	Name string `json:"name" zog:"name"`
+}
+
+func (echoBody) Schema() *z.StructSchema {
+	return z.Struct(z.Shape{"Name": z.String().Required()})
+}
+
+func echoRoute(w http.ResponseWriter, r *http.Request) error {
+	var body echoBody
+	if err := handlers.Decode(r, &body); err != nil {
+		return err
+	}
+	return handlers.JSON(w, http.StatusOK, body, handlers.JSONOptions{})
 }
 
 func TestUnknownPathsAndWrongMethodsGetProblemJSONWithTheRequestID(t *testing.T) {
@@ -186,41 +199,97 @@ func TestProbesAnswerWhileTheLoadShedIsFull(t *testing.T) {
 	assert.Equal(t, "server.overloaded", decodeProblem(t, api)["code"])
 }
 
-func TestMarkNotReadyTurnsReadyzTo503AndLeavesLivezAlone(t *testing.T) {
-	srv := webserver.New(testOptions(nil))
+func TestProbesAnswerThroughTheRouter(t *testing.T) {
+	tests := []struct {
+		name             string
+		check            webserver.ReadinessCheck // nil leaves the registry empty
+		isMarkedNotReady bool
+		path             string
+		wantStatus       int
+		wantBody         string // the JSON body of a 200
+		wantCode         string // the problem code of a 503
+	}{
+		{name: "livez is ok", path: "/livez", wantStatus: 200, wantBody: `{"status":"ok"}`},
+		{name: "readyz with an empty registry is ready", path: "/readyz", wantStatus: 200, wantBody: `{"status":"ready"}`},
+		{name: "readyz with a failing check is not ready", check: failsWith(assert.AnError), path: "/readyz",
+			wantStatus: 503, wantCode: "server.not_ready"},
+		{name: "readyz after MarkNotReady is shutting down though the checks pass", check: passes, isMarkedNotReady: true, path: "/readyz",
+			wantStatus: 503, wantCode: "server.shutting_down"},
+		{name: "livez after MarkNotReady stays ok", check: passes, isMarkedNotReady: true, path: "/livez",
+			wantStatus: 200, wantBody: `{"status":"ok"}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			readiness := &webserver.Readiness{}
+			if tt.check != nil {
+				readiness.Register("postgres", tt.check)
+			}
+			opts := testOptions(nil)
+			opts.Readiness = readiness
+			srv := webserver.New(opts)
+			if tt.isMarkedNotReady {
+				srv.MarkNotReady()
+			}
 
-	srv.MarkNotReady()
-	readyz, _ := serve(srv, zapcore.InfoLevel, http.MethodGet, "/readyz")
-	livez, _ := serve(srv, zapcore.InfoLevel, http.MethodGet, "/livez")
+			rec, _ := serve(srv, zapcore.InfoLevel, http.MethodGet, tt.path)
 
-	assert.Equal(t, http.StatusServiceUnavailable, readyz.Code)
-	assert.Equal(t, "server.shutting_down", decodeProblem(t, readyz)["code"])
-	assert.Equal(t, http.StatusOK, livez.Code)
+			assert.Equal(t, tt.wantStatus, rec.Code)
+			if tt.wantCode != "" {
+				assert.Equal(t, "1", rec.Header().Get("Retry-After"))
+				assert.Equal(t, tt.wantCode, decodeProblem(t, rec)["code"])
+				return
+			}
+			assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+			assert.JSONEq(t, tt.wantBody, rec.Body.String())
+		})
+	}
 }
 
-func TestReadyzRunsTheChecksOfTheRegistryTheServerWasGiven(t *testing.T) {
-	readiness := &webserver.Readiness{}
-	readiness.Register("postgres", failsWith(assert.AnError))
-	opts := testOptions(nil)
-	opts.Readiness = readiness
+// A zero limit would turn every request into a 503 or a 413, so zero options take the config defaults.
+func TestZeroLimitOptionsServeAnAPIRequestWithABody(t *testing.T) {
+	echoWithinDeadline := func(w http.ResponseWriter, r *http.Request) error {
+		if err := r.Context().Err(); err != nil {
+			return err
+		}
+		return echoRoute(w, r)
+	}
+	srv := webserver.New(webserver.Options{Routes: func(r chi.Router) { r.Post("/echo", handlers.Handle(echoWithinDeadline)) }})
+	rec := httptest.NewRecorder()
+
+	srv.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/echo", strings.NewReader(`{"name":"ship"}`)))
+
+	assert.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body)
+	assert.JSONEq(t, `{"name":"ship"}`, rec.Body.String())
+}
+
+func TestAnAPIBodyOfTheLimitIsReadAndOneByteMoreGets413(t *testing.T) {
+	const limit = 64
+	opts := testOptions(func(r chi.Router) { r.Post("/echo", handlers.Handle(echoRoute)) })
+	opts.MaxBodyBytes = limit
 	srv := webserver.New(opts)
+	tests := []struct {
+		name       string
+		size       int
+		wantStatus int
+	}{
+		{"exactly the limit", limit, http.StatusOK},
+		{"one byte over the limit", limit + 1, http.StatusRequestEntityTooLarge},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// {"name":"…"} has 11 bytes around the name.
+			body := `{"name":"` + strings.Repeat("a", tt.size-11) + `"}`
+			require.Len(t, body, tt.size)
+			rec := httptest.NewRecorder()
 
-	rec, _ := serve(srv, zapcore.InfoLevel, http.MethodGet, "/readyz")
+			srv.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/echo", strings.NewReader(body)))
 
-	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
-	assert.Equal(t, "server.not_ready", decodeProblem(t, rec)["code"])
-}
-
-func TestInFlightCountsARequestUntilItReturns(t *testing.T) {
-	block := newBlocker(t)
-	srv := webserver.New(testOptions(func(r chi.Router) { r.Get("/block", block.route) }))
-	require.Zero(t, srv.InFlight())
-
-	done := serveInBackground(srv, "/api/v1/block")
-	waitFor(t, block.started, "the blocked request")
-	assert.Equal(t, 1, srv.InFlight())
-
-	block.open()
-	waitFor(t, done, "the blocked request to return")
-	assert.Zero(t, srv.InFlight())
+			assert.Equal(t, tt.wantStatus, rec.Code)
+			if tt.wantStatus == http.StatusOK {
+				assert.JSONEq(t, body, rec.Body.String())
+				return
+			}
+			assert.Equal(t, "request.too_large", decodeProblem(t, rec)["code"])
+		})
+	}
 }

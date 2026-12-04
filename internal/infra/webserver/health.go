@@ -58,16 +58,28 @@ func Livez(w http.ResponseWriter, _ *http.Request) {
 
 // Readyz runs every check, on every request, and answers 200 when all pass.
 func (rd *Readiness) Readyz(w http.ResponseWriter, r *http.Request) {
-	if rd.isShuttingDown.Load() {
-		handlers.WriteProblem(w, http.StatusServiceUnavailable, "server.shutting_down", "The server is shutting down. Retry the request.")
+	if rd.answerIfShuttingDown(w) {
 		return
 	}
 	failed := rd.runChecks(r.Context())
+	// MarkNotReady can run while the checks do: a probe in flight then gets shutting_down, not a stale answer.
+	if rd.answerIfShuttingDown(w) {
+		return
+	}
 	if len(failed) > 0 {
 		writeNotReady(w, r, failed)
 		return
 	}
 	_ = handlers.JSON(w, http.StatusOK, map[string]string{"status": "ready"}, handlers.JSONOptions{})
+}
+
+// answerIfShuttingDown writes 503 server.shutting_down once MarkNotReady has run, and reports whether it did.
+func (rd *Readiness) answerIfShuttingDown(w http.ResponseWriter) bool {
+	if !rd.isShuttingDown.Load() {
+		return false
+	}
+	handlers.WriteShuttingDown(w)
+	return true
 }
 
 // runChecks starts all checks together, so the probe answers within 2 s however many are registered.

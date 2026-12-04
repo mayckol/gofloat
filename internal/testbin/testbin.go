@@ -5,6 +5,7 @@ package testbin
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net"
@@ -29,13 +30,16 @@ func RunBinary(t *testing.T, pkg, workDir string, env []string) (stdout, stderr 
 	t.Helper()
 	bin := build(t, pkg)
 
-	cmd := exec.CommandContext(t.Context(), bin)
+	ctx, cancel := context.WithTimeout(t.Context(), Bound)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin)
 	cmd.Dir = workDir
 	cmd.Env = env
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
 	err := cmd.Run()
+	require.NoError(t, ctx.Err(), "the binary did not exit within %s; stdout: %s\nstderr: %s", Bound, &outBuf, &errBuf)
 
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {

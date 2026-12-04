@@ -142,7 +142,7 @@ func getLivez(t *testing.T, port int) (status int, requestID string) {
 	require.NoError(t, err)
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	return resp.StatusCode, resp.Header.Get("X-Request-ID")
 }
 

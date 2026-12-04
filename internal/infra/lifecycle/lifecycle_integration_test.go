@@ -25,8 +25,10 @@ import (
 	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
 )
 
-// A wait only has a bound so that a broken run fails instead of hanging.
-const bound = 2 * time.Second
+// hangGuard only keeps a broken run from hanging. It is not the stop-time requirement, which is the
+// 100 ms drain and grace the tests pass, and it costs nothing when the run passes, so it is long
+// enough for a slow -race runner.
+const hangGuard = 5 * time.Second
 
 // gate is the handler of a request the test wants to hold. It opens when the test ends,
 // so a handler that ignores its context does not outlive the test.
@@ -143,7 +145,7 @@ func get(ctx context.Context, url string) reply {
 	if err != nil {
 		return reply{err: err}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	return reply{status: resp.StatusCode, header: resp.Header, body: body, err: err}
 }
@@ -153,7 +155,7 @@ func await[T any](t *testing.T, ch <-chan T, what string) T {
 	select {
 	case v := <-ch:
 		return v
-	case <-time.After(bound):
+	case <-time.After(hangGuard):
 		require.FailNow(t, "timed out waiting for "+what)
 		var zero T
 		return zero

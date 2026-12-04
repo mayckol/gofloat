@@ -35,7 +35,7 @@ func readyz(t *testing.T, rd *webserver.Readiness) (*httptest.ResponseRecorder, 
 	t.Helper()
 	core, logs := observer.New(zapcore.DebugLevel)
 	ctx := logger.WithContext(context.Background(), zap.New(core))
-	req := httptest.NewRequest(http.MethodGet, "/readyz", nil).WithContext(ctx)
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/readyz", nil)
 	rec := httptest.NewRecorder()
 	rec.Header().Set("X-Request-ID", probeRequestID)
 
@@ -50,25 +50,6 @@ func decodeProblem(t *testing.T, rec *httptest.ResponseRecorder) map[string]any 
 	var body map[string]any
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body), "body is not one JSON object: %s", rec.Body)
 	return body
-}
-
-func TestLivezAnswersOk(t *testing.T) {
-	rec := httptest.NewRecorder()
-
-	webserver.Livez(rec, httptest.NewRequest(http.MethodGet, "/livez", nil))
-
-	assert.Equal(t, http.StatusOK, rec.Code)
-	assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
-	assert.JSONEq(t, `{"status":"ok"}`, rec.Body.String())
-}
-
-func TestReadyzWithNoChecksIsReady(t *testing.T) {
-	rec, logs := readyz(t, &webserver.Readiness{})
-
-	assert.Equal(t, http.StatusOK, rec.Code)
-	assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
-	assert.JSONEq(t, `{"status":"ready"}`, rec.Body.String())
-	assert.Zero(t, logs.Len())
 }
 
 func TestReadyzNamesOnlyTheFailingChecksAndNeverTheirError(t *testing.T) {
@@ -184,27 +165,25 @@ func TestReadyzGivesEachCheckTwoSeconds(t *testing.T) {
 	}
 }
 
-func TestReadyzAfterMarkNotReadyAnswersShuttingDownWhateverTheChecksSay(t *testing.T) {
+// A probe that began before MarkNotReady must not answer with what the checks said before the stop.
+func TestReadyzAnswersShuttingDownWhenMarkNotReadyRunsWhileTheChecksDo(t *testing.T) {
 	tests := []struct {
 		name  string
-		check webserver.ReadinessCheck
+		check func(markNotReady func()) error
 	}{
-		{name: "all checks pass", check: passes},
-		{name: "a check fails", check: failsWith(errors.New("down"))},
+		{name: "the check passes", check: func(markNotReady func()) error { markNotReady(); return nil }},
+		{name: "the check fails", check: func(markNotReady func()) error { markNotReady(); return errors.New("down") }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rd := &webserver.Readiness{}
-			rd.Register("postgres", tt.check)
-			rd.MarkNotReady()
+			rd.Register("postgres", func(context.Context) error { return tt.check(rd.MarkNotReady) })
 
 			rec, _ := readyz(t, rd)
 
 			assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
 			assert.Equal(t, "1", rec.Header().Get("Retry-After"))
-			body := decodeProblem(t, rec)
-			assert.Equal(t, "server.shutting_down", body["code"])
-			assert.Equal(t, probeRequestID, body["request_id"])
+			assert.Equal(t, "server.shutting_down", decodeProblem(t, rec)["code"])
 		})
 	}
 }

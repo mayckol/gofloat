@@ -21,7 +21,9 @@ func healthcheck(ctx context.Context, baseURL string) error {
 	if err != nil {
 		return fmt.Errorf("get /livez: %w", err)
 	}
-	defer resp.Body.Close()
+	if err := resp.Body.Close(); err != nil {
+		return fmt.Errorf("close the /livez response: %w", err)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("/livez answered %d, want %d", resp.StatusCode, http.StatusOK)
 	}

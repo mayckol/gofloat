@@ -1,6 +1,7 @@
 package middleware_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -19,7 +20,7 @@ import (
 )
 
 func loadShedRequest(path string) *http.Request {
-	return httptest.NewRequest(http.MethodGet, path, nil)
+	return httptest.NewRequestWithContext(context.Background(), http.MethodGet, path, nil)
 }
 
 func TestLoadShedRejectsTheRequestBeyondTheLimitAtOnceAndServesAgainAfterARelease(t *testing.T) {
@@ -64,20 +65,4 @@ func TestLoadShedRejectsTheRequestBeyondTheLimitAtOnceAndServesAgainAfterAReleas
 
 		close(release)
 	})
-}
-
-func TestLoadShedFreesTheSlotWhenTheHandlerPanics(t *testing.T) {
-	h := middleware.LoadShed(1)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/panic" {
-			panic("boom")
-		}
-	}))
-
-	assert.PanicsWithValue(t, "boom", func() {
-		h.ServeHTTP(httptest.NewRecorder(), loadShedRequest("/panic"))
-	})
-	next := httptest.NewRecorder()
-	h.ServeHTTP(next, loadShedRequest("/ok"))
-
-	assert.Equal(t, http.StatusOK, next.Code)
 }

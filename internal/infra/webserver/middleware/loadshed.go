@@ -17,7 +17,7 @@ func LoadShed(maxInFlight int) func(http.Handler) http.Handler {
 			case slots <- struct{}{}:
 				defer func() { <-slots }()
 			default:
-				handlers.WriteProblem(w, http.StatusServiceUnavailable, "server.overloaded", "The server is busy. Retry the request.")
+				handlers.WriteOverloaded(w)
 				return
 			}
 			next.ServeHTTP(w, r)

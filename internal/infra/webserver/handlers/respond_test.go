@@ -1,6 +1,7 @@
 package handlers_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -10,6 +11,19 @@ import (
 
 	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
 )
+
+// A body that cannot be encoded must leave the response untouched, so Handle can still answer 500
+// instead of a 2xx status followed by a problem body.
+func TestJSONWritesNothingWhenTheBodyCannotBeEncoded(t *testing.T) {
+	rec, _ := handle(t, context.Background(), func(w http.ResponseWriter, _ *http.Request) error {
+		return handlers.JSON(w, http.StatusCreated, map[string]any{"bad": make(chan int)}, handlers.JSONOptions{Version: 3, Location: "/api/v1/vessels/42"})
+	})
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.Equal(t, "internal", problemBody(t, rec)["code"])
+	assert.Empty(t, rec.Header().Get("ETag"))
+	assert.Empty(t, rec.Header().Get("Location"))
+}
 
 func TestJSON(t *testing.T) {
 	tests := []struct {

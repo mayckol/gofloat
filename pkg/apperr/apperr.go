@@ -31,6 +31,9 @@ type Error struct {
 }
 
 func (e *Error) Error() string {
+	if e.Code == "" {
+		return e.Detail
+	}
 	return e.Code + ": " + e.Detail
 }
 

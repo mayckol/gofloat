@@ -181,7 +181,7 @@ func TestDecodeAppliesTheBodyLimitToTheLastByte(t *testing.T) {
 				assert.Equal(t, "Aurora", dst.Name)
 				return
 			}
-			assert.Equal(t, wantProblem(413, http.StatusText(413), "request.too_large", "The request body is too large."), problemBody(t, rec))
+			assert.Equal(t, wantProblem(http.StatusRequestEntityTooLarge, http.StatusText(http.StatusRequestEntityTooLarge), "request.too_large", "The request body is too large."), problemBody(t, rec))
 		})
 	}
 }

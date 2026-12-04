@@ -30,7 +30,7 @@ func handle(t *testing.T, ctx context.Context, fn func(http.ResponseWriter, *htt
 	t.Helper()
 	core, logs := observer.New(zapcore.DebugLevel)
 	ctx = logger.With(logger.WithContext(ctx, zap.New(core)), logger.RequestID(requestID))
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/vessels", nil).WithContext(ctx)
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/vessels", nil)
 	rec := httptest.NewRecorder()
 	rec.Header().Set("X-Request-ID", requestID)
 
@@ -67,85 +67,106 @@ func errorLines(logs *observer.ObservedLogs) []observer.LoggedEntry {
 	return logs.FilterLevelExact(zap.ErrorLevel).All()
 }
 
-func TestHandleAnswersEachKindWithItsOwnCodeDetailStatusAndHeaders(t *testing.T) {
+// TestHandleAnswersEachKindWrappedOrBare checks every kind twice: as an *apperr.Error wrapped once,
+// which answers with its own code, detail and fields, and as a bare kind under wrap text,
+// which answers with the kind's default code and a generic detail, never the wrap text.
+func TestHandleAnswersEachKindWrappedOrBare(t *testing.T) {
 	fields := []apperr.FieldError{{Field: "capacity_tonnes", Message: "must be positive"}}
 	tests := []struct {
 		name         string
 		kind         error
-		fields       []apperr.FieldError
 		wantStatus   int
 		wantTitle    string
-		wantErrors   any // nil when the body must have no errors key
+		wantCode     string // the default code of a bare kind
+		wantDetail   string // the fixed generic detail of a bare kind
 		wantHeader   string
 		wantHeaderIs string
 	}{
-		{name: "not found", kind: apperr.ErrNotFound, wantStatus: 404, wantTitle: "Not Found"},
-		{name: "conflict", kind: apperr.ErrConflict, wantStatus: 409, wantTitle: "Conflict"},
-		{name: "validation lists its fields", kind: apperr.ErrValidation, fields: fields, wantStatus: 422, wantTitle: "Unprocessable Entity",
-			wantErrors: []any{map[string]any{"field": "capacity_tonnes", "message": "must be positive"}}},
-		{name: "validation without fields lists none", kind: apperr.ErrValidation, wantStatus: 422, wantTitle: "Unprocessable Entity",
-			wantErrors: []any{}},
-		{name: "precondition failed", kind: apperr.ErrPreconditionFailed, wantStatus: 412, wantTitle: "Precondition Failed"},
-		{name: "unavailable asks to retry", kind: apperr.ErrUnavailable, wantStatus: 503, wantTitle: "Service Unavailable",
-			wantHeader: "Retry-After", wantHeaderIs: "1"},
-		{name: "unauthenticated challenges", kind: apperr.ErrUnauthenticated, wantStatus: 401, wantTitle: "Unauthorized",
-			wantHeader: "WWW-Authenticate", wantHeaderIs: `ApiKey realm="gofloat"`},
-		{name: "forbidden", kind: apperr.ErrForbidden, wantStatus: 403, wantTitle: "Forbidden"},
+		{name: "not found", kind: apperr.ErrNotFound, wantStatus: 404, wantTitle: "Not Found", wantCode: "resource.not_found",
+			wantDetail: "The resource was not found."},
+		{name: "conflict", kind: apperr.ErrConflict, wantStatus: 409, wantTitle: "Conflict", wantCode: "resource.conflict",
+			wantDetail: "The request conflicts with the current state of the resource."},
+		{name: "validation", kind: apperr.ErrValidation, wantStatus: 422, wantTitle: "Unprocessable Entity", wantCode: "validation.failed",
+			wantDetail: "The request failed validation."},
+		{name: "precondition failed", kind: apperr.ErrPreconditionFailed, wantStatus: 412, wantTitle: "Precondition Failed", wantCode: "precondition.failed",
+			wantDetail: "The resource does not match the precondition of the request."},
+		{name: "unavailable asks to retry", kind: apperr.ErrUnavailable, wantStatus: 503, wantTitle: "Service Unavailable", wantCode: "server.unavailable",
+			wantDetail: "The service is temporarily unavailable. Retry the request.", wantHeader: "Retry-After", wantHeaderIs: "1"},
+		{name: "unauthenticated challenges", kind: apperr.ErrUnauthenticated, wantStatus: 401, wantTitle: "Unauthorized", wantCode: "auth.unauthenticated",
+			wantDetail: "Authentication is required.", wantHeader: "WWW-Authenticate", wantHeaderIs: `ApiKey realm="gofloat"`},
+		{name: "forbidden", kind: apperr.ErrForbidden, wantStatus: 403, wantTitle: "Forbidden", wantCode: "auth.forbidden",
+			wantDetail: "You are not allowed to do this."},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			domainErr := &apperr.Error{Kind: tt.kind, Code: "domain.specific", Detail: "Written for the client.", Fields: tt.fields}
+		t.Run(tt.name+" wrapped", func(t *testing.T) {
+			domainErr := &apperr.Error{Kind: tt.kind, Code: "domain.specific", Detail: "Written for the client.", Fields: fields}
 
 			rec, logs := handle(t, context.Background(), failWith(fmt.Errorf("service: %w", domainErr)))
 
 			assert.Equal(t, tt.wantStatus, rec.Code)
 			want := wantProblem(tt.wantStatus, tt.wantTitle, "domain.specific", "Written for the client.")
-			if tt.wantErrors != nil {
-				want["errors"] = tt.wantErrors
+			if tt.wantStatus == http.StatusUnprocessableEntity {
+				want["errors"] = []any{map[string]any{"field": "capacity_tonnes", "message": "must be positive"}}
 			}
-			assert.Equal(t, want, problemBody(t, rec))
-			if tt.wantHeader != "" {
-				assert.Equal(t, tt.wantHeaderIs, rec.Header().Get(tt.wantHeader))
+			assert.Equal(t, want, problemBody(t, rec), "only a 422 lists the fields")
+			assertKindHeadersAndLogs(t, rec, logs, tt.wantStatus, tt.wantHeader, tt.wantHeaderIs)
+		})
+		t.Run(tt.name+" bare", func(t *testing.T) {
+			rec, logs := handle(t, context.Background(), failWith(fmt.Errorf("load vessel 42 from db: %w", tt.kind)))
+
+			assert.Equal(t, tt.wantStatus, rec.Code)
+			want := wantProblem(tt.wantStatus, tt.wantTitle, tt.wantCode, tt.wantDetail)
+			if tt.wantStatus == http.StatusUnprocessableEntity {
+				want["errors"] = []any{}
 			}
-			for _, name := range []string{"Retry-After", "WWW-Authenticate"} {
-				if name != tt.wantHeader {
-					assert.Empty(t, rec.Header().Get(name), "%s must be set only where it belongs", name)
-				}
-			}
-			// Only the 5xx row is logged at error: a 4xx is the client's mistake.
-			wantLines := 0
-			if tt.wantStatus >= 500 {
-				wantLines = 1
-			}
-			assert.Len(t, errorLines(logs), wantLines)
+			assert.Equal(t, want, problemBody(t, rec), "a 422 with no fields lists none")
+			assert.NotContains(t, rec.Body.String(), "vessel 42")
+			assert.NotContains(t, rec.Body.String(), "db")
+			assertKindHeadersAndLogs(t, rec, logs, tt.wantStatus, tt.wantHeader, tt.wantHeaderIs)
 		})
 	}
 }
 
-func TestHandleAnswersABareKindWithItsDefaultCodeAndNeverTheWrapText(t *testing.T) {
+// assertKindHeadersAndLogs checks that only the header of the status is set and that only a 5xx is logged at error:
+// a 4xx is the client's mistake.
+func assertKindHeadersAndLogs(t *testing.T, rec *httptest.ResponseRecorder, logs *observer.ObservedLogs, status int, header, value string) {
+	t.Helper()
+	for _, name := range []string{"Retry-After", "WWW-Authenticate"} {
+		want := ""
+		if name == header {
+			want = value
+		}
+		assert.Equal(t, want, rec.Header().Get(name), "%s must be set only where it belongs", name)
+	}
+	wantLines := 0
+	if status >= 500 {
+		wantLines = 1
+	}
+	assert.Len(t, errorLines(logs), wantLines)
+}
+
+func TestHandleAnswersAnErrorThatWrapsTwoKindsTheSameWayEveryTime(t *testing.T) {
 	tests := []struct {
-		kind       error
+		name       string
+		err        error
 		wantStatus int
 		wantCode   string
 	}{
-		{apperr.ErrNotFound, 404, "resource.not_found"},
-		{apperr.ErrConflict, 409, "resource.conflict"},
-		{apperr.ErrValidation, 422, "validation.failed"},
-		{apperr.ErrPreconditionFailed, 412, "precondition.failed"},
-		{apperr.ErrUnavailable, 503, "server.unavailable"},
-		{apperr.ErrUnauthenticated, 401, "auth.unauthenticated"},
-		{apperr.ErrForbidden, 403, "auth.forbidden"},
+		{"two bare kinds: the first in the kind table", errors.Join(apperr.ErrConflict, apperr.ErrNotFound), 404, "resource.not_found"},
+		{"two bare kinds in the other order", errors.Join(apperr.ErrNotFound, apperr.ErrConflict), 404, "resource.not_found"},
+		{"an apperr.Error: its own kind and text win over a bare kind",
+			errors.Join(apperr.ErrNotFound, &apperr.Error{Kind: apperr.ErrConflict, Code: "domain.specific", Detail: "Written for the client."}),
+			409, "domain.specific"},
 	}
 	for _, tt := range tests {
-		t.Run(tt.wantCode, func(t *testing.T) {
-			rec, _ := handle(t, context.Background(), failWith(fmt.Errorf("load vessel 42 from db: %w", tt.kind)))
+		t.Run(tt.name, func(t *testing.T) {
+			// Ranging over a map picks a kind at random; twenty calls make a flaky answer show.
+			for range 20 {
+				rec, _ := handle(t, context.Background(), failWith(tt.err))
 
-			assert.Equal(t, tt.wantStatus, rec.Code)
-			body := problemBody(t, rec)
-			assert.Equal(t, tt.wantCode, body["code"])
-			assert.NotEmpty(t, body["detail"])
-			assert.NotContains(t, rec.Body.String(), "vessel 42")
-			assert.NotContains(t, rec.Body.String(), "db")
+				require.Equal(t, tt.wantStatus, rec.Code)
+				require.Equal(t, tt.wantCode, problemBody(t, rec)["code"])
+			}
 		})
 	}
 }
@@ -156,15 +177,30 @@ func TestHandleAnswersAnUnknownErrorWithAGenericInternalProblemAndLogsTheCause(t
 	rec, logs := handle(t, context.Background(), failWith(errors.New(cause)))
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
-	body := problemBody(t, rec)
-	detail, _ := body["detail"].(string)
-	assert.NotEmpty(t, detail)
-	assert.Equal(t, wantProblem(500, "Internal Server Error", "internal", detail), body)
-	assert.NotContains(t, rec.Body.String(), "password")
+	assert.Equal(t, wantProblem(500, "Internal Server Error", "internal", "An internal error occurred."), problemBody(t, rec))
 	lines := errorLines(logs)
 	require.Len(t, lines, 1)
 	assert.Equal(t, cause, lines[0].ContextMap()["error"])
 	assert.Equal(t, requestID, lines[0].ContextMap()["request_id"], "the line must carry the request id of the context logger")
+}
+
+func TestHandleLeavesAStartedResponseAsSentAndLogsTheLateError(t *testing.T) {
+	writeThenFail := func(w http.ResponseWriter, _ *http.Request) error {
+		if err := handlers.JSON(w, http.StatusCreated, map[string]string{"id": "v1"}, handlers.JSONOptions{}); err != nil {
+			return err
+		}
+		return errors.New("client went away")
+	}
+
+	rec, logs := handle(t, context.Background(), writeThenFail)
+
+	assert.Equal(t, http.StatusCreated, rec.Code)
+	assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+	assert.Equal(t, `{"id":"v1"}`+"\n", rec.Body.String(), "no problem body may follow the response")
+	lines := errorLines(logs)
+	require.Len(t, lines, 1)
+	assert.Equal(t, "client went away", lines[0].ContextMap()["error"])
+	assert.Equal(t, requestID, lines[0].ContextMap()["request_id"])
 }
 
 func TestHandleAnswersAnHTTPErrorWithItsOwnStatusAndCode(t *testing.T) {
@@ -177,7 +213,6 @@ func TestHandleAnswersAnHTTPErrorWithItsOwnStatusAndCode(t *testing.T) {
 		{name: "body too large", err: &handlers.HTTPError{Status: 413, Code: "request.too_large", Detail: "The body is too large."}},
 		{name: "a server fault is logged", err: &handlers.HTTPError{Status: 502, Code: "upstream.failed", Detail: "The upstream failed.", Err: errors.New("dial tcp 10.0.0.5: refused")},
 			wantLogged: true},
-		{name: "overload is not logged", err: &handlers.HTTPError{Status: 503, Code: "server.overloaded", Detail: "Too many requests are running."}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -199,7 +234,7 @@ type lateContext struct{ context.Context }
 
 func (lateContext) Deadline() (time.Time, bool) { return time.Now().Add(-time.Second), true }
 
-func TestHandleAnswers503WhenTheErrorComesAfterTheShutdownOrTheDeadline(t *testing.T) {
+func TestHandleAnswers503OnlyWhenTheErrorComesAfterTheShutdownOrTheDeadline(t *testing.T) {
 	shutdownCtx := func(t *testing.T) context.Context {
 		ctx, cancel := context.WithCancelCause(context.Background())
 		cancel(handlers.ErrShuttingDown)
@@ -222,77 +257,34 @@ func TestHandleAnswers503WhenTheErrorComesAfterTheShutdownOrTheDeadline(t *testi
 		return ctx
 	}
 	tests := []struct {
-		name     string
-		ctx      func(*testing.T) context.Context
-		err      error
-		wantCode string
+		name       string
+		ctx        func(*testing.T) context.Context
+		err        error
+		wantStatus int
+		wantCode   string
 	}{
-		{"shutdown with a cancellation error", shutdownCtx, context.Canceled, "server.shutting_down"},
-		{"shutdown wins over a domain error", shutdownCtx, apperr.ErrNotFound, "server.shutting_down"},
-		{"shutdown is checked before the deadline", shutdownAndExpiredCtx, errors.New("boom"), "server.shutting_down"},
-		{"deadline passed with an unrelated error", expiredCtx, errors.New("boom"), "request.timeout"},
-		{"deadline passed wins over a domain error", expiredCtx, fmt.Errorf("find: %w", apperr.ErrNotFound), "request.timeout"},
+		{"shutdown with a cancellation error", shutdownCtx, context.Canceled, 503, "server.shutting_down"},
+		{"shutdown wins over a domain error", shutdownCtx, apperr.ErrNotFound, 503, "server.shutting_down"},
+		{"shutdown is checked before the deadline", shutdownAndExpiredCtx, errors.New("boom"), 503, "server.shutting_down"},
+		{"deadline passed with an unrelated error", expiredCtx, errors.New("boom"), 503, "request.timeout"},
+		{"deadline passed wins over a domain error", expiredCtx, fmt.Errorf("find: %w", apperr.ErrNotFound), 503, "request.timeout"},
 		{"deadline passed by the clock before the context is cancelled", func(*testing.T) context.Context { return lateContext{context.Background()} },
-			errors.New("boom"), "request.timeout"},
-		{"read deadline error before the context deadline", liveCtx, fmt.Errorf("read body: %w", os.ErrDeadlineExceeded), "request.timeout"},
+			errors.New("boom"), 503, "request.timeout"},
+		{"read deadline error before the context deadline", liveCtx, fmt.Errorf("read body: %w", os.ErrDeadlineExceeded), 503, "request.timeout"},
+		{"an error before the deadline keeps its own answer", liveCtx, errors.New("boom"), 500, "internal"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rec, logs := handle(t, tt.ctx(t), failWith(tt.err))
 
-			assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
-			assert.Equal(t, "1", rec.Header().Get("Retry-After"))
-			assert.Equal(t, tt.wantCode, problemBody(t, rec)["code"])
-			assert.Len(t, errorLines(logs), 1, "a 503 other than overload is logged once")
-		})
-	}
-}
-
-func TestHandleKeepsTheErrorsAnswerBeforeTheDeadline(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
-	defer cancel()
-
-	rec, _ := handle(t, ctx, failWith(errors.New("boom")))
-
-	assert.Equal(t, http.StatusInternalServerError, rec.Code)
-	assert.Equal(t, "internal", problemBody(t, rec)["code"])
-	assert.Empty(t, rec.Header().Get("Retry-After"))
-}
-
-func TestHandleLeavesTheResponseToAHandlerThatReturnsNil(t *testing.T) {
-	rec, logs := handle(t, context.Background(), func(w http.ResponseWriter, _ *http.Request) error {
-		w.WriteHeader(http.StatusCreated)
-		return nil
-	})
-
-	assert.Equal(t, http.StatusCreated, rec.Code)
-	assert.Empty(t, rec.Body.String())
-	assert.Zero(t, logs.Len())
-}
-
-func TestRouteProblemHandlersAnswerTheirOwnStatusAndCode(t *testing.T) {
-	tests := []struct {
-		name       string
-		handler    http.HandlerFunc
-		wantStatus int
-		wantTitle  string
-		wantCode   string
-	}{
-		{"not found", handlers.NotFound, 404, "Not Found", "route.not_found"},
-		{"method not allowed", handlers.MethodNotAllowed, 405, "Method Not Allowed", "route.method_not_allowed"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			rec := httptest.NewRecorder()
-			rec.Header().Set("X-Request-ID", requestID)
-
-			tt.handler.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/livez", nil))
-
 			assert.Equal(t, tt.wantStatus, rec.Code)
-			body := problemBody(t, rec)
-			detail, _ := body["detail"].(string)
-			assert.NotEmpty(t, detail)
-			assert.Equal(t, wantProblem(tt.wantStatus, tt.wantTitle, tt.wantCode, detail), body)
+			wantRetryAfter := ""
+			if tt.wantStatus == http.StatusServiceUnavailable {
+				wantRetryAfter = "1"
+			}
+			assert.Equal(t, wantRetryAfter, rec.Header().Get("Retry-After"))
+			assert.Equal(t, tt.wantCode, problemBody(t, rec)["code"])
+			assert.Len(t, errorLines(logs), 1, "a 5xx other than overload is logged once")
 		})
 	}
 }

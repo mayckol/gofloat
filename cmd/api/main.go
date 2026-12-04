@@ -8,7 +8,6 @@ import (
 	"os/signal"
 	"strconv"
 	"syscall"
-	"time"
 
 	"go.uber.org/zap"
 
@@ -44,7 +43,7 @@ func runAPI() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	lc := lifecycle.New(lifecycle.Deadlines{Drain: 15 * time.Second, Grace: 2 * time.Second, Closers: 2 * time.Second})
+	lc := lifecycle.New(lifecycle.DefaultDeadlines)
 	lc.AddServer(webserver.New(webserver.Options{
 		Listener:       listener,
 		RequestTimeout: cfg.HTTPRequestTimeout,

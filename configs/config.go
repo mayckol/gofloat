@@ -36,15 +36,25 @@ type rawConfig struct {
 
 var logLevels = []string{"debug", "info", "warn", "error"}
 
+// wholeRange is the range of a whole-number variable, both ends included. The schema checks a
+// value against it and Load converts the value with it, so each range is written once.
+type wholeRange struct{ lo, hi int64 }
+
+var (
+	portRange        = wholeRange{lo: 1, hi: 65535}
+	maxBodyRange     = wholeRange{lo: 1, hi: math.MaxInt64}
+	maxInFlightRange = wholeRange{lo: 1, hi: math.MaxInt}
+)
+
 // Each rule carries its own message. Messages state the allowed values only,
 // never the rejected value. Zog's int and duration schemas give an issue with an
 // empty message, so the numbers and the duration are checked as strings.
 var schema = z.Struct(z.Shape{
 	"LogLevel":           z.String().OneOf(logLevels, z.Message("must be one of "+strings.Join(logLevels, " "))).Default("info"),
-	"HTTPPort":           wholeNumber("8080", 1, 65535, "must be a whole number from 1 to 65535"),
+	"HTTPPort":           wholeNumberSchema("8080", portRange, "must be a whole number from 1 to 65535"),
 	"HTTPRequestTimeout": z.String().Default("10s").TestFunc(isPositiveDuration, z.Message("must be a positive duration with a unit, like 10s or 500ms")),
-	"HTTPMaxBodyBytes":   wholeNumber("1048576", 1, math.MaxInt64, "must be a whole number of at least 1"),
-	"HTTPMaxInFlight":    wholeNumber("100", 1, math.MaxInt, "must be a whole number of at least 1"),
+	"HTTPMaxBodyBytes":   wholeNumberSchema("1048576", maxBodyRange, "must be a whole number of at least 1"),
+	"HTTPMaxInFlight":    wholeNumberSchema("100", maxInFlightRange, "must be a whole number of at least 1"),
 })
 
 // Load validates the variables that getenv returns. An unset or empty variable takes its default.
@@ -55,11 +65,19 @@ func Load(getenv func(name string) string) (Config, error) {
 	if len(issues) > 0 {
 		return Config{}, invalidVariables(issues)
 	}
-	// The schema accepted every value, so these conversions cannot fail.
-	port, _ := parseWholeNumber(raw.HTTPPort, 1, 65535)
-	timeout, _ := time.ParseDuration(raw.HTTPRequestTimeout)
-	maxBody, _ := parseWholeNumber(raw.HTTPMaxBodyBytes, 1, math.MaxInt64)
-	maxInFlight, _ := parseWholeNumber(raw.HTTPMaxInFlight, 1, math.MaxInt)
+	return convert(raw)
+}
+
+// convert turns the validated strings into their typed values. The schema accepted every value, so a
+// failure here means the schema and the conversion disagree: it is returned and never ignored.
+func convert(raw rawConfig) (Config, error) {
+	port, portErr := convertWholeNumber("HTTP_PORT", raw.HTTPPort, portRange)
+	timeout, timeoutErr := time.ParseDuration(raw.HTTPRequestTimeout)
+	maxBody, maxBodyErr := convertWholeNumber("HTTP_MAX_BODY_BYTES", raw.HTTPMaxBodyBytes, maxBodyRange)
+	maxInFlight, maxInFlightErr := convertWholeNumber("HTTP_MAX_IN_FLIGHT", raw.HTTPMaxInFlight, maxInFlightRange)
+	if err := errors.Join(portErr, timeoutErr, maxBodyErr, maxInFlightErr); err != nil {
+		return Config{}, fmt.Errorf("convert validated variables: %w", err)
+	}
 	return Config{
 		LogLevel:           raw.LogLevel,
 		HTTPPort:           int(port),
@@ -69,15 +87,23 @@ func Load(getenv func(name string) string) (Config, error) {
 	}, nil
 }
 
-func wholeNumber(defaultValue string, min, max int64, message string) *z.StringSchema[string] {
+func convertWholeNumber(name, value string, r wholeRange) (int64, error) {
+	number, ok := parseWholeNumber(value, r)
+	if !ok {
+		return 0, fmt.Errorf("%s: not a whole number from %d to %d", name, r.lo, r.hi)
+	}
+	return number, nil
+}
+
+func wholeNumberSchema(defaultValue string, r wholeRange, message string) *z.StringSchema[string] {
 	return z.String().Default(defaultValue).TestFunc(func(value *string, _ z.Ctx) bool {
-		_, ok := parseWholeNumber(*value, min, max)
+		_, ok := parseWholeNumber(*value, r)
 		return ok
 	}, z.Message(message))
 }
 
-// parseWholeNumber accepts decimal digits only (no sign, no spaces) with a value from min to max.
-func parseWholeNumber(value string, min, max int64) (int64, bool) {
+// parseWholeNumber accepts decimal digits only (no sign, no spaces) with a value inside r.
+func parseWholeNumber(value string, r wholeRange) (int64, bool) {
 	if value == "" || strings.IndexFunc(value, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
 		return 0, false
 	}
@@ -85,7 +111,7 @@ func parseWholeNumber(value string, min, max int64) (int64, bool) {
 	if err != nil {
 		return 0, false
 	}
-	return number, number >= min && number <= max
+	return number, number >= r.lo && number <= r.hi
 }
 
 func isPositiveDuration(value *string, _ z.Ctx) bool {

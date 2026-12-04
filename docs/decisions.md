@@ -154,10 +154,31 @@ Taken with the owner in the grill session on 2026-12-03 and after two independen
   → service: idempotency key + business rules (409/422)
   ```
   Load shedding and body limits run before authentication to protect the instance from unauthenticated floods. Authorization runs before decoding, `If-Match` and idempotency, so an unauthorised client can't probe whether a resource exists, read its version, or create idempotency records. An idempotent replay therefore always re-checks the caller.
-- **Identity in logs:** the access log puts a small mutable carrier in the context before calling the next handler; `Authenticate` fills it with `client`, `role` and `key_id`, so the access line written on the way out shows who called.
+- **Identity in logs:** the access log puts a small mutable carrier in the context before calling the next handler; `Authenticate` fills it with `client`, `role` and `key_id`, so the access line written on the way out shows who called. The carrier belongs to one request: `Authenticate` fills it from the request's own goroutine, and it is not safe for concurrent use.
 - **ETag:** returned on every GET/POST/PATCH/PUT of a versioned resource as `ETag: "<version>"`. If a status PATCH fails with 412 after a lost response, the client does a GET and checks the state before retrying.
 - **Pagination:** `?limit=` (default 20, max 100) and `?cursor=` (opaque base64 of the sort key). Lists are sorted by `(created_at DESC, id DESC)`; tracking history by `(recorded_at ASC, id ASC)`; ports by `code`.
 - **Versioning:** all routes are under `/api/v1`.
+
+**Stable error codes.** These are the `code` values the HTTP layer writes. Clients and the `http_rejected_total{reason}` metric of Wave 1.5 rely on them. Every `503` the app writes carries `Retry-After: 1`. A domain error may carry its own code (for example `cargo.invalid_transition`); the codes below are the defaults of each kind and the ones the HTTP layer owns.
+
+| Code | Status | When |
+|---|---|---|
+| `internal` | 500 | An unexpected error or a panic; the cause is only logged |
+| `request.timeout` | 503 | The request ran past `HTTP_REQUEST_TIMEOUT` (Q32) |
+| `request.malformed` | 400 | Malformed JSON, an empty body, a second JSON value, an unknown field, or a body of the wrong top-level type |
+| `request.too_large` | 413 | The body is larger than `HTTP_MAX_BODY_BYTES` |
+| `validation.failed` | 422 | A field rule is broken or a value has the wrong JSON type; lists `errors[]` |
+| `route.not_found` | 404 | No route matches the path |
+| `route.method_not_allowed` | 405 | The path exists but not for this method |
+| `resource.not_found` | 404 | Default code of `ErrNotFound` |
+| `resource.conflict` | 409 | Default code of `ErrConflict` |
+| `precondition.failed` | 412 | Default code of `ErrPreconditionFailed` |
+| `server.unavailable` | 503 | Default code of `ErrUnavailable` |
+| `server.shutting_down` | 503 | The server stopped waiting for requests, or `/readyz` after shutdown started |
+| `server.overloaded` | 503 | `HTTP_MAX_IN_FLIGHT` requests are already running |
+| `server.not_ready` | 503 | `/readyz` with a failing check |
+| `auth.unauthenticated` | 401 | Default code of `ErrUnauthenticated`; sent with `WWW-Authenticate` |
+| `auth.forbidden` | 403 | Default code of `ErrForbidden` |
 
 ### Roles and permissions
 
