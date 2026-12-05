@@ -57,7 +57,7 @@ var schema = z.Struct(z.Shape{
 	"HTTPRequestTimeout": z.String().Default("10s").TestFunc(isPositiveDuration, z.Message("must be a positive duration with a unit, like 10s or 500ms")),
 	"HTTPMaxBodyBytes":   wholeNumberSchema("1048576", maxBodyRange, "must be a whole number of at least 1"),
 	"HTTPMaxInFlight":    wholeNumberSchema("100", maxInFlightRange, "must be a whole number of at least 1"),
-	"ShutdownDrainDelay": z.String().Default("3s").TestFunc(isZeroOrPositiveDuration, z.Message("must be a zero or positive duration with a unit, like 3s or 500ms")),
+	"ShutdownDrainDelay": z.String().Default("0s").TestFunc(isZeroOrPositiveDuration, z.Message("must be a zero or positive duration with a unit, like 3s or 500ms")),
 })
 
 // Load validates the variables that getenv returns. An unset or empty variable takes its default.

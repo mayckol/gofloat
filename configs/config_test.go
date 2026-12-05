@@ -51,7 +51,7 @@ func TestLoadRejectsAnInvalidLogLevelWithoutEchoingIt(t *testing.T) {
 }
 
 func TestLoadReadsTheHTTPSettings(t *testing.T) {
-	defaults := Config{LogLevel: "info", HTTPPort: 8080, HTTPRequestTimeout: 10 * time.Second, HTTPMaxBodyBytes: 1048576, HTTPMaxInFlight: 100, ShutdownDrainDelay: 3 * time.Second}
+	defaults := Config{LogLevel: "info", HTTPPort: 8080, HTTPRequestTimeout: 10 * time.Second, HTTPMaxBodyBytes: 1048576, HTTPMaxInFlight: 100, ShutdownDrainDelay: 0}
 	tests := []struct {
 		name   string
 		env    map[string]string

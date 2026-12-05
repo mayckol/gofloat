@@ -101,9 +101,10 @@ func TestUpstreamIsResolvedOnlyAtStartup(t *testing.T) {
 	}
 }
 
-// nginx keeps the address it resolved at startup, so a restarted replica must come back on it, and a
-// container with no fixed address (nginx) must never be given a replica's.
-func TestEveryUpstreamReplicaHasAFixedAddressOutsideTheDynamicRange(t *testing.T) {
+// The upstream lists the replicas' fixed addresses, so nginx needs no DNS at startup and a restarted
+// replica comes back on the same address. Each upstream address must be the ipv4_address compose pins
+// one replica to, inside the subnet and outside the dynamic range (so no other container gets it).
+func TestEveryUpstreamServerIsAReplicasFixedAddressOutsideTheDynamicRange(t *testing.T) {
 	compose := loadCompose(t)
 	ipam := compose.Networks["default"].IPAM.Config
 	require.Len(t, ipam, 1, "the default network must set one subnet")
@@ -112,18 +113,29 @@ func TestEveryUpstreamReplicaHasAFixedAddressOutsideTheDynamicRange(t *testing.T
 	dynamic, err := netip.ParsePrefix(ipam[0].IPRange)
 	require.NoError(t, err, "ip_range")
 
+	pinned := map[netip.Addr]string{}
+	for name, service := range compose.Services {
+		if raw := service.Networks["default"].IPv4Address; raw != "" {
+			addr, err := netip.ParseAddr(raw)
+			require.NoError(t, err, "%s ipv4_address", name)
+			pinned[addr] = name
+		}
+	}
+
 	servers := named(upstreamDirectives(t), "server")
-	require.NotEmpty(t, servers, "no upstream server")
+	require.Len(t, servers, 2, "the upstream must list api-1 and api-2")
+	seen := map[string]bool{}
 	for _, server := range servers {
 		host, _, _ := strings.Cut(server.Args[0], ":")
-		service, found := compose.Services[host]
-		require.True(t, found, "upstream server %s is not a compose service", host)
-
-		addr, err := netip.ParseAddr(service.Networks["default"].IPv4Address)
-		require.NoError(t, err, "%s must set a fixed ipv4_address on the default network", host)
-		assert.True(t, subnet.Contains(addr), "%s address %s must be in the subnet %s", host, addr, subnet)
-		assert.False(t, dynamic.Contains(addr), "%s address %s must be outside ip_range %s", host, addr, dynamic)
+		addr, err := netip.ParseAddr(host)
+		require.NoError(t, err, "upstream server %s must be an IP address, not a name (no DNS at startup)", host)
+		service, found := pinned[addr]
+		require.True(t, found, "upstream server %s is no compose service's ipv4_address", addr)
+		seen[service] = true
+		assert.True(t, subnet.Contains(addr), "%s address %s must be in the subnet %s", service, addr, subnet)
+		assert.False(t, dynamic.Contains(addr), "%s address %s must be outside ip_range %s", service, addr, dynamic)
 	}
+	assert.Equal(t, map[string]bool{"api-1": true, "api-2": true}, seen, "the upstream must point at api-1 and api-2")
 }
 
 // Docker must not kill a replica that is still waiting or draining.

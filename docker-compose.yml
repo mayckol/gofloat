@@ -38,6 +38,14 @@ services:
 
   nginx:
     image: nginxinc/nginx-unprivileged:1.31.7-alpine
+    # The upstream uses fixed addresses, so nginx starts even while a replica is stopped; restart it if it exits.
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/livez"]
+      interval: 5s
+      timeout: 3s
+      start_period: 2s
+      retries: 3
     ports:
       - "8080:8080"
     volumes:

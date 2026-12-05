@@ -74,10 +74,10 @@ deps-up:
 	docker compose up -d postgres kafka
 
 docker-run:
-	docker compose up -d --build
+	docker compose up -d --build --wait
 
 docker-run-obs:
-	docker compose --profile obs up -d --build
+	docker compose --profile obs up -d --build --wait
 
 docker-down:
 	docker compose --profile obs down
