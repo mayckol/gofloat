@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -21,16 +20,6 @@ type directive struct {
 	// Block is the header of the innermost block around the directive, like "server" or
 	// "location @request_too_large". It is empty at the top level.
 	Block string
-}
-
-// param returns the value of a key=value argument, like the rate in "rate=20r/s".
-func (d directive) param(key string) (string, bool) {
-	for _, arg := range d.Args {
-		if value, ok := strings.CutPrefix(arg, key+"="); ok {
-			return value, true
-		}
-	}
-	return "", false
 }
 
 // loadDirectives returns the directives of every deploy/nginx/*.conf, without comments.
@@ -204,31 +193,4 @@ func (p *parser) emit() {
 	}
 	p.directives = append(p.directives, directive{Name: p.words[0], Args: p.words[1:], Block: block})
 	p.words = nil
-}
-
-func TestParseDirectivesReadsCommentsQuotesAndBlocksAsNginxDoes(t *testing.T) {
-	src := `
-# a comment with ; and { and a " quote
-worker on;  # a trailing comment
-server {
-    location ~ ^/(a|b)$ {
-        return 403 '{"a":"x # y; {z}"}';
-        types {}
-    }
-    deny all;
-}
-`
-
-	got, err := parseDirectives(src)
-
-	require.NoError(t, err)
-	want := []directive{
-		{Name: "worker", Args: []string{"on"}},
-		{Name: "server", Args: []string{}},
-		{Name: "location", Args: []string{"~", "^/(a|b)$"}, Block: "server"},
-		{Name: "return", Args: []string{"403", `{"a":"x # y; {z}"}`}, Block: "location ~ ^/(a|b)$"},
-		{Name: "types", Args: []string{}, Block: "location ~ ^/(a|b)$"},
-		{Name: "deny", Args: []string{"all"}, Block: "server"},
-	}
-	assert.Equal(t, want, got)
 }

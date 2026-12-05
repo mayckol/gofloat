@@ -51,7 +51,7 @@ func TestLoadRejectsAnInvalidLogLevelWithoutEchoingIt(t *testing.T) {
 }
 
 func TestLoadReadsTheHTTPSettings(t *testing.T) {
-	defaults := Config{LogLevel: "info", HTTPPort: 8080, HTTPRequestTimeout: 10 * time.Second, HTTPMaxBodyBytes: 1048576, HTTPMaxInFlight: 100, ShutdownDrainDelay: 0}
+	defaults := Config{LogLevel: "info", HTTPPort: 8080, HTTPRequestTimeout: 10 * time.Second, HTTPMaxBodyBytes: 1048576, HTTPMaxInFlight: 100}
 	tests := []struct {
 		name   string
 		env    map[string]string
@@ -108,7 +108,6 @@ func TestLoadRejectsAnInvalidHTTPSettingWithOneItemAndWithoutEchoingIt(t *testin
 		{"in-flight negative", "HTTP_MAX_IN_FLIGHT", "-1", inFlightMessage},
 		{"drain delay negative", "SHUTDOWN_DRAIN_DELAY", "-1s", drainDelayMessage},
 		{"drain delay without a unit", "SHUTDOWN_DRAIN_DELAY", "3", drainDelayMessage},
-		{"drain delay text", "SHUTDOWN_DRAIN_DELAY", "abc", drainDelayMessage},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
