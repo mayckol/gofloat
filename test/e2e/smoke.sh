@@ -515,7 +515,7 @@ tc14_stop_api_1_under_traffic() {
   # api-1 refuses new connections for its 3 s SHUTDOWN_DRAIN_DELAY, then exits: nothing slow is in flight.
   (( stop_ms >= 3000 && stop_ms < 6000 )) || fail "duration of docker compose stop api-1" "$stop_ms ms" "at least 3000 ms (the drain delay) and under 6000 ms"
 
-  # fail_timeout 5 s + resolver valid 1 s + connect timeout 1 s + margin.
+  # fail_timeout 5 s + connect timeout 1 s + margin: covers the first retry of api-1 after its skip.
   sleep 15
   touch "$WORK/traffic.stop"
   wait "${traffic_pids[@]}" || true
@@ -531,7 +531,8 @@ sparse_worker() {
 }
 
 # With sparse traffic no request may reach api-1 during its drain delay, so nginx never marks it failed
-# and still holds its address for up to the resolver's valid=1s after it exits.
+# and sends a request to api-1's address after it exited. nginx keeps both replicas in its static upstream,
+# so that connect times out after 1 s and is retried on api-2: still no error reaches the client.
 tc14b_stop_api_1_under_sparse_traffic() {
   check "TC-14b stopping api-1 under sparse traffic drops no request"
   local worker stop_end
@@ -583,8 +584,8 @@ expect_no_upstream_address() {
     || fail "response body" "$(head -c 200 "$WORK/resp.b")" "no IP address and no :8080"
 }
 
-# probe_unavailable succeeds on the 502, returns 1 on the 504 that is allowed while nginx still holds
-# the old addresses, and fails the check on any other answer.
+# probe_unavailable succeeds on the 502, returns 1 on the 504 that is allowed while nginx has not yet marked
+# both replicas failed (both connects time out), and fails the check on any other answer.
 probe_unavailable() {
   req GET /livez --max-time 5
   case $STATUS in
