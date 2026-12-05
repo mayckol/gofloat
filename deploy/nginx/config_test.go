@@ -131,10 +131,12 @@ func TestDrainDelayFitsTheResolverTheSkipAndTheStopGracePeriod(t *testing.T) {
 	delay := parseDuration(t, composeDrainDelay(t))
 
 	for _, valid := range resolverValids(t) {
-		// Re-resolving during the delay changes nothing: Docker DNS returns the same address while the replica runs.
-		assert.Greater(t, delay, valid, "the drain delay must stay above the resolver's valid (the rule set for this stack), so the replica refuses connects long enough for nginx to mark it failed")
+		// Re-resolving during the delay changes nothing: Docker DNS returns the same address while the
+		// replica runs, so nginx drops the name only at its first resolve after the exit.
+		assert.Greater(t, delay, valid, "the drain delay must stay above the resolver's valid (the rule set for this stack), so a request is likely to hit the closed listener and mark the replica failed")
 		for server, failTimeout := range failTimeouts(t) {
-			assert.LessOrEqual(t, delay+valid, failTimeout, "server %s: drain delay %s + valid %s must fit in fail_timeout", server, delay, valid)
+			// The skip can start right at SIGTERM; 1 s covers timer rounding and DNS latency.
+			assert.LessOrEqual(t, delay+valid+time.Second, failTimeout, "server %s: drain delay %s + valid %s must leave at least 1s of fail_timeout", server, delay, valid)
 		}
 	}
 	for name, service := range apiServices(t) {
