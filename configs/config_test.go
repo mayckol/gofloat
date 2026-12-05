@@ -51,19 +51,21 @@ func TestLoadRejectsAnInvalidLogLevelWithoutEchoingIt(t *testing.T) {
 }
 
 func TestLoadReadsTheHTTPSettings(t *testing.T) {
-	defaults := Config{LogLevel: "info", HTTPPort: 8080, HTTPRequestTimeout: 10 * time.Second, HTTPMaxBodyBytes: 1048576, HTTPMaxInFlight: 100}
+	defaults := Config{LogLevel: "info", HTTPPort: 8080, HTTPRequestTimeout: 10 * time.Second, HTTPMaxBodyBytes: 1048576, HTTPMaxInFlight: 100, ShutdownDrainDelay: 3 * time.Second}
 	tests := []struct {
 		name   string
 		env    map[string]string
 		change func(*Config) // what differs from the defaults; nil when nothing does
 	}{
 		{"defaults", map[string]string{}, nil},
-		{"empty values take the defaults", map[string]string{"HTTP_PORT": "", "HTTP_REQUEST_TIMEOUT": "", "HTTP_MAX_BODY_BYTES": "", "HTTP_MAX_IN_FLIGHT": ""}, nil},
+		{"empty values take the defaults", map[string]string{"HTTP_PORT": "", "HTTP_REQUEST_TIMEOUT": "", "HTTP_MAX_BODY_BYTES": "", "HTTP_MAX_IN_FLIGHT": "", "SHUTDOWN_DRAIN_DELAY": ""}, nil},
 		{"lowest port", map[string]string{"HTTP_PORT": "1"}, func(c *Config) { c.HTTPPort = 1 }},
 		{"highest port", map[string]string{"HTTP_PORT": "65535"}, func(c *Config) { c.HTTPPort = 65535 }},
 		{"timeout in milliseconds", map[string]string{"HTTP_REQUEST_TIMEOUT": "250ms"}, func(c *Config) { c.HTTPRequestTimeout = 250 * time.Millisecond }},
 		{"body limit and in-flight of 1", map[string]string{"HTTP_MAX_BODY_BYTES": "1", "HTTP_MAX_IN_FLIGHT": "1"}, func(c *Config) { c.HTTPMaxBodyBytes, c.HTTPMaxInFlight = 1, 1 }},
 		{"largest int64 body limit", map[string]string{"HTTP_MAX_BODY_BYTES": "9223372036854775807"}, func(c *Config) { c.HTTPMaxBodyBytes = math.MaxInt64 }},
+		{"drain delay 0s turns the wait off", map[string]string{"SHUTDOWN_DRAIN_DELAY": "0s"}, func(c *Config) { c.ShutdownDrainDelay = 0 }},
+		{"drain delay in milliseconds", map[string]string{"SHUTDOWN_DRAIN_DELAY": "500ms"}, func(c *Config) { c.ShutdownDrainDelay = 500 * time.Millisecond }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -85,6 +87,7 @@ func TestLoadRejectsAnInvalidHTTPSettingWithOneItemAndWithoutEchoingIt(t *testin
 	const timeoutMessage = "HTTP_REQUEST_TIMEOUT: must be a positive duration with a unit, like 10s or 500ms"
 	const bodyMessage = "HTTP_MAX_BODY_BYTES: must be a whole number of at least 1"
 	const inFlightMessage = "HTTP_MAX_IN_FLIGHT: must be a whole number of at least 1"
+	const drainDelayMessage = "SHUTDOWN_DRAIN_DELAY: must be a zero or positive duration with a unit, like 3s or 500ms"
 	tests := []struct {
 		name, variable, value, want string
 	}{
@@ -103,6 +106,9 @@ func TestLoadRejectsAnInvalidHTTPSettingWithOneItemAndWithoutEchoingIt(t *testin
 		{"body limit above int64", "HTTP_MAX_BODY_BYTES", "9223372036854775808", bodyMessage},
 		{"in-flight 0", "HTTP_MAX_IN_FLIGHT", "0", inFlightMessage},
 		{"in-flight negative", "HTTP_MAX_IN_FLIGHT", "-1", inFlightMessage},
+		{"drain delay negative", "SHUTDOWN_DRAIN_DELAY", "-1s", drainDelayMessage},
+		{"drain delay without a unit", "SHUTDOWN_DRAIN_DELAY", "3", drainDelayMessage},
+		{"drain delay text", "SHUTDOWN_DRAIN_DELAY", "abc", drainDelayMessage},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -126,7 +132,7 @@ func TestLoadReportsEveryInvalidVariable(t *testing.T) {
 
 // The schema never lets these values through; they stand for a schema and a conversion that disagree.
 func TestConvertReturnsAValueTheSchemaShouldHaveRejected(t *testing.T) {
-	valid := rawConfig{LogLevel: "info", HTTPPort: "8080", HTTPRequestTimeout: "10s", HTTPMaxBodyBytes: "1048576", HTTPMaxInFlight: "100"}
+	valid := rawConfig{LogLevel: "info", HTTPPort: "8080", HTTPRequestTimeout: "10s", HTTPMaxBodyBytes: "1048576", HTTPMaxInFlight: "100", ShutdownDrainDelay: "3s"}
 	tests := []struct {
 		name   string
 		change func(*rawConfig)

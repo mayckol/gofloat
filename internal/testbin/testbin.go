@@ -131,6 +131,24 @@ func (p *Process) Wait(within time.Duration) (stdout, stderr string, exitCode in
 	return p.stdout.String(), p.stderr.String(), p.cmd.ProcessState.ExitCode()
 }
 
+// RunningAfter waits for d and reports whether the process is still running then. It returns
+// false as soon as the process exits.
+func (p *Process) RunningAfter(d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-p.exited:
+		return false
+	case <-timer.C:
+	}
+	select {
+	case <-p.exited:
+		return false
+	default:
+		return true
+	}
+}
+
 // FreePort returns a loopback TCP port that nothing listens on.
 func FreePort(t *testing.T) int {
 	t.Helper()

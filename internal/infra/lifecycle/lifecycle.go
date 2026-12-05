@@ -43,10 +43,14 @@ type Deadlines struct {
 	Grace time.Duration
 	// Closers is the deadline of the context all closers share.
 	Closers time.Duration
+	// DrainDelay is the shortest time a server refuses new connections before the closers run and
+	// the process exits, so a proxy sees a refused connect instead of a vanished address. It counts
+	// from the moment the server stops accepting and overlaps the drain and grace.
+	DrainDelay time.Duration
 }
 
-// DefaultDeadlines is what the api and the worker run with. Drain 15 s + grace 2 s + closers 2 s is
-// 19 s, under the 20 s stop_grace_period of the compose file.
+// DefaultDeadlines is what the api and the worker run with; the api sets DrainDelay from its config.
+// Drain 15 s + grace 2 s + closers 2 s is 19 s, under the 20 s stop_grace_period of the compose file.
 var DefaultDeadlines = Deadlines{Drain: 15 * time.Second, Grace: 2 * time.Second, Closers: 2 * time.Second}
 
 type closer struct {
@@ -115,8 +119,16 @@ func (l *Lifecycle) stopServers(ctx context.Context) {
 	wg.Wait()
 }
 
+// stopServer drains s, then waits until DrainDelay has passed since s stopped accepting.
 func (l *Lifecycle) stopServer(ctx context.Context, s Server) {
 	s.MarkNotReady()
+	// Shutdown closes the listener before it waits for the requests in flight.
+	refusingSince := time.Now()
+	l.drain(ctx, s)
+	time.Sleep(time.Until(refusingSince.Add(l.deadlines.DrainDelay)))
+}
+
+func (l *Lifecycle) drain(ctx context.Context, s Server) {
 	if shutdown(ctx, s, l.deadlines.Drain) == nil {
 		return
 	}

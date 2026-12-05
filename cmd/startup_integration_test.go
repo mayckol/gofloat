@@ -5,6 +5,7 @@ package cmd_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -78,6 +79,33 @@ func TestStartsIgnoresADotEnvFileAndStopsWithExitZeroOnSIGTERM(t *testing.T) {
 			assert.Equal(t, "stopped", lines[len(lines)-1]["msg"], "stopped must be the last line")
 		})
 	}
+}
+
+// A long delay, so the process can only still be running because it waits for SHUTDOWN_DRAIN_DELAY:
+// with the 3 s default it would have exited before the second check.
+func TestAPIRefusesNewConnectionsAndKeepsRunningForTheDrainDelayAfterSIGTERM(t *testing.T) {
+	port := testbin.FreePort(t)
+	p := testbin.StartBinary(t, apiPkg, t.TempDir(), []string{"HTTP_PORT=" + strconv.Itoa(port), "SHUTDOWN_DRAIN_DELAY=1m"})
+	p.WaitForLog("starting", testbin.Bound)
+
+	p.Signal(syscall.SIGTERM)
+	require.Eventually(t, func() bool { return connectRefused(t, port) }, testbin.Bound, 10*time.Millisecond,
+		"a new connection must be refused after SIGTERM")
+
+	assert.True(t, p.RunningAfter(0), "the api must still run when it starts refusing connections")
+	assert.True(t, p.RunningAfter(4*time.Second), "the api must still run 4 s after SIGTERM with SHUTDOWN_DRAIN_DELAY=1m")
+	assert.True(t, connectRefused(t, port), "new connections must stay refused during the drain delay")
+}
+
+// connectRefused reports whether a TCP connect to the api at port is refused.
+func connectRefused(t *testing.T, port int) bool {
+	t.Helper()
+	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(t.Context(), "tcp", "127.0.0.1:"+strconv.Itoa(port))
+	if err != nil {
+		return errors.Is(err, syscall.ECONNREFUSED)
+	}
+	_ = conn.Close()
+	return false
 }
 
 func TestAPIExitsWithOneJSONErrorLineWhenItsPortIsTaken(t *testing.T) {

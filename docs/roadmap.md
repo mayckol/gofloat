@@ -114,7 +114,7 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
 
 ### Wave 1.3: Docker, compose skeleton, nginx
 - [x] Multi-stage `Dockerfile` (build → distroless, non-root); one image, entrypoints `api`, `worker`, `healthcheck`
-- [x] `docker-compose.yml`: nginx (:8080) → `api-1`, `api-2`; health checks via `api healthcheck`; `stop_grace_period: 20s`
+- [x] `docker-compose.yml`: nginx (:8080) → `api-1`, `api-2`; health checks via `api healthcheck`; `stop_grace_period: 20s`; `SHUTDOWN_DRAIN_DELAY: 3s` on `api-1` and `api-2`
 - [x] nginx: upstream with passive health (`max_fails=1 fail_timeout=5s`, `proxy_next_upstream error timeout`), two `limit_req` zones (per `key_id`, extracted from `X-API-Key` by a `map` regex so the secret never reaches nginx logs, + per IP; status 429), `client_max_body_size`, timeouts, `X-Request-ID` passthrough, `deny` on `/metrics`, `error_page` 413/429/502/503/504 → `application/problem+json` (with `Retry-After` on 429)
 - [x] `make docker-run` brings the stack up; `http://localhost:8080/livez` returns 200
 

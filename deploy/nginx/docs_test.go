@@ -97,7 +97,7 @@ func TestGlobalRateLimitRowStatesTheRateAndBurstOfEveryLimit(t *testing.T) {
 	}
 }
 
-func TestReplicaRemovalRowNamesTheRetryConditionsAndConnectTimeout(t *testing.T) {
+func TestReplicaRemovalRowNamesTheRetryConditionsConnectTimeoutAndDrainDelay(t *testing.T) {
 	row := decisionRow(t, readDecisions(t), "Removing a replica from rotation")
 	ds := loadDirectives(t)
 
@@ -109,4 +109,6 @@ func TestReplicaRemovalRowNamesTheRetryConditionsAndConnectTimeout(t *testing.T)
 			assert.Contains(t, row, "`"+written(rule)+"`", "the Removing a replica from rotation row must name the directive")
 		}
 	}
+	delay := "`SHUTDOWN_DRAIN_DELAY: " + composeDrainDelay(t) + "`"
+	assert.Contains(t, row, delay, "the Removing a replica from rotation row must state the drain delay docker-compose.yml sets")
 }

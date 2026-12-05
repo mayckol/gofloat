@@ -43,7 +43,9 @@ func runAPI() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	lc := lifecycle.New(lifecycle.DefaultDeadlines)
+	deadlines := lifecycle.DefaultDeadlines
+	deadlines.DrainDelay = cfg.ShutdownDrainDelay
+	lc := lifecycle.New(deadlines)
 	lc.AddServer(webserver.New(webserver.Options{
 		Listener:       listener,
 		RequestTimeout: cfg.HTTPRequestTimeout,

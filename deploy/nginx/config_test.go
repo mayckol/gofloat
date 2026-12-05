@@ -87,7 +87,9 @@ func TestUpstreamHasNoKeepalive(t *testing.T) {
 	}
 }
 
-func TestResolverRefreshesBeforeAServerSkipEnds(t *testing.T) {
+// resolverValids returns the valid time of every resolver, which must set one.
+func resolverValids(t *testing.T) []time.Duration {
+	t.Helper()
 	var valids []time.Duration
 	for _, d := range named(loadDirectives(t), "resolver") {
 		valid, ok := d.param("valid")
@@ -95,16 +97,47 @@ func TestResolverRefreshesBeforeAServerSkipEnds(t *testing.T) {
 		valids = append(valids, parseDuration(t, valid))
 	}
 	require.NotEmpty(t, valids, "no resolver")
+	return valids
+}
 
+// failTimeouts maps each upstream server to its fail_timeout.
+func failTimeouts(t *testing.T) map[string]time.Duration {
+	t.Helper()
 	servers := named(upstreamDirectives(t), "server")
 	require.NotEmpty(t, servers, "no upstream server")
+
+	timeouts := map[string]time.Duration{}
 	for _, server := range servers {
 		failTimeout := 10 * time.Second // nginx's default
 		if value, ok := server.param("fail_timeout"); ok {
 			failTimeout = parseDuration(t, value)
 		}
-		for _, valid := range valids {
-			assert.Less(t, valid, failTimeout, "server %v: a dropped replica must leave the upstream before its skip ends", server.Args)
+		timeouts[strings.Join(server.Args, " ")] = failTimeout
+	}
+	return timeouts
+}
+
+func TestResolverRefreshesBeforeAServerSkipEnds(t *testing.T) {
+	for server, failTimeout := range failTimeouts(t) {
+		for _, valid := range resolverValids(t) {
+			assert.Less(t, valid, failTimeout, "server %s: a dropped replica must leave the upstream before its skip ends", server)
 		}
+	}
+}
+
+// The first refused connect during the drain delay starts the server's skip; nginx must drop the
+// vanished address before that skip ends, and Docker must not kill a replica that is still draining.
+func TestDrainDelayFitsTheResolverTheSkipAndTheStopGracePeriod(t *testing.T) {
+	delay := parseDuration(t, composeDrainDelay(t))
+
+	for _, valid := range resolverValids(t) {
+		assert.Greater(t, delay, valid, "the drain delay must outlast the resolver's valid, so nginx re-resolves before the replica exits")
+		for server, failTimeout := range failTimeouts(t) {
+			assert.LessOrEqual(t, delay+valid, failTimeout, "server %s: drain delay %s + valid %s must fit in fail_timeout", server, delay, valid)
+		}
+	}
+	for name, service := range apiServices(t) {
+		grace := parseDuration(t, service.StopGracePeriod)
+		assert.LessOrEqual(t, delay+lifecycle.DefaultDeadlines.Drain, grace, "%s: stop_grace_period must cover the drain delay and the drain", name)
 	}
 }

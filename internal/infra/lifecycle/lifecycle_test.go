@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -20,12 +21,24 @@ import (
 type recorder struct {
 	mu     sync.Mutex
 	events []string
+	times  []time.Time
 }
 
 func (r *recorder) add(event string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.events = append(r.events, event)
+	r.times = append(r.times, time.Now())
+}
+
+// at returns when event was first recorded.
+func (r *recorder) at(t *testing.T, event string) time.Time {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	i := slices.Index(r.events, event)
+	require.GreaterOrEqual(t, i, 0, "%q was never recorded", event)
+	return r.times[i]
 }
 
 func (r *recorder) all() []string {
@@ -35,10 +48,11 @@ func (r *recorder) all() []string {
 }
 
 // fakeServer records every call. The first blockedShutdowns calls to Shutdown wait for their
-// deadline; a later one succeeds. Serve returns once the server is shut down or closed.
+// deadline; a later one succeeds after drainTime. Serve returns once the server is shut down or closed.
 type fakeServer struct {
 	rec              *recorder
 	blockedShutdowns int
+	drainTime        time.Duration
 	inFlight         int
 	serveErr         error
 	closeErr         error
@@ -70,6 +84,7 @@ func (f *fakeServer) Shutdown(ctx context.Context) error {
 		<-ctx.Done()
 		return ctx.Err()
 	}
+	time.Sleep(f.drainTime)
 	f.stop()
 	return nil
 }
@@ -97,19 +112,36 @@ func cancelledContext() context.Context {
 	return ctx
 }
 
+// withDrainDelay is the default deadlines with the 3 s drain delay the compose file sets.
+func withDrainDelay() Deadlines {
+	d := DefaultDeadlines
+	d.DrainDelay = 3 * time.Second
+	return d
+}
+
+// The server stops accepting at 0 s in every row; the closers run when the run returns, which is
+// the later of the 3 s drain delay and the end of the drain.
 func TestRunStopsServersThenRunsClosersInReverseOrder(t *testing.T) {
 	errA := errors.New("a failed")
 	tests := []struct {
 		name             string
 		blockedShutdowns int
+		drainTime        time.Duration
 		closerBErr       error
 		wantEvents       []string
 		wantElapsed      time.Duration
 		wantAbandoned    bool
 	}{
 		{
-			name:       "clean drain",
-			wantEvents: []string{"not_ready", "shutdown", "close B", "close A"},
+			name:        "nothing in flight waits for the drain delay",
+			wantEvents:  []string{"not_ready", "shutdown", "close B", "close A"},
+			wantElapsed: 3 * time.Second,
+		},
+		{
+			name:        "a drain longer than the delay is not lengthened by it",
+			drainTime:   10 * time.Second,
+			wantEvents:  []string{"not_ready", "shutdown", "close B", "close A"},
+			wantElapsed: 10 * time.Second,
 		},
 		{
 			name:             "forced stop",
@@ -125,9 +157,10 @@ func TestRunStopsServersThenRunsClosersInReverseOrder(t *testing.T) {
 			wantElapsed:      15 * time.Second,
 		},
 		{
-			name:       "an earlier closer failing does not skip the next one",
-			closerBErr: errors.New("b failed"),
-			wantEvents: []string{"not_ready", "shutdown", "close B", "close A"},
+			name:        "an earlier closer failing does not skip the next one",
+			closerBErr:  errors.New("b failed"),
+			wantEvents:  []string{"not_ready", "shutdown", "close B", "close A"},
+			wantElapsed: 3 * time.Second,
 		},
 	}
 	for _, tt := range tests {
@@ -138,8 +171,9 @@ func TestRunStopsServersThenRunsClosersInReverseOrder(t *testing.T) {
 				rec := &recorder{}
 				srv := newFakeServer(rec)
 				srv.blockedShutdowns = tt.blockedShutdowns
+				srv.drainTime = tt.drainTime
 				srv.inFlight = 3
-				lc := New(DefaultDeadlines)
+				lc := New(withDrainDelay())
 				lc.AddServer(srv)
 				lc.AddCloser("A", closerRecording(rec, "A", errA))
 				lc.AddCloser("B", closerRecording(rec, "B", tt.closerBErr))
@@ -149,6 +183,8 @@ func TestRunStopsServersThenRunsClosersInReverseOrder(t *testing.T) {
 
 				assert.Equal(t, tt.wantEvents, rec.all())
 				assert.Equal(t, tt.wantElapsed, time.Since(start))
+				assert.Zero(t, rec.at(t, "shutdown").Sub(start), "the server must stop accepting at once, before the drain delay")
+				assert.Equal(t, tt.wantElapsed, rec.at(t, "close B").Sub(start), "the closers must not run before the drain delay ends")
 				require.ErrorIs(t, err, errA)
 				if tt.closerBErr != nil {
 					assert.ErrorIs(t, err, tt.closerBErr)
@@ -197,7 +233,8 @@ func TestDefaultDeadlinesFitTheComposeStopGracePeriod(t *testing.T) {
 }
 
 // Both closers wait for their deadline: with one shared context the run ends at 2 s,
-// while a fresh 2 s timeout per closer would take 4 s.
+// while a fresh 2 s timeout per closer would take 4 s. With no server, as in the worker,
+// the drain delay does not apply: waiting for it would end the run at 5 s.
 func TestRunGivesClosersOneContextWithADeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		rec := &recorder{}
@@ -208,7 +245,7 @@ func TestRunGivesClosersOneContextWithADeadline(t *testing.T) {
 				return ctx.Err()
 			}
 		}
-		lc := New(DefaultDeadlines)
+		lc := New(withDrainDelay())
 		lc.AddCloser("A", waitForDeadline("A"))
 		lc.AddCloser("B", waitForDeadline("B"))
 

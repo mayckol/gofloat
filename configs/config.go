@@ -22,6 +22,7 @@ type Config struct {
 	HTTPRequestTimeout time.Duration
 	HTTPMaxBodyBytes   int64
 	HTTPMaxInFlight    int
+	ShutdownDrainDelay time.Duration
 }
 
 // rawConfig is what the schema parses: every variable as a string, so each rule
@@ -32,6 +33,7 @@ type rawConfig struct {
 	HTTPRequestTimeout string `env:"HTTP_REQUEST_TIMEOUT"`
 	HTTPMaxBodyBytes   string `env:"HTTP_MAX_BODY_BYTES"`
 	HTTPMaxInFlight    string `env:"HTTP_MAX_IN_FLIGHT"`
+	ShutdownDrainDelay string `env:"SHUTDOWN_DRAIN_DELAY"`
 }
 
 var logLevels = []string{"debug", "info", "warn", "error"}
@@ -55,6 +57,7 @@ var schema = z.Struct(z.Shape{
 	"HTTPRequestTimeout": z.String().Default("10s").TestFunc(isPositiveDuration, z.Message("must be a positive duration with a unit, like 10s or 500ms")),
 	"HTTPMaxBodyBytes":   wholeNumberSchema("1048576", maxBodyRange, "must be a whole number of at least 1"),
 	"HTTPMaxInFlight":    wholeNumberSchema("100", maxInFlightRange, "must be a whole number of at least 1"),
+	"ShutdownDrainDelay": z.String().Default("3s").TestFunc(isZeroOrPositiveDuration, z.Message("must be a zero or positive duration with a unit, like 3s or 500ms")),
 })
 
 // Load validates the variables that getenv returns. An unset or empty variable takes its default.
@@ -75,7 +78,8 @@ func convert(raw rawConfig) (Config, error) {
 	timeout, timeoutErr := time.ParseDuration(raw.HTTPRequestTimeout)
 	maxBody, maxBodyErr := convertWholeNumber("HTTP_MAX_BODY_BYTES", raw.HTTPMaxBodyBytes, maxBodyRange)
 	maxInFlight, maxInFlightErr := convertWholeNumber("HTTP_MAX_IN_FLIGHT", raw.HTTPMaxInFlight, maxInFlightRange)
-	if err := errors.Join(portErr, timeoutErr, maxBodyErr, maxInFlightErr); err != nil {
+	drainDelay, drainDelayErr := time.ParseDuration(raw.ShutdownDrainDelay)
+	if err := errors.Join(portErr, timeoutErr, maxBodyErr, maxInFlightErr, drainDelayErr); err != nil {
 		return Config{}, fmt.Errorf("convert validated variables: %w", err)
 	}
 	return Config{
@@ -84,6 +88,7 @@ func convert(raw rawConfig) (Config, error) {
 		HTTPRequestTimeout: timeout,
 		HTTPMaxBodyBytes:   maxBody,
 		HTTPMaxInFlight:    int(maxInFlight),
+		ShutdownDrainDelay: drainDelay,
 	}, nil
 }
 
@@ -117,6 +122,11 @@ func parseWholeNumber(value string, r wholeRange) (int64, bool) {
 func isPositiveDuration(value *string, _ z.Ctx) bool {
 	duration, err := time.ParseDuration(*value)
 	return err == nil && duration > 0
+}
+
+func isZeroOrPositiveDuration(value *string, _ z.Ctx) bool {
+	duration, err := time.ParseDuration(*value)
+	return err == nil && duration >= 0
 }
 
 // invalidVariables returns one error item per invalid variable.
