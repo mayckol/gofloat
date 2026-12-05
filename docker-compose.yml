@@ -5,7 +5,8 @@ x-api: &api
   environment:
     # Fixed: the nginx upstream points at port 8080, so .env must not change it.
     HTTP_PORT: "8080"
-    # Fixed: it must stay in step with the nginx resolver valid and fail_timeout (see deploy/nginx).
+    # Fixed: while a stopping replica waits, nginx gets a refused connect at once and retries on the
+    # other replica, instead of a 1 s connect timeout once the replica is gone.
     SHUTDOWN_DRAIN_DELAY: "3s"
     LOG_LEVEL: ${LOG_LEVEL:-info}
     HTTP_REQUEST_TIMEOUT: ${HTTP_REQUEST_TIMEOUT:-10s}
@@ -22,8 +23,18 @@ x-api: &api
   stop_grace_period: 20s
 
 services:
-  api-1: *api
-  api-2: *api
+  # Fixed addresses: nginx resolves api-1 and api-2 once at startup (deploy/nginx), so a restarted
+  # replica must come back on the same address.
+  api-1:
+    <<: *api
+    networks:
+      default:
+        ipv4_address: 10.77.13.11
+  api-2:
+    <<: *api
+    networks:
+      default:
+        ipv4_address: 10.77.13.12
 
   nginx:
     image: nginxinc/nginx-unprivileged:1.31.7-alpine
@@ -36,3 +47,11 @@ services:
         condition: service_healthy
       api-2:
         condition: service_healthy
+
+networks:
+  default:
+    ipam:
+      config:
+        # Containers without a fixed address (nginx) get one from ip_range, so they never take a replica's.
+        - subnet: 10.77.13.0/24
+          ip_range: 10.77.13.128/25

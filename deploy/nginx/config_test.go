@@ -1,6 +1,7 @@
 package nginx
 
 import (
+	"net/netip"
 	"strconv"
 	"strings"
 	"testing"
@@ -87,58 +88,48 @@ func TestUpstreamHasNoKeepalive(t *testing.T) {
 	}
 }
 
-// resolverValids returns the valid time of every resolver, which must set one.
-func resolverValids(t *testing.T) []time.Duration {
-	t.Helper()
-	var valids []time.Duration
-	for _, d := range named(loadDirectives(t), "resolver") {
-		valid, ok := d.param("valid")
-		require.True(t, ok, "resolver %v must set valid", d.Args)
-		valids = append(valids, parseDuration(t, valid))
-	}
-	require.NotEmpty(t, valids, "no resolver")
-	return valids
-}
+// A re-resolve can drop a stopped replica while its connect is pending; nginx then has one peer left
+// and does not retry the timed-out connect on it, so the client gets a 504.
+func TestUpstreamIsResolvedOnlyAtStartup(t *testing.T) {
+	ds := loadDirectives(t)
+	assert.Empty(t, named(ds, "resolver"), "no resolver: the upstream must keep both replicas")
 
-// failTimeouts maps each upstream server to its fail_timeout.
-func failTimeouts(t *testing.T) map[string]time.Duration {
-	t.Helper()
 	servers := named(upstreamDirectives(t), "server")
 	require.NotEmpty(t, servers, "no upstream server")
-
-	timeouts := map[string]time.Duration{}
 	for _, server := range servers {
-		failTimeout := 10 * time.Second // nginx's default
-		if value, ok := server.param("fail_timeout"); ok {
-			failTimeout = parseDuration(t, value)
-		}
-		timeouts[strings.Join(server.Args, " ")] = failTimeout
-	}
-	return timeouts
-}
-
-func TestResolverRefreshesBeforeAServerSkipEnds(t *testing.T) {
-	for server, failTimeout := range failTimeouts(t) {
-		for _, valid := range resolverValids(t) {
-			assert.Less(t, valid, failTimeout, "server %s: a dropped replica must leave the upstream before its skip ends", server)
-		}
+		assert.NotContains(t, server.Args, "resolve", "server %v must not re-resolve its name", server.Args)
 	}
 }
 
-// The first refused connect during the drain delay starts the server's skip; nginx must drop the
-// vanished address before that skip ends, and Docker must not kill a replica that is still draining.
-func TestDrainDelayFitsTheResolverTheSkipAndTheStopGracePeriod(t *testing.T) {
+// nginx keeps the address it resolved at startup, so a restarted replica must come back on it, and a
+// container with no fixed address (nginx) must never be given a replica's.
+func TestEveryUpstreamReplicaHasAFixedAddressOutsideTheDynamicRange(t *testing.T) {
+	compose := loadCompose(t)
+	ipam := compose.Networks["default"].IPAM.Config
+	require.Len(t, ipam, 1, "the default network must set one subnet")
+	subnet, err := netip.ParsePrefix(ipam[0].Subnet)
+	require.NoError(t, err, "subnet")
+	dynamic, err := netip.ParsePrefix(ipam[0].IPRange)
+	require.NoError(t, err, "ip_range")
+
+	servers := named(upstreamDirectives(t), "server")
+	require.NotEmpty(t, servers, "no upstream server")
+	for _, server := range servers {
+		host, _, _ := strings.Cut(server.Args[0], ":")
+		service, found := compose.Services[host]
+		require.True(t, found, "upstream server %s is not a compose service", host)
+
+		addr, err := netip.ParseAddr(service.Networks["default"].IPv4Address)
+		require.NoError(t, err, "%s must set a fixed ipv4_address on the default network", host)
+		assert.True(t, subnet.Contains(addr), "%s address %s must be in the subnet %s", host, addr, subnet)
+		assert.False(t, dynamic.Contains(addr), "%s address %s must be outside ip_range %s", host, addr, dynamic)
+	}
+}
+
+// Docker must not kill a replica that is still waiting or draining.
+func TestDrainDelayFitsTheStopGracePeriod(t *testing.T) {
 	delay := parseDuration(t, composeDrainDelay(t))
 
-	for _, valid := range resolverValids(t) {
-		// Re-resolving during the delay changes nothing: Docker DNS returns the same address while the
-		// replica runs, so nginx drops the name only at its first resolve after the exit.
-		assert.Greater(t, delay, valid, "the drain delay must stay above the resolver's valid (the rule set for this stack), so a request is likely to hit the closed listener and mark the replica failed")
-		for server, failTimeout := range failTimeouts(t) {
-			// The skip can start right at SIGTERM; 1 s covers timer rounding and DNS latency.
-			assert.LessOrEqual(t, delay+valid+time.Second, failTimeout, "server %s: drain delay %s + valid %s must leave at least 1s of fail_timeout", server, delay, valid)
-		}
-	}
 	for name, service := range apiServices(t) {
 		grace := parseDuration(t, service.StopGracePeriod)
 		assert.LessOrEqual(t, delay+lifecycle.DefaultDeadlines.Drain, grace, "%s: stop_grace_period must cover the drain delay and the drain", name)
