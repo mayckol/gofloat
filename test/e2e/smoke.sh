@@ -511,7 +511,8 @@ tc14_stop_api_1_under_traffic() {
   docker compose stop api-1
   stop_end=$(now_ms)
   stop_ms=$(( stop_end - stop_started ))
-  (( stop_ms < 3000 )) || fail "duration of docker compose stop api-1" "$stop_ms ms" "under 3000 ms"
+  # api-1 refuses new connections for its 3 s SHUTDOWN_DRAIN_DELAY, then exits: nothing slow is in flight.
+  (( stop_ms >= 3000 && stop_ms < 6000 )) || fail "duration of docker compose stop api-1" "$stop_ms ms" "at least 3000 ms (the drain delay) and under 6000 ms"
 
   # fail_timeout 5 s + resolver valid 2 s + connect timeout 1 s + margin.
   sleep 15
