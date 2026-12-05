@@ -482,10 +482,11 @@ traffic_has_samples() {
   (( $(cat "$WORK"/traffic/*.log 2> /dev/null | wc -l) >= $1 ))
 }
 
-# expect_traffic_served STOP_END_MS: every request the workers sent got a 200 or the API's 404, within 3 s.
+# expect_traffic_served DIR STOP_END_MS MIN_LATE: every request logged in DIR got a 200 or the API's 404,
+# within 3 s, and at least MIN_LATE of them were sent after api-1's skip had ended.
 expect_traffic_served() {
-  local stop_end=$1 late=0 started method path status rc when
-  cat "$WORK"/traffic/*.log > "$WORK/traffic.all"
+  local dir=$1 stop_end=$2 min_late=$3 late=0 started method path status rc when
+  cat "$dir"/*.log > "$WORK/traffic.all"
   while read -r started method path status rc; do
     when="sent $(( started - stop_end )) ms after the stop returned"
     [[ $rc == 0 ]] || fail "$method $path $when: curl exit code" "$rc" "0 (no failure, no timeout over 3 s)"
@@ -494,7 +495,7 @@ expect_traffic_served() {
       late=$(( late + 1 ))
     fi
   done < "$WORK/traffic.all"
-  (( late >= 20 )) || fail "requests sent more than 6 s after the stop returned (fail_timeout is 5 s)" "$late" "at least 20"
+  (( late >= min_late )) || fail "requests sent more than 6 s after the stop returned (fail_timeout is 5 s)" "$late" "at least $min_late"
 }
 
 tc14_stop_api_1_under_traffic() {
@@ -518,7 +519,37 @@ tc14_stop_api_1_under_traffic() {
   sleep 15
   touch "$WORK/traffic.stop"
   wait "${traffic_pids[@]}" || true
-  expect_traffic_served "$stop_end"
+  expect_traffic_served "$WORK/traffic" "$stop_end" 20
+}
+
+# sparse_worker LOG sends one keyless GET /livez every 4 s until sparse.stop exists.
+sparse_worker() {
+  while [[ ! -e $WORK/sparse.stop ]]; do
+    probe "$1" GET /livez
+    sleep 4
+  done
+}
+
+# With sparse traffic no request may reach api-1 during its drain delay, so nginx never marks it failed
+# and still holds its address for up to the resolver's valid=2s after it exits.
+tc14b_stop_api_1_under_sparse_traffic() {
+  check "TC-14b stopping api-1 under sparse traffic drops no request"
+  local worker stop_end
+  mkdir "$WORK/sparse"
+  sparse_worker "$WORK/sparse/paced.log" &
+  worker=$!
+  traffic_pids+=("$worker")
+
+  docker compose stop api-1
+  stop_end=$(now_ms)
+  # Round robin sends one of two requests in a row to api-1 unless nginx has marked it failed.
+  probe "$WORK/sparse/after-stop.log" GET /livez
+  probe "$WORK/sparse/after-stop.log" POST /api/v1/ping -H 'Content-Type: application/json' -d '{"ping":true}'
+
+  sleep 15
+  touch "$WORK/sparse.stop"
+  wait "$worker" || true
+  expect_traffic_served "$WORK/sparse" "$stop_end" 2
 }
 
 # api_1_logged_a_fresh_id sends two requests with new ids, and succeeds when api-1's log holds one of the
@@ -602,6 +633,7 @@ tc13_per_ip_limit
 refill
 tc14_stop_api_1_under_traffic
 tc15a_restart_api_1
+tc14b_stop_api_1_under_sparse_traffic
 tc15b_both_apis_down
 
 echo "all checks passed"
