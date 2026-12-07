@@ -58,10 +58,16 @@ type closer struct {
 	fn   func(ctx context.Context) error
 }
 
-// Lifecycle runs servers and, once they have stopped, the registered closers.
+type task struct {
+	name string
+	fn   func(ctx context.Context) error
+}
+
+// Lifecycle runs servers and tasks and, once they have stopped, the registered closers.
 type Lifecycle struct {
 	deadlines Deadlines
 	servers   []Server
+	tasks     []task
 	closers   []closer
 }
 
@@ -74,13 +80,20 @@ func (l *Lifecycle) AddServer(s Server) {
 	l.servers = append(l.servers, s)
 }
 
+// AddTask registers a function that runs beside the servers, such as a periodic reload. Its context is
+// cancelled at stop; it must then return nil. The closers run only after every task has returned.
+// A task error stops the run and is returned.
+func (l *Lifecycle) AddTask(name string, fn func(ctx context.Context) error) {
+	l.tasks = append(l.tasks, task{name: name, fn: fn})
+}
+
 // AddCloser registers a function that releases a resource. Closers run in reverse registration order.
 func (l *Lifecycle) AddCloser(name string, fn func(ctx context.Context) error) {
 	l.closers = append(l.closers, closer{name: name, fn: fn})
 }
 
 // Run serves until SIGINT, SIGTERM or the end of parent, then stops the servers and runs the closers.
-// A stop caused by a signal returns nil, even when requests were abandoned. A server error or a
+// A stop caused by a signal returns nil, even when requests were abandoned. A server, task or
 // closer error stops the rest and is returned.
 func (l *Lifecycle) Run(parent context.Context) error {
 	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
@@ -93,6 +106,9 @@ func (l *Lifecycle) run(ctx context.Context) error {
 	g, gctx := errgroup.WithContext(ctx)
 	for _, s := range l.servers {
 		g.Go(func() error { return serve(s) })
+	}
+	for _, t := range l.tasks {
+		g.Go(func() error { return runTask(gctx, t) })
 	}
 	g.Go(func() error {
 		<-gctx.Done()
@@ -107,6 +123,13 @@ func (l *Lifecycle) run(ctx context.Context) error {
 func serve(s Server) error {
 	if err := s.Serve(); err != nil {
 		return fmt.Errorf("serve: %w", err)
+	}
+	return nil
+}
+
+func runTask(ctx context.Context, t task) error {
+	if err := t.fn(ctx); err != nil {
+		return fmt.Errorf("task %s: %w", t.name, err)
 	}
 	return nil
 }
