@@ -28,6 +28,7 @@ func fromMap(env map[string]string) func(string) string {
 var defaults = Config{
 	LogLevel: "info", HTTPPort: 8080, HTTPRequestTimeout: 10 * time.Second, HTTPMaxBodyBytes: 1048576, HTTPMaxInFlight: 20,
 	DatabaseURL: testDatabaseURL, DBMaxConns: 20, DBConnectTimeout: 5 * time.Second, DBMaxConnLifetime: time.Hour, DBMaxConnIdleTime: 30 * time.Minute,
+	MetricsPort: 9464,
 }
 
 func TestLoadReadsTheLogLevel(t *testing.T) {
@@ -208,6 +209,49 @@ func TestLoadRejectsAnInvalidDatabaseSettingWithOneItemAndWithoutEchoingIt(t *te
 	}
 }
 
+// The whole message is compared on a rejected value, so the value cannot appear in it.
+func TestLoadReadsTheTelemetrySettings(t *testing.T) {
+	const portMessage = "METRICS_PORT: must be a whole number from 1 to 65535"
+	const endpointMessage = "OTEL_EXPORTER_OTLP_ENDPOINT: must be empty or an http:// or https:// URL with a host"
+	tests := []struct {
+		name    string
+		env     map[string]string
+		change  func(*Config) // what differs from the defaults; nil when nothing does
+		wantErr string
+	}{
+		{"unset gives port 9464 and no endpoint", map[string]string{}, nil, ""},
+		{"empty values take the defaults", map[string]string{"METRICS_PORT": "", "OTEL_EXPORTER_OTLP_ENDPOINT": ""}, nil, ""},
+		{"lowest port", map[string]string{"METRICS_PORT": "1"}, func(c *Config) { c.MetricsPort = 1 }, ""},
+		{"highest port", map[string]string{"METRICS_PORT": "65535"}, func(c *Config) { c.MetricsPort = 65535 }, ""},
+		{"http endpoint with a port", map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": "http://jaeger:4318"}, func(c *Config) { c.OTLPEndpoint = "http://jaeger:4318" }, ""},
+		{"https endpoint", map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": "https://otel.example"}, func(c *Config) { c.OTLPEndpoint = "https://otel.example" }, ""},
+		{"port 0", map[string]string{"METRICS_PORT": "0"}, nil, portMessage},
+		{"port 65536", map[string]string{"METRICS_PORT": "65536"}, nil, portMessage},
+		{"port with text after it", map[string]string{"METRICS_PORT": "9464x"}, nil, portMessage},
+		{"endpoint with no scheme", map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": "jaeger:4318"}, nil, endpointMessage},
+		{"endpoint with another scheme", map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": "ftp://jaeger:4318"}, nil, endpointMessage},
+		{"endpoint with no host", map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": "http://"}, nil, endpointMessage},
+		{"endpoint with a port and no host", map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": "http://:4318"}, nil, endpointMessage},
+		{"endpoint that does not parse", map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": "http://s3cr3t host"}, nil, endpointMessage},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := Load(fromMap(tt.env))
+
+			if tt.wantErr != "" {
+				assert.EqualError(t, err, tt.wantErr)
+				return
+			}
+			want := defaults
+			if tt.change != nil {
+				tt.change(&want)
+			}
+			require.NoError(t, err)
+			assert.Equal(t, want, cfg)
+		})
+	}
+}
+
 // Each request in flight may hold a connection, so the in-flight limit may not exceed the pool size.
 func TestLoadRejectsAnInFlightLimitAboveThePoolSize(t *testing.T) {
 	const crossCheckMessage = "HTTP_MAX_IN_FLIGHT: must be at most DB_MAX_CONNS"
@@ -254,6 +298,7 @@ func TestConvertReturnsAValueTheSchemaShouldHaveRejected(t *testing.T) {
 	valid := rawConfig{
 		LogLevel: "info", HTTPPort: "8080", HTTPRequestTimeout: "10s", HTTPMaxBodyBytes: "1048576", HTTPMaxInFlight: "20", ShutdownDrainDelay: "3s",
 		DatabaseURL: testDatabaseURL, DBMaxConns: "20", DBConnectTimeout: "5s", DBMaxConnLifetime: "1h", DBMaxConnIdleTime: "30m",
+		MetricsPort: "9464",
 	}
 	tests := []struct {
 		name   string

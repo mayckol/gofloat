@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"reflect"
 	"slices"
 	"strconv"
@@ -31,6 +32,9 @@ type Config struct {
 	DBConnectTimeout  time.Duration
 	DBMaxConnLifetime time.Duration
 	DBMaxConnIdleTime time.Duration
+	MetricsPort       int
+	// OTLPEndpoint is where spans are exported over OTLP/HTTP; empty means no export.
+	OTLPEndpoint string
 }
 
 // rawConfig is what the schema parses: every variable as a string, so each rule
@@ -47,6 +51,8 @@ type rawConfig struct {
 	DBConnectTimeout   string `env:"DB_CONNECT_TIMEOUT"`
 	DBMaxConnLifetime  string `env:"DB_MAX_CONN_LIFETIME"`
 	DBMaxConnIdleTime  string `env:"DB_MAX_CONN_IDLE_TIME"`
+	MetricsPort        string `env:"METRICS_PORT"`
+	OTLPEndpoint       string `env:"OTEL_EXPORTER_OTLP_ENDPOINT"`
 }
 
 var logLevels = []string{"debug", "info", "warn", "error"}
@@ -66,6 +72,8 @@ var postgresURLPrefixes = []string{"postgres://", "postgresql://"}
 
 const databaseURLMessage = "must be set to a postgres:// or postgresql:// URL"
 
+var otlpEndpointSchemes = []string{"http", "https"}
+
 // Each rule carries its own message. Messages state the allowed values only,
 // never the rejected value. Zog's int and duration schemas give an issue with an
 // empty message, so the numbers and the duration are checked as strings.
@@ -81,6 +89,8 @@ var schema = z.Struct(z.Shape{
 	"DBConnectTimeout":   positiveDurationSchema("5s"),
 	"DBMaxConnLifetime":  positiveDurationSchema("1h"),
 	"DBMaxConnIdleTime":  positiveDurationSchema("30m"),
+	"MetricsPort":        wholeNumberSchema("9464", portRange, "must be a whole number from 1 to 65535"),
+	"OTLPEndpoint":       z.String().TestFunc(isEmptyOrHTTPURL, z.Message("must be empty or an http:// or https:// URL with a host")),
 })
 
 // Load validates the variables that getenv returns. An unset or empty variable takes its default.
@@ -114,7 +124,8 @@ func convert(raw rawConfig) (Config, error) {
 	connectTimeout, connectTimeoutErr := time.ParseDuration(raw.DBConnectTimeout)
 	lifetime, lifetimeErr := time.ParseDuration(raw.DBMaxConnLifetime)
 	idleTime, idleTimeErr := time.ParseDuration(raw.DBMaxConnIdleTime)
-	err := errors.Join(portErr, timeoutErr, maxBodyErr, maxInFlightErr, drainDelayErr, maxConnsErr, connectTimeoutErr, lifetimeErr, idleTimeErr)
+	metricsPort, metricsPortErr := convertWholeNumber("METRICS_PORT", raw.MetricsPort, portRange)
+	err := errors.Join(portErr, timeoutErr, maxBodyErr, maxInFlightErr, drainDelayErr, maxConnsErr, connectTimeoutErr, lifetimeErr, idleTimeErr, metricsPortErr)
 	if err != nil {
 		return Config{}, fmt.Errorf("convert validated variables: %w", err)
 	}
@@ -130,6 +141,8 @@ func convert(raw rawConfig) (Config, error) {
 		DBConnectTimeout:   connectTimeout,
 		DBMaxConnLifetime:  lifetime,
 		DBMaxConnIdleTime:  idleTime,
+		MetricsPort:        int(metricsPort),
+		OTLPEndpoint:       raw.OTLPEndpoint,
 	}, nil
 }
 
@@ -173,6 +186,19 @@ func isPostgresURL(value *string, _ z.Ctx) bool {
 	// The parse error quotes the URL with its password, so only its absence is used.
 	_, err := pgconn.ParseConfig(*value)
 	return err == nil
+}
+
+// isEmptyOrHTTPURL accepts no endpoint, or an http or https URL that names a host.
+func isEmptyOrHTTPURL(value *string, _ z.Ctx) bool {
+	if *value == "" {
+		return true
+	}
+	// The parse error quotes the value, so only its absence is used.
+	endpoint, err := url.Parse(*value)
+	if err != nil {
+		return false
+	}
+	return slices.Contains(otlpEndpointSchemes, endpoint.Scheme) && endpoint.Hostname() != ""
 }
 
 func isPositiveDuration(value *string, _ z.Ctx) bool {
