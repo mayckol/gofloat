@@ -3,3 +3,78 @@
 //   sqlc v1.31.1
 
 package db
+
+import (
+	"database/sql/driver"
+	"fmt"
+
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+type ApiRole string
+
+const (
+	ApiRoleViewer     ApiRole = "viewer"
+	ApiRoleTracker    ApiRole = "tracker"
+	ApiRoleOperator   ApiRole = "operator"
+	ApiRoleFleetAdmin ApiRole = "fleet_admin"
+	ApiRoleAdmin      ApiRole = "admin"
+)
+
+func (e *ApiRole) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = ApiRole(s)
+	case string:
+		*e = ApiRole(s)
+	default:
+		return fmt.Errorf("unsupported scan type for ApiRole: %T", src)
+	}
+	return nil
+}
+
+type NullApiRole struct {
+	ApiRole ApiRole
+	Valid   bool // Valid is true if ApiRole is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullApiRole) Scan(value interface{}) error {
+	if value == nil {
+		ns.ApiRole, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.ApiRole.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullApiRole) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.ApiRole), nil
+}
+
+type ApiClient struct {
+	ID         pgtype.UUID
+	Name       string
+	Role       ApiRole
+	DisabledAt pgtype.Timestamptz
+	DisabledBy pgtype.Text
+	CreatedAt  pgtype.Timestamptz
+	UpdatedAt  pgtype.Timestamptz
+}
+
+type ApiKey struct {
+	KeyID      string
+	Env        string
+	ClientID   pgtype.UUID
+	SecretHash []byte
+	CreatedAt  pgtype.Timestamptz
+	ExpiresAt  pgtype.Timestamptz
+	RevokedAt  pgtype.Timestamptz
+	RevokedBy  pgtype.Text
+	UpdatedAt  pgtype.Timestamptz
+	LastUsedAt pgtype.Timestamptz
+}
