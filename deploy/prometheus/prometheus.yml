@@ -1,0 +1,11 @@
+# Mounted read-only as /etc/prometheus/prometheus.yml by the obs profile of docker-compose.yml.
+# Each replica is scraped directly on the compose network: /metrics never goes through nginx.
+# The port is the METRICS_PORT that docker-compose.yml fixes for api-1 and api-2.
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: api
+    static_configs:
+      - targets: ["api-1:9464", "api-2:9464"]

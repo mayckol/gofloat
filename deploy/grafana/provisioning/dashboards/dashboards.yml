@@ -1,0 +1,10 @@
+# Loads every dashboard JSON of deploy/grafana/dashboards, which docker-compose.yml mounts at the path below.
+apiVersion: 1
+
+providers:
+  - name: gofloat
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards

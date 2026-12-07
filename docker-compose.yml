@@ -8,6 +8,11 @@ x-api: &api
     # Fixed: while a stopping replica waits, nginx gets a refused connect at once and retries on the
     # other replica, instead of a 1 s connect timeout once the replica is gone.
     SHUTDOWN_DRAIN_DELAY: "3s"
+    # Fixed: deploy/prometheus/prometheus.yml scrapes api-1 and api-2 on this port. Never published.
+    METRICS_PORT: "9464"
+    # Fixed: spans go to the jaeger service of the obs profile. Without that profile the name does not
+    # resolve and the api drops its spans quietly.
+    OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
     LOG_LEVEL: ${LOG_LEVEL:-info}
     HTTP_REQUEST_TIMEOUT: ${HTTP_REQUEST_TIMEOUT:-10s}
     HTTP_MAX_BODY_BYTES: ${HTTP_MAX_BODY_BYTES:-1048576}
@@ -129,6 +134,36 @@ services:
         condition: service_healthy
       api-2:
         condition: service_healthy
+
+  # The obs profile (make docker-run-obs): traces, metrics and the dashboard. Plain make docker-run starts
+  # none of them. Their web pages are on loopback only; the OTLP ports stay on the compose network.
+
+  # All-in-one with in-memory storage: traces are gone after a restart.
+  jaeger:
+    image: jaegertracing/jaeger:2.10.0
+    profiles: [obs]
+    ports:
+      - "127.0.0.1:16686:16686"
+
+  prometheus:
+    image: prom/prometheus:v3.6.0
+    profiles: [obs]
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+
+  grafana:
+    image: grafana/grafana:12.2.0
+    profiles: [obs]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
 
 volumes:
   postgres-data:
