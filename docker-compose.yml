@@ -11,7 +11,19 @@ x-api: &api
     LOG_LEVEL: ${LOG_LEVEL:-info}
     HTTP_REQUEST_TIMEOUT: ${HTTP_REQUEST_TIMEOUT:-10s}
     HTTP_MAX_BODY_BYTES: ${HTTP_MAX_BODY_BYTES:-1048576}
-    HTTP_MAX_IN_FLIGHT: ${HTTP_MAX_IN_FLIGHT:-100}
+    HTTP_MAX_IN_FLIGHT: ${HTTP_MAX_IN_FLIGHT:-20}
+    # Built here, against the postgres service: the host URL a DATABASE_URL in .env holds never reaches a container.
+    DATABASE_URL: &database-url postgres://${POSTGRES_USER:-gofloat}:${POSTGRES_PASSWORD:-gofloat}@postgres:5432/${POSTGRES_DB:-gofloat}?sslmode=disable
+    DB_MAX_CONNS: ${DB_MAX_CONNS:-20}
+    DB_CONNECT_TIMEOUT: ${DB_CONNECT_TIMEOUT:-5s}
+    DB_MAX_CONN_LIFETIME: ${DB_MAX_CONN_LIFETIME:-1h}
+    DB_MAX_CONN_IDLE_TIME: ${DB_MAX_CONN_IDLE_TIME:-30m}
+  # The schema is migrated and the demo data seeded before either replica starts.
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+    seed:
+      condition: service_completed_successfully
   # Exec form: the distroless image has no shell.
   healthcheck:
     test: ["CMD", "/api", "healthcheck"]
@@ -23,6 +35,68 @@ x-api: &api
   stop_grace_period: 20s
 
 services:
+  # The same tag as testdb.Image, so the integration tests run on this Postgres version.
+  postgres:
+    image: postgres:18.6-alpine
+    # The image's own non-root user: a new named volume takes its owner from the image, so a cold start works.
+    user: postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-gofloat}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-gofloat}
+      POSTGRES_DB: ${POSTGRES_DB:-gofloat}
+    # Over TCP on purpose: during first-boot init the server listens on its Unix socket only, so a
+    # socket check would let migrate start against a database that is still being initialised.
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "${POSTGRES_USER:-gofloat}", "-d", "${POSTGRES_DB:-gofloat}"]
+      interval: 2s
+      timeout: 3s
+      start_period: 30s
+      retries: 5
+    # Loopback only: host tools reach it, other machines do not.
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    # The 18 images keep their data under /var/lib/postgresql (a versioned folder inside it).
+    volumes:
+      - postgres-data:/var/lib/postgresql
+
+  # One-shot: applies the migrations built into the binary, then exits. Built like the APIs, so it
+  # always runs the migrations of the checked-out code and never tries to pull gofloat:dev.
+  migrate:
+    build: .
+    image: gofloat:dev
+    command: ["migrate"]
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      DATABASE_URL: *database-url
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # One-shot: applies each seed file in name order. It runs on every start against a database that
+  # persists, so every seed file must be safe to run again.
+  seed:
+    image: postgres:18.6-alpine
+    user: postgres
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-gofloat}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-gofloat}
+      PGDATABASE: ${POSTGRES_DB:-gofloat}
+    volumes:
+      - ./internal/infra/database/seed:/seed:ro
+    entrypoint:
+      - sh
+      - -c
+      - |
+        for f in /seed/*.sql; do
+          [ -e "$$f" ] || continue
+          echo "seed: applying $$f"
+          psql -v ON_ERROR_STOP=1 -f "$$f" || exit 1
+        done
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
   # Fixed addresses: nginx resolves api-1 and api-2 once at startup (deploy/nginx), so a restarted
   # replica must come back on the same address.
   api-1:
@@ -55,6 +129,9 @@ services:
         condition: service_healthy
       api-2:
         condition: service_healthy
+
+volumes:
+  postgres-data:
 
 networks:
   default:

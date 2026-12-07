@@ -2,6 +2,8 @@
 # End-to-end smoke test of the compose stack: nginx in front of api-1 and api-2.
 #
 # Start the stack first with `make docker-run`, then run `bash test/e2e/smoke.sh`.
+# TC-22 checks the start order (migrate, then seed, then the APIs), so start from a stopped stack
+# (`make docker-down` first): a second `make docker-run` on a running stack re-runs the one-shots after the APIs.
 # It needs only curl, jq and docker compose, and takes about 3 minutes.
 # It stops at the first failed check and says which check, what it got and what it wanted.
 # It ends with api-1 and api-2 stopped, so finish with `make docker-down`.
@@ -265,16 +267,67 @@ tc4_stack_is_up() {
     || fail "GET /livez within 10 s" "status $STATUS (curl exit $CURL_RC), body $(head -c 200 "$WORK/resp.b")" '200 {"status":"ok"}'
 }
 
+# expect_no_root_process SERVICE: no process in the running container of SERVICE has uid 0.
+# docker compose exec runs as the container's user, so on a root container the check's own shell is uid 0.
+expect_no_root_process() {
+  local uids
+  uids=$(docker compose exec -T "$1" sh -c 'grep -h "^Uid:" /proc/[0-9]*/status')
+  [[ -n $uids ]] || fail "uids of the processes in the $1 container" "none" "at least one"
+  ! grep -Eq '^Uid:[[:space:]]+0[[:space:]]' <<< "$uids" || fail "uid of a process in the $1 container" "0 (root)" "a uid other than 0"
+}
+
 tc2_non_root() {
   check "TC-2 the image and nginx run as non-root"
-  local image user uids
+  local image user
   image=$(api_image)
   user=$(docker inspect -f '{{.Config.User}}' "$image")
   [[ " nonroot nonroot:nonroot 65532 65532:65532 " == *" $user "* ]] || fail "image Config.User" "\"$user\"" "nonroot (65532)"
   expect_eq "image entrypoint" "$(docker inspect -f '{{json .Config.Entrypoint}}' "$image")" '["/api"]'
-  uids=$(docker compose exec -T nginx sh -c 'grep -h "^Uid:" /proc/[0-9]*/status')
-  [[ -n $uids ]] || fail "uids of the processes in the nginx container" "none" "at least one"
-  ! grep -Eq '^Uid:[[:space:]]+0[[:space:]]' <<< "$uids" || fail "uid of a process in the nginx container" "0 (root)" "a uid other than 0"
+  expect_no_root_process nginx
+}
+
+tc24_postgres_non_root() {
+  check "TC-24 postgres and seed run as the image's postgres user"
+  local user
+  user=$(docker inspect -f '{{.Config.User}}' "$(docker compose ps -a -q seed)")
+  # 70 is the postgres user of the alpine image.
+  [[ " postgres postgres:postgres 70 70:70 " == *" $user "* ]] || fail "seed container Config.User" "\"$user\"" "postgres (70)"
+  expect_no_root_process postgres
+}
+
+# state_of SERVICE FIELD prints a field of the State of the service's container, running or exited.
+state_of() {
+  docker inspect -f "{{.State.$2}}" "$(docker compose ps -a -q "$1")"
+}
+
+# instant TIME prints a Docker time (RFC 3339 in UTC, the fraction's trailing zeros trimmed) with a
+# 9-digit fraction, so two instants compare as strings.
+instant() {
+  local time=${1%Z} fraction=""
+  if [[ $time == *.* ]]; then
+    fraction=${time#*.}
+    time=${time%%.*}
+  fi
+  fraction="${fraction}000000000"
+  echo "$time.${fraction:0:9}"
+}
+
+# expect_not_before LABEL TIME EARLIER_LABEL EARLIER_TIME: TIME is at or after EARLIER_TIME.
+expect_not_before() {
+  [[ ! $(instant "$2") < $(instant "$4") ]] || fail "$1" "$2" "at or after $3 $4"
+}
+
+tc22_one_shots_in_order() {
+  check "TC-22 migrate and seed exited 0, and each step started after the one before it ended"
+  local service
+  for service in migrate seed; do
+    expect_eq "$service state" "$(state_of "$service" Status)" exited
+    expect_eq "$service exit code" "$(state_of "$service" ExitCode)" 0
+  done
+  expect_not_before "seed StartedAt" "$(state_of seed StartedAt)" "migrate FinishedAt" "$(state_of migrate FinishedAt)"
+  for service in api-1 api-2; do
+    expect_not_before "$service StartedAt" "$(state_of "$service" StartedAt)" "seed FinishedAt" "$(state_of seed FinishedAt)"
+  done
 }
 
 worker_has_started() {
@@ -287,7 +340,9 @@ worker_has_exited() {
 
 tc3_worker() {
   check "TC-3 /worker runs from the same image and exits 0 on SIGTERM"
-  worker_container=$(docker run -d --entrypoint /worker "$(api_image)")
+  # The worker only validates DATABASE_URL, it opens no connection: no database needs to answer at this address.
+  worker_container=$(docker run -d --entrypoint /worker \
+    -e DATABASE_URL='postgres://gofloat:gofloat@postgres:5432/gofloat?sslmode=disable' "$(api_image)")
   poll 10 0.25 worker_has_started \
     || fail "worker log" "$(docker logs "$worker_container" 2>&1 | tail -c 300)" 'a "starting" line with service "worker"'
   docker kill --signal SIGTERM "$worker_container" > /dev/null
@@ -302,6 +357,49 @@ tc5_replicas_not_published() {
   for service in api-1 api-2; do
     expect_eq "output of docker compose port $service 8080" "$(docker compose port "$service" 8080 2> /dev/null || true)" ""
   done
+}
+
+tc21_postgres_on_loopback_only() {
+  check "TC-21 Postgres is published on the host loopback only"
+  local published
+  published=$(docker compose port postgres 5432 2> /dev/null || true)
+  [[ $published =~ ^127\.0\.0\.1:[0-9]+$ ]] || fail "output of docker compose port postgres 5432" "\"$published\"" "127.0.0.1:<port>"
+}
+
+# --- TC-20: /readyz follows Postgres ---
+
+# readyz_answers STATUS sends two /readyz in a row, one to each replica under round robin,
+# and succeeds when both answer STATUS.
+readyz_answers() {
+  for _ in 1 2; do
+    req GET /readyz --max-time 3
+    [[ $STATUS == "$1" ]] || return 1
+  done
+}
+
+expect_ready() {
+  poll "$1" 0.5 readyz_answers 200 \
+    || fail "GET /readyz to both replicas within $1 s $2" "status $STATUS (curl exit $CURL_RC), body $(head -c 200 "$WORK/resp.b")" '200 {"status":"ready"}'
+  expect_eq "/readyz body $2" "$(jq -c . "$WORK/resp.b" 2> /dev/null)" '{"status":"ready"}'
+}
+
+tc20_readyz_follows_postgres() {
+  check "TC-20 /readyz is 503 while Postgres is stopped and 200 again after it starts, with no API restart"
+  local service started=()
+  for service in api-1 api-2; do
+    started+=("$(state_of "$service" StartedAt)")
+  done
+  expect_ready 5 "with Postgres up"
+
+  docker compose stop postgres
+  poll 5 0.25 readyz_answers 503 \
+    || fail "GET /readyz to both replicas within 5 s of stopping Postgres" "status $STATUS (curl exit $CURL_RC), body $(head -c 200 "$WORK/resp.b")" "503 server.not_ready"
+  expect_problem 503 "Service Unavailable" server.not_ready "Not ready: postgres."
+
+  docker compose start postgres
+  expect_ready 15 "after Postgres started again"
+  expect_eq "api-1 StartedAt after the Postgres restart" "$(state_of api-1 StartedAt)" "${started[0]}"
+  expect_eq "api-2 StartedAt after the Postgres restart" "$(state_of api-2 StartedAt)" "${started[1]}"
 }
 
 # --- TC-6 to TC-9: request ids, body limit and /metrics ---
@@ -607,9 +705,13 @@ tc15b_both_apis_down() {
 # --- run order ---
 
 tc4_stack_is_up
+tc22_one_shots_in_order
 tc2_non_root
+tc24_postgres_non_root
 tc3_worker
 tc5_replicas_not_published
+tc21_postgres_on_loopback_only
+tc20_readyz_follows_postgres
 
 refill
 tc6_request_ids

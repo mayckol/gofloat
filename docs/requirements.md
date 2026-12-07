@@ -146,8 +146,8 @@ Each NFR names how it is checked; the wave that delivers it is in [`roadmap.md`]
 | NFR-14 | Key secrets are random (32 bytes from a CSPRNG), stored only as SHA-256 hashes, shown once at issue, compared in constant time and never logged; logs show the client name, role and `key_id`. | Unit test; log review |
 | NFR-25 | Authentication adds no database query per request, for valid and unknown keys alike (in-memory snapshot, Q15). | Unit test counting store calls; integration: 1,000 requests with random key ids cause no queries |
 | NFR-26 | Authentication is behind an `Authenticator` / `KeyStore` seam, so a per-key cache or a JWT login for people can be added without touching handlers or authorization (Q25). | Review; a unit test runs authorization with a fake `Authenticator` |
-| NFR-15 | Containers run as non-root on a minimal (distroless) image; secrets come only from env. | Dockerfile review; `docker inspect` |
-| NFR-16 | `/metrics` and internal services are not reachable from outside the compose network. | e2e: `GET /metrics` through nginx is refused |
+| NFR-15 | Containers run as non-root; the project's own image is distroless; third-party containers (nginx, Postgres) run pinned official images as a non-root user; secrets come only from env. | Dockerfile review; smoke TC-2 (project image and nginx) and TC-24 (Postgres and seed) |
+| NFR-16 | `/metrics` and internal services are not reachable from other machines; Postgres listens on the host loopback only, for host tools. | e2e: `GET /metrics` through nginx is refused; smoke TC-21 (`docker compose port postgres 5432` is `127.0.0.1:<port>`) |
 | NFR-17 | Internal error details never reach the client; a `500` has a generic message and the request ID. | Unit test on the error writer |
 
 ### Observability

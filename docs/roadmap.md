@@ -147,7 +147,7 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
 - [ ] `Authenticate` middleware (router-wide on `/api/v1`): format + CRC32 checksum check (no lookup if wrong) → map lookup → SHA-256 + constant-time compare, also for unknown key ids → expiry; `X-API-Key-Expires-At` within 14 days of expiry; `last_used_at` batched in the background; yields `Principal{Kind, ID, Name, Role, CredentialID}` and fills the access-log carrier; one generic `401` + `WWW-Authenticate`
 - [ ] `Require(permission)` per route with the role → permission lookup map (Q22); `403 auth.forbidden`
 - [ ] Route guard test: `chi.Walk` fails if any route except `/livez`, `/readyz`, `/docs` lacks `Require`
-- [ ] Seed: one demo client per role with fixed demo keys (`gf_test_…`), documented in `.env.example`; dev/demo only, never part of migrations or a production boot (NFR-15)
+- [ ] Seed: one demo client per role with fixed demo keys (`gf_test_…`), documented in `.env.example`; dev/demo only, never part of migrations or a production boot (NFR-15). The seed runs on every `make docker-run` against a database that persists, so every seed file must be safe to run again (for example `ON CONFLICT DO NOTHING`); one that is not makes the second `make docker-run` fail, and the APIs never start
 - [ ] The Done-when checks run as integration tests (testcontainers Postgres + `httptest.Server`, refresh interval 200 ms); full compose e2e arrives with `docker-compose.test.yml` in 2.1
 - [ ] OpenAPI: `X-API-Key` in `components.securitySchemes`; `401` and `403` on every operation
 
