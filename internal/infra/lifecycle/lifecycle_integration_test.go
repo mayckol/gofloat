@@ -23,6 +23,7 @@ import (
 	"github.com/mayckol/gofloat/internal/infra/logger"
 	"github.com/mayckol/gofloat/internal/infra/webserver"
 	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
+	"github.com/mayckol/gofloat/internal/infra/webserver/webservertest"
 )
 
 // hangGuard only keeps a broken run from hanging. It is not the stop-time requirement, which is the
@@ -88,6 +89,7 @@ func newAPI(t *testing.T, routes func(r chi.Router)) *api {
 		Server: webserver.New(webserver.Options{
 			Listener:       listener,
 			Routes:         routes,
+			Authenticator:  webservertest.AdminAuthenticator{},
 			RequestTimeout: 10 * time.Second,
 			MaxBodyBytes:   1 << 20,
 			MaxInFlight:    10,
