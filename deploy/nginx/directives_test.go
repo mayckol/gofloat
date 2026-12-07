@@ -5,11 +5,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/mayckol/gofloat/internal/entity"
 )
 
 // directive is one nginx directive as written in a config file. A block, such as a location,
@@ -48,6 +51,30 @@ func named(ds []directive, name string) []directive {
 // inBlock keeps the directives whose innermost block has this header.
 func inBlock(ds []directive, block string) []directive {
 	return slices.DeleteFunc(slices.Clone(ds), func(d directive) bool { return d.Block != block })
+}
+
+// A key that nginx does not match is neither rate-limited per key nor logged with its key_id.
+func TestGeneratedKeysMatchTheKeyIDMapRegex(t *testing.T) {
+	var pattern, value string
+	for _, d := range inBlock(loadDirectives(t), "map $http_x_api_key $key_id") {
+		if regex, isRegex := strings.CutPrefix(d.Name, "~"); isRegex {
+			require.Len(t, d.Args, 1, "map entry %q", d.Name)
+			pattern, value = regex, d.Args[0]
+		}
+	}
+	require.NotEmpty(t, pattern, "no regex entry in map $http_x_api_key $key_id")
+	require.Equal(t, "$2", value, "the map must give the key_id group")
+	keyRegex := regexp.MustCompile(pattern)
+
+	for _, env := range []string{"live", "test"} {
+		for range 100 {
+			key, parts, err := entity.GenerateKey(env)
+			require.NoError(t, err)
+			groups := keyRegex.FindStringSubmatch(key)
+			require.NotNil(t, groups, "generated key does not match %s", pattern)
+			require.Equal(t, parts.KeyID, groups[2], "the key_id nginx takes from a generated key")
+		}
+	}
 }
 
 // The characters that end a directive or open or close a block, and the ones that quote a word.
