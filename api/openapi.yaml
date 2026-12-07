@@ -4,4 +4,69 @@ info:
   version: 0.1.0
 servers:
   - url: /api/v1
+security:
+  - ApiKey: []
 paths: {}
+components:
+  securitySchemes:
+    ApiKey:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: >-
+        An API key in the format gf_<env>_<key_id>_<secret><checksum>. Every operation needs one.
+  responses:
+    Unauthorized:
+      description: >-
+        The API key is missing, malformed, unknown, expired or revoked. The answer is the same in
+        every case and reveals nothing about the key.
+      headers:
+        WWW-Authenticate:
+          description: The authentication scheme to use.
+          schema:
+            type: string
+            example: ApiKey realm="gofloat"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: about:blank
+            title: Unauthorized
+            status: 401
+            detail: Authentication is required.
+            code: auth.unauthenticated
+            request_id: 0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b
+    Forbidden:
+      description: The role of the API client does not allow this operation.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: about:blank
+            title: Forbidden
+            status: 403
+            detail: You are not allowed to do this.
+            code: auth.forbidden
+            request_id: 0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b
+  schemas:
+    Problem:
+      type: object
+      description: An RFC 9457 problem details body.
+      required: [type, title, status, detail, code, request_id]
+      properties:
+        type:
+          type: string
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        code:
+          type: string
+          description: A stable, machine-readable error code.
+        request_id:
+          type: string
+          description: The X-Request-ID of the request.
