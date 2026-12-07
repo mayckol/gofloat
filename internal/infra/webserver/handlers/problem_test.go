@@ -145,6 +145,45 @@ func assertKindHeadersAndLogs(t *testing.T, rec *httptest.ResponseRecorder, logs
 	assert.Len(t, errorLines(logs), wantLines)
 }
 
+// TestAuthWritersAnswerTheirProblemWithOnlyTheHeaderOfTheirStatus covers the writers the authentication
+// middleware answers with outside Handle: the 401 is the same as ErrUnauthenticated's, and the 503 asks to
+// retry without a challenge, so a client never takes a key that could not be checked for a bad one.
+func TestAuthWritersAnswerTheirProblemWithOnlyTheHeaderOfTheirStatus(t *testing.T) {
+	tests := []struct {
+		name         string
+		write        func(http.ResponseWriter)
+		wantStatus   int
+		wantTitle    string
+		wantCode     string
+		wantDetail   string
+		wantHeader   string
+		wantHeaderIs string
+	}{
+		{name: "unauthenticated challenges", write: handlers.WriteUnauthenticated, wantStatus: 401, wantTitle: "Unauthorized",
+			wantCode: "auth.unauthenticated", wantDetail: "Authentication is required.", wantHeader: "WWW-Authenticate", wantHeaderIs: `ApiKey realm="gofloat"`},
+		{name: "auth unavailable asks to retry", write: handlers.WriteAuthUnavailable, wantStatus: 503, wantTitle: "Service Unavailable",
+			wantCode: "auth.unavailable", wantDetail: "The service cannot check API keys right now. Retry the request.", wantHeader: "Retry-After", wantHeaderIs: "1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			rec.Header().Set("X-Request-ID", requestID)
+
+			tt.write(rec)
+
+			assert.Equal(t, tt.wantStatus, rec.Code)
+			assert.Equal(t, wantProblem(tt.wantStatus, tt.wantTitle, tt.wantCode, tt.wantDetail), problemBody(t, rec))
+			for _, name := range []string{"Retry-After", "WWW-Authenticate"} {
+				want := ""
+				if name == tt.wantHeader {
+					want = tt.wantHeaderIs
+				}
+				assert.Equal(t, want, rec.Header().Get(name), "%s must be set only where it belongs", name)
+			}
+		})
+	}
+}
+
 func TestHandleAnswersAnErrorThatWrapsTwoKindsTheSameWayEveryTime(t *testing.T) {
 	tests := []struct {
 		name       string
