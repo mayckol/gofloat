@@ -119,9 +119,11 @@ func Load(getenv func(name string) string) (Config, error) {
 	if cfg.HTTPMaxInFlight > int(cfg.DBMaxConns) {
 		return Config{}, errors.New("HTTP_MAX_IN_FLIGHT: must be at most DB_MAX_CONNS")
 	}
-	// A snapshot is at most one interval old after a good refresh, so a max age within it would flap readiness.
-	if cfg.AuthMaxSnapshotAge <= cfg.AuthRefreshInterval {
-		return Config{}, errors.New("AUTH_MAX_SNAPSHOT_AGE: must be greater than AUTH_REFRESH_INTERVAL")
+	// A reload starts at a tick and may take up to one interval before it is cut, so between two good
+	// reloads the snapshot ages up to two intervals; a third keeps a slow but healthy database from
+	// flapping readiness. Divided rather than multiplied, so a huge interval cannot overflow.
+	if cfg.AuthMaxSnapshotAge/3 < cfg.AuthRefreshInterval {
+		return Config{}, errors.New("AUTH_MAX_SNAPSHOT_AGE: must be at least 3 times AUTH_REFRESH_INTERVAL")
 	}
 	return cfg, nil
 }
