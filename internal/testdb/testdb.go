@@ -17,6 +17,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	dockercontainer "github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
@@ -83,14 +85,83 @@ func startServer(t *testing.T) string {
 		// Not t.Context(): the container outlives the test that starts it.
 		ctx, cancel := context.WithTimeout(context.Background(), bound)
 		defer cancel()
-		server.url, server.err = runContainer(ctx)
+		_, server.url, server.err = runContainer(ctx)
 	})
 	require.NoError(t, server.err, "the Postgres container did not start")
 	return server.url
 }
 
-func runContainer(ctx context.Context) (string, error) {
-	container, err := testcontainers.Run(ctx, Image,
+// Stoppable is a Postgres container of one test's own that the test stops and starts again to
+// cause an outage. Start brings it back on the same port with the same data, so URL stays valid.
+type Stoppable struct {
+	// URL is a DATABASE_URL for the container's postgres database, every embedded migration applied.
+	URL       string
+	container *testcontainers.DockerContainer
+}
+
+// NewStoppable starts a Postgres container for the calling test alone and applies the embedded
+// migrations to its public schema. The container is removed when the test ends.
+func NewStoppable(t *testing.T) *Stoppable {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), bound)
+	defer cancel()
+	// Docker gives a container a new ephemeral port each time it starts, so the port is fixed up front.
+	hostPort := freePort(t)
+	container, serverURL, err := runContainer(ctx, testcontainers.WithHostConfigModifier(func(hostConfig *dockercontainer.HostConfig) {
+		hostConfig.PortBindings = network.PortMap{network.MustParsePort("5432/tcp"): {{HostPort: hostPort}}}
+	}))
+	testcontainers.CleanupContainer(t, container)
+	require.NoError(t, err, "the Postgres container did not start")
+	_, err = database.Migrate(ctx, serverURL)
+	require.NoError(t, err)
+	return &Stoppable{URL: serverURL, container: container}
+}
+
+// Stop shuts Postgres down; connections to URL fail until Start.
+func (s *Stoppable) Stop(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), bound)
+	defer cancel()
+	require.NoError(t, s.container.Stop(ctx, nil), "the Postgres container did not stop")
+}
+
+// Start starts Postgres again and returns once it accepts connections on URL.
+func (s *Stoppable) Start(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), bound)
+	defer cancel()
+	require.NoError(t, s.container.Start(ctx), "the Postgres container did not start again")
+	// The wait strategy passes on the logs of the first start, and Postgres answers "starting up"
+	// for a moment after it listens, so readiness is a connection that succeeds.
+	require.NoError(t, acceptsConnections(ctx, s.URL), "Postgres does not accept connections after a restart")
+}
+
+func freePort(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", ":0")
+	require.NoError(t, err)
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	require.NoError(t, err)
+	require.NoError(t, listener.Close())
+	return port
+}
+
+func acceptsConnections(ctx context.Context, serverURL string) error {
+	for {
+		conn, err := pgx.Connect(ctx, serverURL)
+		if err == nil {
+			return conn.Close(ctx)
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+func runContainer(ctx context.Context, options ...testcontainers.ContainerCustomizer) (*testcontainers.DockerContainer, string, error) {
+	options = append([]testcontainers.ContainerCustomizer{
 		testcontainers.WithEnv(map[string]string{"POSTGRES_PASSWORD": "postgres"}),
 		testcontainers.WithExposedPorts("5432/tcp"),
 		// The image starts Postgres once to initialise the data folder, stops it, then starts it for good.
@@ -98,19 +169,20 @@ func runContainer(ctx context.Context) (string, error) {
 			wait.ForLog("database system is ready to accept connections").WithOccurrence(2),
 			wait.ForListeningPort("5432/tcp"),
 		),
-	)
+	}, options...)
+	container, err := testcontainers.Run(ctx, Image, options...)
 	if err != nil {
-		return "", err
+		return container, "", err
 	}
 	host, err := container.Host(ctx)
 	if err != nil {
-		return "", err
+		return container, "", err
 	}
 	port, err := container.MappedPort(ctx, "5432/tcp")
 	if err != nil {
-		return "", err
+		return container, "", err
 	}
-	return "postgres://postgres:postgres@" + net.JoinHostPort(host, port.Port()) + "/postgres?sslmode=disable", nil
+	return container, "postgres://postgres:postgres@" + net.JoinHostPort(host, port.Port()) + "/postgres?sslmode=disable", nil
 }
 
 // run executes sql on a connection of its own. It uses its own context because cleanups run after
