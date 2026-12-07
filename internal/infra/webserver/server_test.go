@@ -158,7 +158,7 @@ func keysOf(set attribute.Set) []string {
 
 func labelValue(set attribute.Set, key string) string {
 	value, _ := set.Value(attribute.Key(key))
-	return value.Emit()
+	return value.String()
 }
 
 // onlySpan returns the one span the recorder ended.
@@ -172,7 +172,7 @@ func onlySpan(t *testing.T, recorder *tracetest.SpanRecorder) sdktrace.ReadOnlyS
 func spanAttribute(span sdktrace.ReadOnlySpan, key string) string {
 	for _, kv := range span.Attributes() {
 		if string(kv.Key) == key {
-			return kv.Value.Emit()
+			return kv.Value.String()
 		}
 	}
 	return ""

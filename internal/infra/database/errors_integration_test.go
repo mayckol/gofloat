@@ -87,7 +87,7 @@ func TestTranslateErrorMapsRealPostgresErrors(t *testing.T) {
 			got := database.TranslateError(original)
 
 			for _, repositoryErr := range repositoryErrors {
-				assert.Equal(t, repositoryErr == tt.want, errors.Is(got, repositoryErr),
+				assert.Equal(t, errors.Is(tt.want, repositoryErr), errors.Is(got, repositoryErr),
 					"errors.Is(%v, %v)", got, repositoryErr)
 			}
 			if tt.want == nil {

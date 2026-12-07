@@ -18,7 +18,7 @@ import (
 func TestMetricsServerServesOnlyTheScrapeAndStopsCleanly(t *testing.T) {
 	tel, err := telemetry.Setup("worker", "", zap.NewNop())
 	require.NoError(t, err)
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	srv := telemetry.NewMetricsServer(listener, tel.MetricsHandler())
 	served := make(chan error, 1)
@@ -49,8 +49,8 @@ func get(t *testing.T, url string) (status int, contentType, body string) {
 	require.NoError(t, err)
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
-	defer resp.Body.Close()
 	raw, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
 	return resp.StatusCode, resp.Header.Get("Content-Type"), string(raw)
 }

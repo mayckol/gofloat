@@ -89,7 +89,7 @@ func TestPoolRecordsQueriesAsChildSpansWithoutTheirArguments(t *testing.T) {
 			queries = append(queries, span)
 		}
 		for _, kv := range span.Attributes() {
-			assert.NotContains(t, kv.Value.Emit(), secret, "span %q attribute %s holds the query argument", span.Name(), kv.Key)
+			assert.NotContains(t, kv.Value.String(), secret, "span %q attribute %s holds the query argument", span.Name(), kv.Key)
 		}
 	}
 	require.Len(t, queries, 1, "child spans of the request with statement SELECT $1::text")
@@ -99,7 +99,7 @@ func TestPoolRecordsQueriesAsChildSpansWithoutTheirArguments(t *testing.T) {
 func attributeValue(span sdktrace.ReadOnlySpan, key attribute.Key) string {
 	for _, kv := range span.Attributes() {
 		if kv.Key == key {
-			return kv.Value.Emit()
+			return kv.Value.String()
 		}
 	}
 	return ""
@@ -109,7 +109,7 @@ func attributeValue(span sdktrace.ReadOnlySpan, key attribute.Key) string {
 // handed out and that the test released.
 func closedLoopbackAddress(t *testing.T) string {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	address := listener.Addr().String()
 	require.NoError(t, listener.Close())
