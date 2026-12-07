@@ -102,6 +102,10 @@ func (s *APIAccess) CreateKey(ctx context.Context, req NewKey) (string, database
 		CreatedAt:  now,
 		ExpiresAt:  now.Add(ttl),
 	})
+	// Clients are never deleted, so the client found above was disabled since.
+	if errors.Is(err, database.ErrNotFound) {
+		return "", database.APIKey{}, clientDisabled(req.ClientName)
+	}
 	if err != nil {
 		return "", database.APIKey{}, err
 	}
@@ -117,9 +121,13 @@ func (s *APIAccess) activeClient(ctx context.Context, name string) (database.API
 		return database.APIClient{}, err
 	}
 	if client.DisabledAt != nil {
-		return database.APIClient{}, fmt.Errorf("%w: client %q is disabled", apperr.ErrConflict, name)
+		return database.APIClient{}, clientDisabled(name)
 	}
 	return client, nil
+}
+
+func clientDisabled(name string) error {
+	return fmt.Errorf("%w: client %q is disabled", apperr.ErrConflict, name)
 }
 
 // RevokeKey revokes the key keyID on behalf of by. revokedNow is false when it was already
