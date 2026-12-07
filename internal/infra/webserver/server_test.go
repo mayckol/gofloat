@@ -13,8 +13,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
@@ -22,6 +20,7 @@ import (
 	"github.com/mayckol/gofloat/internal/infra/logger"
 	"github.com/mayckol/gofloat/internal/infra/webserver"
 	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
+	"github.com/mayckol/gofloat/internal/infra/webserver/webservertest"
 )
 
 // testOptions are limits no test reaches by accident; a test lowers the one it checks.
@@ -247,27 +246,6 @@ func TestProbesAnswerThroughTheRouter(t *testing.T) {
 	}
 }
 
-// rejectedCounts returns the http.rejected count of every reason the reader has seen.
-func rejectedCounts(t *testing.T, reader *sdkmetric.ManualReader) map[string]int64 {
-	t.Helper()
-	var rm metricdata.ResourceMetrics
-	require.NoError(t, reader.Collect(context.Background(), &rm))
-	counts := map[string]int64{}
-	for _, sm := range rm.ScopeMetrics {
-		for _, m := range sm.Metrics {
-			sum, ok := m.Data.(metricdata.Sum[int64])
-			if m.Name != "http.rejected" || !ok {
-				continue
-			}
-			for _, p := range sum.DataPoints {
-				reason, _ := p.Attributes.Value("reason")
-				counts[reason.AsString()] = p.Value
-			}
-		}
-	}
-	return counts
-}
-
 func TestNewExportsBothRejectionSeriesAtZeroAndCountsTheRejectionsOfTheAPIRoutes(t *testing.T) {
 	tests := []struct {
 		name string
@@ -301,7 +279,7 @@ func TestNewExportsBothRejectionSeriesAtZeroAndCountsTheRejectionsOfTheAPIRoutes
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			block := newBlocker(t)
-			reader := sdkmetric.NewManualReader()
+			provider, reader := webservertest.NewMeterProvider()
 			opts := testOptions(func(r chi.Router) {
 				r.Get("/block", block.route)
 				r.Get("/wait", handlers.Handle(func(_ http.ResponseWriter, r *http.Request) error {
@@ -311,12 +289,12 @@ func TestNewExportsBothRejectionSeriesAtZeroAndCountsTheRejectionsOfTheAPIRoutes
 			})
 			opts.MaxInFlight = 1
 			opts.RequestTimeout = 10 * time.Millisecond
-			opts.MeterProvider = sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+			opts.MeterProvider = provider
 			srv := webserver.New(opts)
 
 			tt.send(t, srv, block)
 
-			assert.Equal(t, tt.want, rejectedCounts(t, reader))
+			assert.Equal(t, tt.want, webservertest.RejectedCounts(t, reader))
 		})
 	}
 }

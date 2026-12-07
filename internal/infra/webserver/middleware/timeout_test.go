@@ -14,6 +14,7 @@ import (
 
 	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
 	"github.com/mayckol/gofloat/internal/infra/webserver/middleware"
+	"github.com/mayckol/gofloat/internal/infra/webserver/webservertest"
 	"github.com/mayckol/gofloat/pkg/apperr"
 )
 
@@ -76,13 +77,13 @@ func TestTimeoutAnswersThroughHandleOnlyWhenTheDeadlinePassed(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				ctx, reader := withRejectedCounter()
+				ctx, reader := webservertest.WithRejectedCounter()
 				h := middleware.Timeout(timeoutWindow)(handlers.Handle(tt.fn))
 
 				rec := timeoutGet(ctx, h, "/api/v1/vessels")
 
 				assert.Equal(t, tt.wantStatus, rec.Code)
-				assert.Equal(t, map[string]int64{"server.overloaded": 0, "request.timeout": tt.wantTimeouts}, rejectedCounts(t, reader))
+				assert.Equal(t, map[string]int64{"server.overloaded": 0, "request.timeout": tt.wantTimeouts}, webservertest.RejectedCounts(t, reader))
 				if tt.wantCode == "" {
 					assert.Equal(t, "done", rec.Body.String())
 					return
@@ -96,7 +97,7 @@ func TestTimeoutAnswersThroughHandleOnlyWhenTheDeadlinePassed(t *testing.T) {
 
 func TestTimeoutGivesEachRequestAFreshWindow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		ctx, reader := withRejectedCounter()
+		ctx, reader := webservertest.WithRejectedCounter()
 		h := middleware.Timeout(timeoutWindow)(handlers.Handle(func(w http.ResponseWriter, r *http.Request) error {
 			if r.URL.Path == "/slow" {
 				return waitForContext(w, r)
@@ -110,7 +111,7 @@ func TestTimeoutGivesEachRequestAFreshWindow(t *testing.T) {
 		next := timeoutGet(ctx, h, "/fast")
 
 		assert.Equal(t, http.StatusOK, next.Code)
-		assert.Equal(t, map[string]int64{"server.overloaded": 0, "request.timeout": 1}, rejectedCounts(t, reader),
+		assert.Equal(t, map[string]int64{"server.overloaded": 0, "request.timeout": 1}, webservertest.RejectedCounts(t, reader),
 			"only the slow request is counted")
 	})
 }
