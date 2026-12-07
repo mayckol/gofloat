@@ -48,7 +48,8 @@ func New(t *testing.T) (*pgxpool.Pool, string) {
 	t.Cleanup(func() { run(t, serverURL, "DROP SCHEMA "+schema+" CASCADE") })
 
 	schemaURL := withSearchPath(t, serverURL, schema)
-	require.NoError(t, database.Migrate(t.Context(), schemaURL))
+	_, err := database.Migrate(t.Context(), schemaURL)
+	require.NoError(t, err)
 	pool, err := pgxpool.New(t.Context(), schemaURL)
 	require.NoError(t, err)
 	// Registered after the drop, so it runs before it: cleanups run last in, first out.
