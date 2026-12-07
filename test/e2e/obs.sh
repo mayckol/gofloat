@@ -104,7 +104,7 @@ tc17_request_logged_with_trace() {
   path="/api/v1/obs-$(random_alnum 12)"
   status=$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' -H "X-Request-ID: $request_id" "$BASE$path") \
     || fail "GET $path through nginx" "curl exit code $?" "an answer"
-  expect_eq "status of GET $path (no such route)" "$status" 404
+  expect_eq "status of GET $path with no key (an unknown /api/v1 path)" "$status" 401
   poll 5 0.25 api_trace_id "$request_id" \
     || fail "api-1 and api-2 logs" "no access line with request_id $request_id and a trace_id" "one"
   [[ $TRACE_ID =~ ^[0-9a-f]{32}$ ]] || fail "trace_id of the access line" "\"$TRACE_ID\"" "32 lowercase hex characters"
