@@ -29,6 +29,7 @@ MIGRATE ?= go run -tags postgres github.com/golang-migrate/migrate/v4/cmd/migrat
 .PHONY: build run lint fmt mocks sqlc \
 	test test-unit test-integration test-e2e cover \
 	migrate-up migrate-down migrate-new seed \
+	client-create client-disable key-create key-revoke \
 	deps-up docker-run docker-run-obs docker-down
 
 build:
@@ -74,6 +75,25 @@ migrate-down:
 migrate-new:
 	@test -n "$(name)" || { echo "usage: make migrate-new name=<migration_name>" >&2; exit 1; }
 	$(MIGRATE) create -ext sql -dir internal/infra/database/migrations -seq "$(name)"
+
+# API clients and keys, run in api-1 next to the live server. -T gives the command no terminal, so
+# its stderr stays apart from stdout, and the recipes are not echoed: the only stdout line of
+# key-create is the key, also from a script.
+client-create:
+	@test -n "$(name)" && test -n "$(role)" || { echo "usage: make client-create name=<name> role=<role>" >&2; exit 1; }
+	@docker compose exec -T api-1 /api client create --name "$(name)" --role "$(role)"
+
+client-disable:
+	@test -n "$(name)" && test -n "$(by)" || { echo "usage: make client-disable name=<name> by=<person>" >&2; exit 1; }
+	@docker compose exec -T api-1 /api client disable --name "$(name)" --by "$(by)"
+
+key-create:
+	@test -n "$(client)" || { echo "usage: make key-create client=<name> [ttl=<duration>] [env=live|test]" >&2; exit 1; }
+	@docker compose exec -T api-1 /api key create --client "$(client)" $(if $(ttl),--ttl "$(ttl)") $(if $(env),--env "$(env)")
+
+key-revoke:
+	@test -n "$(key_id)" && test -n "$(by)" || { echo "usage: make key-revoke key_id=<key_id> by=<person>" >&2; exit 1; }
+	@docker compose exec -T api-1 /api key revoke "$(key_id)" --by "$(by)"
 
 # The seed service runs psql in its container, after migrate (its dependency), so the host needs no psql.
 # The build comes first: migrate then runs the migrations of the checked-out code, never an old
