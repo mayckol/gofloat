@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"os"
 	"os/signal"
@@ -20,16 +19,34 @@ import (
 	"github.com/mayckol/gofloat/internal/infra/webserver"
 )
 
+// commands run the binary's subcommands, by their first word, on every argument.
+var commands = map[string]func(args []string){
+	"healthcheck": withoutArguments(runHealthcheck),
+	"migrate":     withoutArguments(runMigrate),
+	"client":      runAccess,
+	"key":         runAccess,
+}
+
 func main() {
-	switch args := os.Args[1:]; {
-	case len(args) == 0:
+	args := os.Args[1:]
+	if len(args) == 0 {
 		runAPI()
-	case len(args) == 1 && args[0] == "healthcheck":
-		runHealthcheck()
-	case len(args) == 1 && args[0] == "migrate":
-		runMigrate()
-	default:
-		fail("unknown command", fmt.Errorf("arguments %q: the commands are healthcheck and migrate", args))
+		return
+	}
+	run, known := commands[args[0]]
+	if !known {
+		failUnknownCommand(args)
+	}
+	run(args)
+}
+
+// withoutArguments runs run when the command word is the only argument.
+func withoutArguments(run func()) func(args []string) {
+	return func(args []string) {
+		if len(args) != 1 {
+			failUnknownCommand(args)
+		}
+		run()
 	}
 }
 
