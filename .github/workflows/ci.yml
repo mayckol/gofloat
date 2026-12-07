@@ -26,6 +26,16 @@ jobs:
         run: go mod tidy -diff
       - name: golangci-lint (version pinned in the Makefile)
         run: make lint
+      # The runner has no sqlc: make sqlc runs the pinned version through go run.
+      - name: Generated sqlc code is up to date
+        run: |
+          make sqlc
+          changes=$(git status --porcelain)
+          if [ -n "$changes" ]; then
+            echo "make sqlc changed the working tree; run make sqlc and commit the result:"
+            echo "$changes"
+            exit 1
+          fi
 
   test:
     name: Test

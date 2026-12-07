@@ -18,6 +18,9 @@ LOAD_ENV = if [ -f .env ]; then \
 # To use another binary: make lint GOLANGCI_LINT=golangci-lint
 GOLANGCI_LINT ?= go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 
+# Pinned like golangci-lint, so `make sqlc` needs no sqlc on the host and generates the same code everywhere.
+SQLC ?= go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1
+
 .PHONY: build run lint fmt mocks sqlc \
 	test test-unit test-integration test-e2e cover \
 	migrate-up migrate-down migrate-new seed \
@@ -39,7 +42,7 @@ mocks:
 	go generate ./...
 
 sqlc:
-	sqlc generate
+	$(SQLC) generate
 
 # test-integration also runs the untagged tests, so it already covers unit + integration in one run.
 test: test-integration
