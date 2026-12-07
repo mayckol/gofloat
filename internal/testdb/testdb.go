@@ -32,7 +32,8 @@ const Image = "postgres:18.6-alpine"
 const bound = 2 * time.Minute
 
 // server is the package's one container. The first call to New starts it; Ryuk, the reaper
-// testcontainers starts next to it, removes it once the test binary exits.
+// testcontainers starts next to it, removes it 10-15 s after the test binary exits, so a check for
+// leftover containers must poll for about 20 s.
 var server struct {
 	once sync.Once
 	url  string
