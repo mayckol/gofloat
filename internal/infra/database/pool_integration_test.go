@@ -10,6 +10,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/mayckol/gofloat/internal/infra/database"
 	"github.com/mayckol/gofloat/internal/testdb"
@@ -59,6 +62,47 @@ func TestNewPoolRejectsAnInvalidURLWithoutThePassword(t *testing.T) {
 
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), password)
+}
+
+// A query run under a request's span shows in its trace, but its argument values, possibly
+// secrets, never reach an exported span.
+func TestPoolRecordsQueriesAsChildSpansWithoutTheirArguments(t *testing.T) {
+	_, databaseURL := testdb.New(t)
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	pool, err := database.NewPool(database.PoolOptions{URL: databaseURL, MaxConns: 2, ConnectTimeout: 4 * time.Second, TracerProvider: provider})
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	secret := "pw-" + rand.Text()
+
+	ctx, parent := provider.Tracer("test").Start(t.Context(), "request")
+	var echoed string
+	require.NoError(t, pool.QueryRow(ctx, "SELECT $1::text", secret).Scan(&echoed))
+	parent.End()
+	require.Equal(t, secret, echoed)
+
+	// The query span is the request span's child; the prepare span under it carries the statement too.
+	var queries []sdktrace.ReadOnlySpan
+	for _, span := range recorder.Ended() {
+		isRequestChild := span.Parent().SpanID() == parent.SpanContext().SpanID()
+		if isRequestChild && attributeValue(span, "db.query.text") == "SELECT $1::text" {
+			queries = append(queries, span)
+		}
+		for _, kv := range span.Attributes() {
+			assert.NotContains(t, kv.Value.Emit(), secret, "span %q attribute %s holds the query argument", span.Name(), kv.Key)
+		}
+	}
+	require.Len(t, queries, 1, "child spans of the request with statement SELECT $1::text")
+	assert.Equal(t, parent.SpanContext().TraceID(), queries[0].SpanContext().TraceID(), "trace of the query span")
+}
+
+func attributeValue(span sdktrace.ReadOnlySpan, key attribute.Key) string {
+	for _, kv := range span.Attributes() {
+		if kv.Key == key {
+			return kv.Value.Emit()
+		}
+	}
+	return ""
 }
 
 // closedLoopbackAddress returns a loopback address where nothing listens: a port the kernel just

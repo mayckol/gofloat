@@ -6,6 +6,7 @@ tool go.uber.org/mock/mockgen
 
 require (
 	github.com/Oudwins/zog v0.23.0
+	github.com/exaring/otelpgx v0.14.0
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/go-logr/logr v1.4.4
 	github.com/golang-migrate/migrate/v4 v4.20.1

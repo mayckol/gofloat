@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/exaring/otelpgx"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // PoolOptions are the connection settings of the pool, read from env by the caller.
@@ -17,6 +19,9 @@ type PoolOptions struct {
 	ConnectTimeout  time.Duration
 	MaxConnLifetime time.Duration
 	MaxConnIdleTime time.Duration
+	// TracerProvider records a span per query, child of the span in the query's context. Nil uses
+	// the global provider.
+	TracerProvider trace.TracerProvider
 }
 
 // NewPool builds a pool that opens its first connection on first use, so the process starts while
@@ -31,6 +36,8 @@ func NewPool(opts PoolOptions) (*pgxpool.Pool, error) {
 	config.ConnConfig.ConnectTimeout = opts.ConnectTimeout
 	config.MaxConnLifetime = opts.MaxConnLifetime
 	config.MaxConnIdleTime = opts.MaxConnIdleTime
+	// Query parameters stay out of the spans: argument values may be secrets.
+	config.ConnConfig.Tracer = otelpgx.NewTracer(otelpgx.WithTracerProvider(opts.TracerProvider))
 	// With MinConns at 0, the pool connects on the first Acquire, never here.
 	pool, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
