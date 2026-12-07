@@ -7,6 +7,7 @@ import (
 	"os/signal"
 	"strconv"
 	"syscall"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.uber.org/zap"
@@ -17,6 +18,7 @@ import (
 	"github.com/mayckol/gofloat/internal/infra/logger"
 	"github.com/mayckol/gofloat/internal/infra/telemetry"
 	"github.com/mayckol/gofloat/internal/infra/webserver"
+	"github.com/mayckol/gofloat/internal/infra/webserver/middleware"
 )
 
 // commands run the binary's subcommands, by their first word, on every argument.
@@ -73,11 +75,22 @@ func runAPI() {
 		pool.Close()
 		return nil
 	})
+	keys := database.NewKeySnapshot(database.NewAPIAccessRepository(pool), database.KeySnapshotOptions{
+		Interval:      cfg.AuthRefreshInterval,
+		MaxAge:        cfg.AuthMaxSnapshotAge,
+		MeterProvider: tel.MeterProvider(),
+		Logger:        log,
+	})
+	lc.AddTask("auth keys", keys.Run)
+	// Registered after postgres, so the last uses are written before the pool closes.
+	lc.AddCloser("last used", keys.FlushLastUsed)
 	readiness := &webserver.Readiness{}
 	readiness.Register("postgres", database.PingCheck(pool))
+	readiness.Register("auth_keys", keys.ReadyCheck)
 	lc.AddServer(webserver.New(webserver.Options{
 		Listener:       listener,
 		Readiness:      readiness,
+		Authenticator:  middleware.NewAPIKeyAuthenticator(keys, time.Now),
 		RequestTimeout: cfg.HTTPRequestTimeout,
 		MaxBodyBytes:   cfg.HTTPMaxBodyBytes,
 		MaxInFlight:    cfg.HTTPMaxInFlight,

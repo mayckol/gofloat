@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +29,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/mayckol/gofloat/internal/entity"
+	"github.com/mayckol/gofloat/internal/infra/database"
+	"github.com/mayckol/gofloat/internal/service"
 	"github.com/mayckol/gofloat/internal/testbin"
 	"github.com/mayckol/gofloat/internal/testdb"
 )
@@ -205,7 +209,7 @@ func TestAPIExportsTheTraceOfTheAccessLineToTheCollectorOnSIGTERM(t *testing.T) 
 	_, stderr, exitCode := p.Wait(testbin.Bound)
 
 	assert.Equal(t, 0, exitCode, "stderr: %s", stderr)
-	assert.Equal(t, http.StatusNotFound, status)
+	assert.Equal(t, http.StatusUnauthorized, status, "a keyless unknown /api/v1 path must not reveal a 404")
 	require.Equal(t, path, access["path"])
 	traceIDHex, isString := access["trace_id"].(string)
 	require.True(t, isString, "the access line has no trace_id: %v", access)
@@ -224,6 +228,7 @@ func TestAPIExportsTheTraceOfTheAccessLineToTheCollectorOnSIGTERM(t *testing.T) 
 }
 
 // An unreachable collector must stay quiet: debug lines only, nothing on stderr, and a clean stop.
+// Postgres answers, so the key loader has no reason to warn either.
 func TestAPIStopsCleanlyAndQuietlyWhenTheCollectorIsUnreachable(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -236,9 +241,10 @@ func TestAPIStopsCleanlyAndQuietlyWhenTheCollectorIsUnreachable(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			_, databaseURL := testdb.New(t)
 			port := testbin.FreePort(t)
-			env := withDatabase(t, "HTTP_PORT="+strconv.Itoa(port), freeMetricsPort(t), "LOG_LEVEL=debug",
-				"OTEL_EXPORTER_OTLP_ENDPOINT="+tt.endpoint(t))
+			env := []string{"HTTP_PORT=" + strconv.Itoa(port), freeMetricsPort(t), "LOG_LEVEL=debug",
+				"OTEL_EXPORTER_OTLP_ENDPOINT=" + tt.endpoint(t), "DATABASE_URL=" + databaseURL}
 			p := testbin.StartBinary(t, apiPkg, t.TempDir(), env)
 			p.WaitForLog("starting", testbin.Bound)
 
@@ -303,45 +309,114 @@ func TestAnUnknownArgumentExitsOneWithOneJSONLineNamingEveryCommand(t *testing.T
 	assert.Contains(t, line["error"], "migrate")
 }
 
-func TestReadyzAnswersReadyWhilePostgresAnswers(t *testing.T) {
+// The keys load beside the server, so /readyz turns ready once the first load is done.
+func TestReadyzTurnsReadyOnceTheKeysHaveLoadedWhilePostgresAnswers(t *testing.T) {
 	_, databaseURL := testdb.New(t)
 	port := testbin.FreePort(t)
 	p := testbin.StartBinary(t, apiPkg, t.TempDir(), []string{"HTTP_PORT=" + strconv.Itoa(port), freeMetricsPort(t), "DATABASE_URL=" + databaseURL})
 	p.WaitForLog("starting", testbin.Bound)
 
-	status, body := get(t, port, "/readyz")
+	var last reply
+	assert.Eventually(t, func() bool {
+		last, _ = send(t.Context(), port, "/readyz", "")
+		return last.status == http.StatusOK
+	}, 10*time.Second, 50*time.Millisecond, "/readyz never turned ready; last status %d, body %s", last.status, last.body)
 
-	assert.Equal(t, http.StatusOK, status)
-	assert.JSONEq(t, `{"status":"ready"}`, body)
+	assert.JSONEq(t, `{"status":"ready"}`, last.body)
 }
 
-// The api must start, stay alive and name the failing check while Postgres is down, and the
-// warning it logs must not carry the password of DATABASE_URL.
+// TC-32: the api must start, stay alive and name both failing checks while Postgres is down, and
+// the warnings it logs must not carry the password of DATABASE_URL. With no key list loaded, a
+// well-formed key is told to retry, while a missing key or a bad checksum is still refused.
 func TestAPIStartsWhilePostgresIsDownAndReadyzNamesItWithoutLeakingThePassword(t *testing.T) {
 	password := "pw-" + rand.Text()
 	port := testbin.FreePort(t)
 	env := []string{"HTTP_PORT=" + strconv.Itoa(port), freeMetricsPort(t), "DATABASE_URL=" + closedDatabaseURL(t, password)}
 	p := testbin.StartBinary(t, apiPkg, t.TempDir(), env)
 	p.WaitForLog("starting", testbin.Bound)
+	key, _, err := entity.GenerateKey("live")
+	require.NoError(t, err)
 
 	livezStatus, _ := getLivez(t, port)
 	asked := time.Now()
 	status, body := get(t, port, "/readyz")
 	took := time.Since(asked)
 	warning := p.WaitForLog("readiness check failed", testbin.Bound)
+	keyless := getWithKey(t, port, "/api/v1/vessels", "")
+	wellFormed := getWithKey(t, port, "/api/v1/vessels", key)
+	badChecksum := getWithKey(t, port, "/api/v1/vessels", withWrongChecksum(key))
 	p.Signal(syscall.SIGTERM)
 	stdout, stderr, _ := p.Wait(testbin.Bound)
 
 	assert.Equal(t, http.StatusOK, livezStatus, "/livez must not depend on the database")
 	assert.Equal(t, http.StatusServiceUnavailable, status, "/readyz body: %s", body)
-	var problem map[string]any
-	require.NoError(t, json.Unmarshal([]byte(body), &problem), "/readyz body: %s", body)
-	assert.Equal(t, "server.not_ready", problem["code"])
-	assert.Equal(t, "Not ready: postgres.", problem["detail"])
+	assert.Equal(t, "server.not_ready", problemCode(t, body))
+	assert.Contains(t, body, `"detail":"Not ready: postgres, auth_keys."`)
 	assert.Less(t, took, 3*time.Second, "/readyz must answer within its 2 s window")
 	assert.Equal(t, "postgres", warning["check"])
+	for name, got := range map[string]reply{"keyless": keyless, "bad checksum": badChecksum} {
+		assert.Equal(t, http.StatusUnauthorized, got.status, "%s: body %s", name, got.body)
+		assert.Equal(t, "auth.unauthenticated", problemCode(t, got.body), name)
+		assert.Equal(t, `ApiKey realm="gofloat"`, got.header.Get("WWW-Authenticate"), name)
+	}
+	assert.Equal(t, http.StatusServiceUnavailable, wellFormed.status, "well-formed key: body %s", wellFormed.body)
+	assert.Equal(t, "auth.unavailable", problemCode(t, wellFormed.body))
+	assert.Equal(t, "1", wellFormed.header.Get("Retry-After"))
+	assert.Empty(t, wellFormed.header.Get("WWW-Authenticate"))
 	assert.NotContains(t, stdout, password)
 	assert.NotContains(t, stderr, password)
+}
+
+// TC-37: the last use of a key is pending when Postgres goes away. The final write fails within its
+// own limit and is logged once, and the stop stays clean: exit 0, nothing on stderr, and the span of
+// the request still reaches the collector.
+func TestAPIStopsCleanlyWhenTheFinalLastUsedWriteFails(t *testing.T) {
+	postgres := testdb.NewStoppable(t)
+	key := issueAdminKey(t, postgres.URL)
+	secret := strings.Split(key, "_")[3]
+	collector := newCollector(t)
+	port := testbin.FreePort(t)
+	env := []string{"HTTP_PORT=" + strconv.Itoa(port), freeMetricsPort(t), "DATABASE_URL=" + postgres.URL,
+		"AUTH_REFRESH_INTERVAL=1m", "OTEL_EXPORTER_OTLP_ENDPOINT=" + collector.url}
+	p := testbin.StartBinary(t, apiPkg, t.TempDir(), env)
+	p.WaitForLog("starting", testbin.Bound)
+
+	// Until the first load, a well-formed key gets 503; the first answer after it records the use.
+	var last reply
+	require.Eventually(t, func() bool {
+		last, _ = send(t.Context(), port, "/api/v1/final-write", key)
+		return last.status != 0 && last.status != http.StatusServiceUnavailable
+	}, 10*time.Second, 50*time.Millisecond, "the key was never judged; last status %d", last.status)
+	postgres.Stop(t)
+	p.Signal(syscall.SIGTERM)
+	stdout, stderr, exitCode := p.Wait(testbin.Bound)
+
+	assert.Equal(t, 0, exitCode)
+	assert.Empty(t, stderr)
+	assert.Equal(t, http.StatusNotFound, last.status, "an authenticated caller gets the 404 of the unknown path; body %s", last.body)
+	assert.NotContains(t, stdout, secret)
+	lines := jsonLines(t, stdout)
+	var warnings []map[string]any
+	var access map[string]any
+	for _, line := range lines {
+		if line["level"] == "warn" {
+			warnings = append(warnings, line)
+		}
+		if line["msg"] == "request" && line["status"] == float64(http.StatusNotFound) {
+			access = line
+		}
+	}
+	require.Len(t, warnings, 1, "stdout: %s", stdout)
+	assert.Equal(t, "final last_used_at write failed", warnings[0]["msg"])
+	assert.Equal(t, float64(1), warnings[0]["lost"])
+	assert.Equal(t, "stopped", lines[len(lines)-1]["msg"], "stopped must be the last line")
+	require.NotNil(t, access, "no access line of the authenticated request")
+	traceIDHex, isString := access["trace_id"].(string)
+	require.True(t, isString, "the access line has no trace_id: %v", access)
+	traceID, err := hex.DecodeString(traceIDHex)
+	require.NoError(t, err)
+	assert.True(t, slices.ContainsFunc(collector.received(), func(e export) bool { return bytes.Contains(e.body, traceID) }),
+		"the collector did not get the span of trace %s", access["trace_id"])
 }
 
 func TestMigrateBringsAFreshDatabaseToTheLatestEmbeddedVersionAndARerunChangesNothing(t *testing.T) {
@@ -484,6 +559,74 @@ func get(t *testing.T, port int, path string) (status int, body string) {
 	content, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 	return resp.StatusCode, string(content)
+}
+
+// reply is what the api answered to one request.
+type reply struct {
+	status int
+	header http.Header
+	body   string
+}
+
+// send sends GET path to the api at port, with key in X-API-Key unless key is empty. It returns an
+// error instead of failing the test, so it can run inside require.Eventually.
+func send(ctx context.Context, port int, path, key string) (reply, error) {
+	ctx, cancel := context.WithTimeout(ctx, testbin.Bound)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+path, nil)
+	if err != nil {
+		return reply{}, err
+	}
+	if key != "" {
+		req.Header.Set("X-API-Key", key)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return reply{}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	content, err := io.ReadAll(resp.Body)
+	return reply{status: resp.StatusCode, header: resp.Header, body: string(content)}, err
+}
+
+// getWithKey is send that fails the test on a transport error.
+func getWithKey(t *testing.T, port int, path, key string) reply {
+	t.Helper()
+	got, err := send(t.Context(), port, path, key)
+	require.NoError(t, err)
+	return got
+}
+
+// withWrongChecksum changes the last character of key, which belongs to its checksum.
+func withWrongChecksum(key string) string {
+	last := "0"
+	if strings.HasSuffix(key, "0") {
+		last = "1"
+	}
+	return key[:len(key)-1] + last
+}
+
+// problemCode returns the code of a problem body.
+func problemCode(t *testing.T, body string) string {
+	t.Helper()
+	var problem struct {
+		Code string `json:"code"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &problem), "body is not a problem: %s", body)
+	return problem.Code
+}
+
+// issueAdminKey creates an admin client on databaseURL and returns a live key issued to it.
+func issueAdminKey(t *testing.T, databaseURL string) string {
+	t.Helper()
+	pool, err := pgxpool.New(t.Context(), databaseURL)
+	require.NoError(t, err)
+	defer pool.Close()
+	createClient(t, pool, "final-write")
+	key, _, err := service.NewAPIAccess(database.NewAPIAccessRepository(pool)).CreateKey(t.Context(),
+		service.NewKey{ClientName: "final-write", Env: "live"})
+	require.NoError(t, err)
+	return key
 }
 
 // scrape returns the status, the content type and the body of GET /metrics at port.
