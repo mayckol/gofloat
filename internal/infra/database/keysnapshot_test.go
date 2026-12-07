@@ -323,8 +323,8 @@ func TestKeySnapshotWritesUsesInOneBatchPerTickAndKeepsAFailedBatch(t *testing.T
 }
 
 // A query stuck on a dead connection never returns on its own. Each one is cut at the interval:
-// the tick at 10 s hangs in the reload until 20 s and in the write until 30 s, and the next tick
-// reloads the keys and writes the kept use.
+// at the 10 s tick the reload and the write both hang until 20 s. The write runs apart from the
+// reloads, so the 20 s tick reloads the keys at once and writes the kept use.
 func TestKeySnapshotCutsAHungQueryAtTheIntervalAndRetriesAtTheNextTick(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		core, logs := observer.New(zapcore.WarnLevel)
@@ -348,11 +348,13 @@ func TestKeySnapshotCutsAHungQueryAtTheIntervalAndRetriesAtTheNextTick(t *testin
 			return ctx.Err()
 		})
 
-		time.Sleep(40 * time.Second)
+		time.Sleep(20 * time.Second)
 		synctest.Wait()
+		assert.True(t, found(t, s, "New000000001"), "new key at the tick after the hung one")
+		assert.False(t, found(t, s, "Old000000001"), "old key at the tick after the hung one")
 
-		assert.True(t, found(t, s, "New000000001"), "new key after the hung tick")
-		assert.False(t, found(t, s, "Old000000001"), "old key after the hung tick")
+		time.Sleep(20 * time.Second)
+		synctest.Wait()
 		used := map[string]time.Time{"KeyA00000000": usedAt}
 		assert.Equal(t, []map[string]time.Time{used, used}, repo.writtenBatches(), "the hung write and its retry")
 		assert.Equal(t, 1, logs.FilterMessage("reload api keys failed, kept the last snapshot").Len(), "reload warn lines")

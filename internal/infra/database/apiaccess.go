@@ -63,8 +63,8 @@ type LiveKey struct {
 }
 
 // APIAccessRepository stores API clients and their keys. Rows are never deleted. Its errors come
-// through TranslateError, so a missing row is ErrNotFound, a duplicate client name
-// ErrUniqueViolation and a key of an unknown client ErrFKViolation.
+// through TranslateError, so a missing row is ErrNotFound and a duplicate client name
+// ErrUniqueViolation.
 type APIAccessRepository struct {
 	pool *pgxpool.Pool
 }
@@ -114,7 +114,8 @@ func (r *APIAccessRepository) DisableClient(ctx context.Context, name, by string
 	return clientFromRow(row), true, nil
 }
 
-// CreateKey stores a new key.
+// CreateKey stores a new key of an active client. When the client is unknown or disabled, a
+// disable still in progress included, it stores nothing and fails with ErrNotFound.
 func (r *APIAccessRepository) CreateKey(ctx context.Context, key NewAPIKey) (APIKey, error) {
 	row, err := r.queries(ctx).CreateAPIKey(ctx, db.CreateAPIKeyParams{
 		KeyID:      key.KeyID,

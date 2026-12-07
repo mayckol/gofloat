@@ -210,7 +210,7 @@ func TestAPIAccessRepositoryCreatesAKeyOfAKnownClientOnly(t *testing.T) {
 
 	newKey.KeyID, newKey.ClientID = "Xyz123def456", uuid.Must(uuid.NewV7())
 	_, err = repo.CreateKey(t.Context(), newKey)
-	require.ErrorIs(t, err, database.ErrFKViolation, "key of an unknown client")
+	require.ErrorIs(t, err, database.ErrNotFound, "key of an unknown client")
 	_, err = repo.KeyByID(t.Context(), "Nokey0000000")
 	require.ErrorIs(t, err, database.ErrNotFound, "unknown key_id")
 }

@@ -115,19 +115,28 @@ func (s *KeySnapshot) createInstruments(provider metric.MeterProvider) {
 	)
 }
 
-// Run loads the keys at once, then every interval, when it also writes the pending uses. It returns
-// nil once ctx ends; a reload or write cut short by that end is not logged.
+// Run loads the keys at once, then every interval. The pending uses are written every interval on
+// their own goroutine, so a write stuck until its limit never delays a reload. Run returns nil once
+// ctx ends and both have stopped; a reload or write cut short by that end is not logged.
 func (s *KeySnapshot) Run(ctx context.Context) error {
 	s.reload(ctx)
+	var writes sync.WaitGroup
+	writes.Go(func() { s.every(ctx, s.writeTick) })
+	s.every(ctx, s.reload)
+	writes.Wait()
+	return nil
+}
+
+// every runs step at each interval until ctx ends.
+func (s *KeySnapshot) every(ctx context.Context, step func(context.Context)) {
 	ticker := time.NewTicker(s.interval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			return nil
+			return
 		case <-ticker.C:
-			s.reload(ctx)
-			s.writeTick(ctx)
+			step(ctx)
 		}
 	}
 }
@@ -171,7 +180,7 @@ func (s *KeySnapshot) FlushLastUsed(ctx context.Context) error {
 }
 
 // reload gets at most one interval, so a query stuck on a dead connection fails and the next tick
-// tries again on a fresh one.
+// tries again on a fresh one. Between two good reloads the snapshot thus ages up to two intervals.
 func (s *KeySnapshot) reload(ctx context.Context) {
 	queryCtx, cancel := context.WithTimeout(ctx, s.interval)
 	defer cancel()

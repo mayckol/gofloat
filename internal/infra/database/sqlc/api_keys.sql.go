@@ -13,7 +13,11 @@ import (
 
 const createAPIKey = `-- name: CreateAPIKey :one
 INSERT INTO api_keys (key_id, env, client_id, secret_hash, created_at, expires_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $5)
+SELECT $1::text, $2::text, $3::uuid, $4::bytea, $5::timestamptz,
+    $6::timestamptz, $5::timestamptz
+FROM api_clients
+WHERE id = $3 AND disabled_at IS NULL
+FOR SHARE
 RETURNING key_id, env, client_id, secret_hash, created_at, expires_at, revoked_at, revoked_by, updated_at, last_used_at
 `
 
@@ -27,7 +31,9 @@ type CreateAPIKeyParams struct {
 }
 
 // created_at comes from the caller, which computes expires_at from the same instant, so the
-// 90-day check never depends on the database clock.
+// 90-day check never depends on the database clock. The key is stored only while its client is
+// active: FOR SHARE waits for a disable in progress and then sees it, so no row comes back for a
+// client that is unknown or disabled, even one disabled after the caller looked it up.
 func (q *Queries) CreateAPIKey(ctx context.Context, arg CreateAPIKeyParams) (ApiKey, error) {
 	row := q.db.QueryRow(ctx, createAPIKey,
 		arg.KeyID,

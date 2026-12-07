@@ -72,6 +72,13 @@ func dbAuthSecret(raw string) string {
 func dbAuthSnapshot(t *testing.T, repo database.KeySnapshotRepository, interval, maxAge time.Duration) *database.KeySnapshot {
 	t.Helper()
 	snapshot := database.NewKeySnapshot(repo, database.KeySnapshotOptions{Interval: interval, MaxAge: maxAge, Logger: zap.NewNop()})
+	dbAuthRun(t, snapshot)
+	return snapshot
+}
+
+// dbAuthRun runs snapshot until the test ends and waits for its first load.
+func dbAuthRun(t *testing.T, snapshot *database.KeySnapshot) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- snapshot.Run(ctx) }()
@@ -80,7 +87,6 @@ func dbAuthSnapshot(t *testing.T, repo database.KeySnapshotRepository, interval,
 		require.NoError(t, <-done, "Run at stop")
 	})
 	dbAuthWaitForLoad(t, snapshot)
-	return snapshot
 }
 
 func dbAuthWaitForLoad(t *testing.T, snapshot *database.KeySnapshot) {
@@ -417,8 +423,23 @@ func TestRandomKeysSendNoQueryButTheReloadsAndAWrongChecksumIsNeverLookedUp(t *t
 	assert.LessOrEqual(t, reloads, int(elapsed/dbAuthInterval)+1, "reloads in %s", elapsed)
 }
 
+// dbAuthFailedReloads counts the reloads of the repository it wraps that failed.
+type dbAuthFailedReloads struct {
+	database.KeySnapshotRepository
+	failed atomic.Int64
+}
+
+func (r *dbAuthFailedReloads) ListLiveKeys(ctx context.Context) ([]database.LiveKey, error) {
+	keys, err := r.KeySnapshotRepository.ListLiveKeys(ctx)
+	if err != nil {
+		r.failed.Add(1)
+	}
+	return keys, err
+}
+
 // TC-31: a database outage leaves authentication to the snapshot until it is too old, and the
-// replica recovers by itself once the database is back.
+// replica recovers by itself once the database is back. The snapshot's clock stands still until
+// the test moves it, so the time Docker takes to stop Postgres never ages the snapshot.
 func TestAuthOutlivesAPostgresOutageUntilTheMaxAgeAndRecoversAfterIt(t *testing.T) {
 	db := testdb.NewStoppable(t)
 	pool, err := pgxpool.New(t.Context(), db.URL)
@@ -427,7 +448,14 @@ func TestAuthOutlivesAPostgresOutageUntilTheMaxAgeAndRecoversAfterIt(t *testing.
 	repo := database.NewAPIAccessRepository(pool)
 	client := dbAuthClient(t, repo, "acme", entity.RoleViewer)
 	validKey, validRow := dbAuthKey(t, repo, client.ID)
-	snapshot := dbAuthSnapshot(t, repo, dbAuthInterval, 2*time.Second)
+	var clock atomic.Int64
+	clock.Store(time.Now().UnixNano())
+	reloads := &dbAuthFailedReloads{KeySnapshotRepository: repo}
+	snapshot := database.NewKeySnapshot(reloads, database.KeySnapshotOptions{
+		Interval: dbAuthInterval, MaxAge: 2 * time.Second, Logger: zap.NewNop(),
+		Now: func() time.Time { return time.Unix(0, clock.Load()) },
+	})
+	dbAuthRun(t, snapshot)
 	readiness := &webserver.Readiness{}
 	readiness.Register("auth_keys", snapshot.ReadyCheck)
 	opts := dbAuthOptions(snapshot, time.Now, dbAuthRoutes)
@@ -439,17 +467,18 @@ func TestAuthOutlivesAPostgresOutageUntilTheMaxAgeAndRecoversAfterIt(t *testing.
 	wrongChecksum := validKey[:len(validKey)-6] + "000000"
 
 	db.Stop(t)
+	require.Eventually(t, func() bool { return reloads.failed.Load() > 0 }, 5*time.Second, 10*time.Millisecond,
+		"no reload failed with Postgres stopped")
 
 	assert.Equal(t, http.StatusOK, dbAuthServe(srv, validKey).Code, "valid key with Postgres stopped")
 	for name, key := range map[string]string{"wrong secret": wrongSecret, "unknown key": unknownKey, "wrong checksum": wrongChecksum} {
 		assert.Equal(t, http.StatusUnauthorized, dbAuthServe(srv, key).Code, "%s with Postgres stopped", name)
 	}
 
-	require.Eventually(t, func() bool {
-		rec, _ := serve(srv, zapcore.ErrorLevel, http.MethodGet, "/readyz")
-		return rec.Code == http.StatusServiceUnavailable
-	}, 5*time.Second, 50*time.Millisecond, "/readyz stayed ready past the max age")
+	clock.Add(int64(2*time.Second + time.Nanosecond))
+
 	notReady, _ := serve(srv, zapcore.ErrorLevel, http.MethodGet, "/readyz")
+	require.Equal(t, http.StatusServiceUnavailable, notReady.Code, "/readyz past the max age")
 	assert.Equal(t, "Not ready: auth_keys.", decodeProblem(t, notReady)["detail"])
 	unavailable := dbAuthServe(srv, validKey)
 	require.Equal(t, http.StatusServiceUnavailable, unavailable.Code, "valid key past the max age")

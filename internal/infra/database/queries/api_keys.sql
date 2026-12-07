@@ -1,8 +1,14 @@
 -- created_at comes from the caller, which computes expires_at from the same instant, so the
--- 90-day check never depends on the database clock.
+-- 90-day check never depends on the database clock. The key is stored only while its client is
+-- active: FOR SHARE waits for a disable in progress and then sees it, so no row comes back for a
+-- client that is unknown or disabled, even one disabled after the caller looked it up.
 -- name: CreateAPIKey :one
 INSERT INTO api_keys (key_id, env, client_id, secret_hash, created_at, expires_at, updated_at)
-VALUES (@key_id, @env, @client_id, @secret_hash, @created_at, @expires_at, @created_at)
+SELECT @key_id::text, @env::text, @client_id::uuid, @secret_hash::bytea, @created_at::timestamptz,
+    @expires_at::timestamptz, @created_at::timestamptz
+FROM api_clients
+WHERE id = @client_id AND disabled_at IS NULL
+FOR SHARE
 RETURNING *;
 
 -- name: GetAPIKey :one
