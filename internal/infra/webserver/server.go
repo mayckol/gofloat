@@ -35,7 +35,7 @@ type Options struct {
 	RequestTimeout time.Duration
 	// MaxBodyBytes caps every /api/v1 request body. Zero means 1 MiB.
 	MaxBodyBytes int64
-	// MaxInFlight is how many /api/v1 requests may run at once. Zero means 100.
+	// MaxInFlight is how many /api/v1 requests may run at once. Zero means 20, the default pool size.
 	MaxInFlight int
 
 	// ReadHeaderTimeout is how long a client has to send its headers. Zero means 5 s.
@@ -85,7 +85,7 @@ func newRouter(opts Options, readiness *Readiness) http.Handler {
 		r.Use(
 			middleware.Timeout(cmp.Or(opts.RequestTimeout, 10*time.Second)),
 			middleware.BodyLimit(cmp.Or(opts.MaxBodyBytes, 1<<20)),
-			middleware.LoadShed(cmp.Or(opts.MaxInFlight, 100)),
+			middleware.LoadShed(cmp.Or(opts.MaxInFlight, 20)),
 		)
 		if opts.Routes != nil {
 			opts.Routes(r)
