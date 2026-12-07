@@ -23,6 +23,8 @@ x-api: &api
     DB_CONNECT_TIMEOUT: ${DB_CONNECT_TIMEOUT:-5s}
     DB_MAX_CONN_LIFETIME: ${DB_MAX_CONN_LIFETIME:-1h}
     DB_MAX_CONN_IDLE_TIME: ${DB_MAX_CONN_IDLE_TIME:-30m}
+    AUTH_REFRESH_INTERVAL: ${AUTH_REFRESH_INTERVAL:-10s}
+    AUTH_MAX_SNAPSHOT_AGE: ${AUTH_MAX_SNAPSHOT_AGE:-5m}
   # The schema is migrated and the demo data seeded before either replica starts.
   depends_on:
     migrate:

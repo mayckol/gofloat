@@ -28,7 +28,7 @@ func fromMap(env map[string]string) func(string) string {
 var defaults = Config{
 	LogLevel: "info", HTTPPort: 8080, HTTPRequestTimeout: 10 * time.Second, HTTPMaxBodyBytes: 1048576, HTTPMaxInFlight: 20,
 	DatabaseURL: testDatabaseURL, DBMaxConns: 20, DBConnectTimeout: 5 * time.Second, DBMaxConnLifetime: time.Hour, DBMaxConnIdleTime: 30 * time.Minute,
-	MetricsPort: 9464,
+	MetricsPort: 9464, AuthRefreshInterval: 10 * time.Second, AuthMaxSnapshotAge: 5 * time.Minute,
 }
 
 func TestLoadReadsTheLogLevel(t *testing.T) {
@@ -282,6 +282,50 @@ func TestLoadRejectsAnInFlightLimitAboveThePoolSize(t *testing.T) {
 	}
 }
 
+// A snapshot is up to one refresh interval old between good refreshes, so the max age must exceed the interval.
+func TestLoadReadsTheAuthSettings(t *testing.T) {
+	const intervalMessage = "AUTH_REFRESH_INTERVAL: must be a positive duration with a unit, like 10s or 500ms"
+	const maxAgeMessage = "AUTH_MAX_SNAPSHOT_AGE: must be a positive duration with a unit, like 5m or 500ms"
+	const crossCheckMessage = "AUTH_MAX_SNAPSHOT_AGE: must be greater than AUTH_REFRESH_INTERVAL"
+	tests := []struct {
+		name    string
+		env     map[string]string
+		change  func(*Config) // what differs from the defaults; nil when nothing does
+		wantErr string
+	}{
+		{"unset gives 10s and 5m", map[string]string{}, nil, ""},
+		{"empty values take the defaults", map[string]string{"AUTH_REFRESH_INTERVAL": "", "AUTH_MAX_SNAPSHOT_AGE": ""}, nil, ""},
+		{"max age one millisecond over the interval", map[string]string{"AUTH_REFRESH_INTERVAL": "30s", "AUTH_MAX_SNAPSHOT_AGE": "30.001s"},
+			func(c *Config) {
+				c.AuthRefreshInterval, c.AuthMaxSnapshotAge = 30*time.Second, 30*time.Second+time.Millisecond
+			}, ""},
+		{"interval 0s", map[string]string{"AUTH_REFRESH_INTERVAL": "0s"}, nil, intervalMessage},
+		{"interval without a unit", map[string]string{"AUTH_REFRESH_INTERVAL": "10"}, nil, intervalMessage},
+		{"interval negative", map[string]string{"AUTH_REFRESH_INTERVAL": "-1s"}, nil, intervalMessage},
+		{"max age 0s", map[string]string{"AUTH_MAX_SNAPSHOT_AGE": "0s"}, nil, maxAgeMessage},
+		{"max age without a unit", map[string]string{"AUTH_MAX_SNAPSHOT_AGE": "10"}, nil, maxAgeMessage},
+		{"max age equal to the interval", map[string]string{"AUTH_REFRESH_INTERVAL": "30s", "AUTH_MAX_SNAPSHOT_AGE": "30s"}, nil, crossCheckMessage},
+		{"max age below the interval", map[string]string{"AUTH_REFRESH_INTERVAL": "1m", "AUTH_MAX_SNAPSHOT_AGE": "59s"}, nil, crossCheckMessage},
+		{"interval equal to the default max age", map[string]string{"AUTH_REFRESH_INTERVAL": "5m"}, nil, crossCheckMessage},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := Load(fromMap(tt.env))
+
+			if tt.wantErr != "" {
+				assert.EqualError(t, err, tt.wantErr)
+				return
+			}
+			want := defaults
+			if tt.change != nil {
+				tt.change(&want)
+			}
+			require.NoError(t, err)
+			assert.Equal(t, want, cfg)
+		})
+	}
+}
+
 func TestLoadReportsEveryInvalidVariable(t *testing.T) {
 	_, err := Load(fromMap(map[string]string{"HTTP_PORT": "0", "HTTP_MAX_IN_FLIGHT": "0"}))
 
@@ -298,7 +342,7 @@ func TestConvertReturnsAValueTheSchemaShouldHaveRejected(t *testing.T) {
 	valid := rawConfig{
 		LogLevel: "info", HTTPPort: "8080", HTTPRequestTimeout: "10s", HTTPMaxBodyBytes: "1048576", HTTPMaxInFlight: "20", ShutdownDrainDelay: "3s",
 		DatabaseURL: testDatabaseURL, DBMaxConns: "20", DBConnectTimeout: "5s", DBMaxConnLifetime: "1h", DBMaxConnIdleTime: "30m",
-		MetricsPort: "9464",
+		MetricsPort: "9464", AuthRefreshInterval: "10s", AuthMaxSnapshotAge: "5m",
 	}
 	tests := []struct {
 		name   string

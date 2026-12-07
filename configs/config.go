@@ -35,6 +35,10 @@ type Config struct {
 	MetricsPort       int
 	// OTLPEndpoint is where spans are exported over OTLP/HTTP; empty means no export.
 	OTLPEndpoint string
+	// AuthRefreshInterval is how often the api reloads the API keys from the database.
+	AuthRefreshInterval time.Duration
+	// AuthMaxSnapshotAge is the age of the loaded keys past which the api is not ready.
+	AuthMaxSnapshotAge time.Duration
 }
 
 // rawConfig is what the schema parses: every variable as a string, so each rule
@@ -53,6 +57,9 @@ type rawConfig struct {
 	DBMaxConnIdleTime  string `env:"DB_MAX_CONN_IDLE_TIME"`
 	MetricsPort        string `env:"METRICS_PORT"`
 	OTLPEndpoint       string `env:"OTEL_EXPORTER_OTLP_ENDPOINT"`
+
+	AuthRefreshInterval string `env:"AUTH_REFRESH_INTERVAL"`
+	AuthMaxSnapshotAge  string `env:"AUTH_MAX_SNAPSHOT_AGE"`
 }
 
 var logLevels = []string{"debug", "info", "warn", "error"}
@@ -91,6 +98,9 @@ var schema = z.Struct(z.Shape{
 	"DBMaxConnIdleTime":  positiveDurationSchema("30m"),
 	"MetricsPort":        wholeNumberSchema("9464", portRange, "must be a whole number from 1 to 65535"),
 	"OTLPEndpoint":       z.String().TestFunc(isEmptyOrHTTPURL, z.Message("must be empty or an http:// or https:// URL with a host")),
+
+	"AuthRefreshInterval": positiveDurationSchema("10s"),
+	"AuthMaxSnapshotAge":  positiveDurationSchema("5m"),
 })
 
 // Load validates the variables that getenv returns. An unset or empty variable takes its default.
@@ -109,6 +119,10 @@ func Load(getenv func(name string) string) (Config, error) {
 	if cfg.HTTPMaxInFlight > int(cfg.DBMaxConns) {
 		return Config{}, errors.New("HTTP_MAX_IN_FLIGHT: must be at most DB_MAX_CONNS")
 	}
+	// A snapshot is at most one interval old after a good refresh, so a max age within it would flap readiness.
+	if cfg.AuthMaxSnapshotAge <= cfg.AuthRefreshInterval {
+		return Config{}, errors.New("AUTH_MAX_SNAPSHOT_AGE: must be greater than AUTH_REFRESH_INTERVAL")
+	}
 	return cfg, nil
 }
 
@@ -125,7 +139,10 @@ func convert(raw rawConfig) (Config, error) {
 	lifetime, lifetimeErr := time.ParseDuration(raw.DBMaxConnLifetime)
 	idleTime, idleTimeErr := time.ParseDuration(raw.DBMaxConnIdleTime)
 	metricsPort, metricsPortErr := convertWholeNumber("METRICS_PORT", raw.MetricsPort, portRange)
-	err := errors.Join(portErr, timeoutErr, maxBodyErr, maxInFlightErr, drainDelayErr, maxConnsErr, connectTimeoutErr, lifetimeErr, idleTimeErr, metricsPortErr)
+	refreshInterval, refreshIntervalErr := time.ParseDuration(raw.AuthRefreshInterval)
+	maxSnapshotAge, maxSnapshotAgeErr := time.ParseDuration(raw.AuthMaxSnapshotAge)
+	err := errors.Join(portErr, timeoutErr, maxBodyErr, maxInFlightErr, drainDelayErr, maxConnsErr, connectTimeoutErr, lifetimeErr, idleTimeErr, metricsPortErr,
+		refreshIntervalErr, maxSnapshotAgeErr)
 	if err != nil {
 		return Config{}, fmt.Errorf("convert validated variables: %w", err)
 	}
@@ -143,6 +160,9 @@ func convert(raw rawConfig) (Config, error) {
 		DBMaxConnIdleTime:  idleTime,
 		MetricsPort:        int(metricsPort),
 		OTLPEndpoint:       raw.OTLPEndpoint,
+
+		AuthRefreshInterval: refreshInterval,
+		AuthMaxSnapshotAge:  maxSnapshotAge,
 	}, nil
 }
 
