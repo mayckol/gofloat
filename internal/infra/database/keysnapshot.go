@@ -170,8 +170,12 @@ func (s *KeySnapshot) FlushLastUsed(ctx context.Context) error {
 	return nil
 }
 
+// reload gets at most one interval, so a query stuck on a dead connection fails and the next tick
+// tries again on a fresh one.
 func (s *KeySnapshot) reload(ctx context.Context) {
-	rows, err := s.repo.ListLiveKeys(ctx)
+	queryCtx, cancel := context.WithTimeout(ctx, s.interval)
+	defer cancel()
+	rows, err := s.repo.ListLiveKeys(queryCtx)
 	if err != nil {
 		s.reloadFailed(ctx, err)
 		return
@@ -230,8 +234,11 @@ func (s *KeySnapshot) expiring() int64 {
 	return 0
 }
 
+// writeTick gets at most one interval, like reload.
 func (s *KeySnapshot) writeTick(ctx context.Context) {
-	kept, err := s.writeLastUsed(ctx)
+	writeCtx, cancel := context.WithTimeout(ctx, s.interval)
+	defer cancel()
+	kept, err := s.writeLastUsed(writeCtx)
 	if err != nil && ctx.Err() == nil {
 		s.log.Warn("last_used_at write failed, kept for the next one", zap.Int("kept", kept), zap.Error(err))
 	}
