@@ -3,18 +3,23 @@
 package cmd_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -42,7 +47,7 @@ var binaries = []struct {
 func TestInvalidLogLevelExitsWithOneJSONErrorLineOnStderr(t *testing.T) {
 	for _, bin := range binaries {
 		t.Run(bin.service, func(t *testing.T) {
-			stdout, stderr, exitCode := testbin.RunBinary(t, bin.pkg, t.TempDir(), withDatabase(t, "LOG_LEVEL=loud"))
+			stdout, stderr, exitCode := testbin.RunBinary(t, bin.pkg, t.TempDir(), withDatabase(t, "LOG_LEVEL=loud", freeMetricsPort(t)))
 
 			assert.Equal(t, 1, exitCode)
 			assert.Empty(t, stdout, "no starting line may be written before the config is valid")
@@ -65,7 +70,9 @@ func TestStartsIgnoresADotEnvFileAndStopsWithExitZeroOnSIGTERM(t *testing.T) {
 			workDir := t.TempDir()
 			require.NoError(t, os.WriteFile(filepath.Join(workDir, ".env"), []byte("LOG_LEVEL=loud\n"), 0o600))
 			port := testbin.FreePort(t)
-			p := testbin.StartBinary(t, bin.pkg, workDir, withDatabase(t, "HTTP_PORT="+strconv.Itoa(port)))
+			// An empty endpoint must export nothing, not fall back to the SDK's localhost:4318.
+			env := withDatabase(t, "HTTP_PORT="+strconv.Itoa(port), freeMetricsPort(t), "OTEL_EXPORTER_OTLP_ENDPOINT=")
+			p := testbin.StartBinary(t, bin.pkg, workDir, env)
 
 			starting := p.WaitForLog("starting", testbin.Bound)
 			assert.Equal(t, "info", starting["level"])
@@ -90,7 +97,7 @@ func TestStartsIgnoresADotEnvFileAndStopsWithExitZeroOnSIGTERM(t *testing.T) {
 // with the 3 s default it would have exited before the second check.
 func TestAPIRefusesNewConnectionsAndKeepsRunningForTheDrainDelayAfterSIGTERM(t *testing.T) {
 	port := testbin.FreePort(t)
-	p := testbin.StartBinary(t, apiPkg, t.TempDir(), withDatabase(t, "HTTP_PORT="+strconv.Itoa(port), "SHUTDOWN_DRAIN_DELAY=1m"))
+	p := testbin.StartBinary(t, apiPkg, t.TempDir(), withDatabase(t, "HTTP_PORT="+strconv.Itoa(port), freeMetricsPort(t), "SHUTDOWN_DRAIN_DELAY=1m"))
 	p.WaitForLog("starting", testbin.Bound)
 
 	p.Signal(syscall.SIGTERM)
@@ -120,7 +127,7 @@ func TestAPIExitsWithOneJSONErrorLineWhenItsPortIsTaken(t *testing.T) {
 	_, port, err := net.SplitHostPort(taken.Addr().String())
 	require.NoError(t, err)
 
-	p := testbin.StartBinary(t, apiPkg, t.TempDir(), withDatabase(t, "HTTP_PORT="+port))
+	p := testbin.StartBinary(t, apiPkg, t.TempDir(), withDatabase(t, "HTTP_PORT="+port, freeMetricsPort(t)))
 	_, stderr, exitCode := p.Wait(testbin.Bound)
 
 	assert.Equal(t, 1, exitCode)
@@ -129,8 +136,137 @@ func TestAPIExitsWithOneJSONErrorLineWhenItsPortIsTaken(t *testing.T) {
 	assert.Contains(t, line["error"], "address already in use")
 }
 
+func TestExitsWithOneJSONErrorLineWhenTheMetricsPortIsTaken(t *testing.T) {
+	for _, bin := range binaries {
+		t.Run(bin.service, func(t *testing.T) {
+			taken, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", ":0")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = taken.Close() })
+			_, port, err := net.SplitHostPort(taken.Addr().String())
+			require.NoError(t, err)
+
+			env := withDatabase(t, "HTTP_PORT="+strconv.Itoa(testbin.FreePort(t)), "METRICS_PORT="+port)
+			p := testbin.StartBinary(t, bin.pkg, t.TempDir(), env)
+			stdout, stderr, exitCode := p.Wait(testbin.Bound)
+
+			assert.Equal(t, 1, exitCode)
+			assert.NotContains(t, stdout, `"starting"`, "the binary must not start without its metrics port")
+			line := testbin.OneJSONLine(t, stderr)
+			assert.Equal(t, "error", line["level"])
+			assert.Contains(t, line["error"], "address already in use")
+		})
+	}
+}
+
+// Prometheus scrapes each process on METRICS_PORT; the public port must not serve the metrics.
+func TestServesMetricsOnTheMetricsPortOnly(t *testing.T) {
+	rejectedAtZero := []*regexp.Regexp{
+		regexp.MustCompile(`(?m)^http_rejected_total\{[^}]*reason="server\.overloaded"[^}]*\} 0$`),
+		regexp.MustCompile(`(?m)^http_rejected_total\{[^}]*reason="request\.timeout"[^}]*\} 0$`),
+	}
+	for _, bin := range binaries {
+		t.Run(bin.service, func(t *testing.T) {
+			httpPort, metricsPort := testbin.FreePort(t), testbin.FreePort(t)
+			env := withDatabase(t, "HTTP_PORT="+strconv.Itoa(httpPort), "METRICS_PORT="+strconv.Itoa(metricsPort))
+			p := testbin.StartBinary(t, bin.pkg, t.TempDir(), env)
+			p.WaitForLog("starting", testbin.Bound)
+
+			status, contentType, body := scrape(t, metricsPort)
+
+			assert.Equal(t, http.StatusOK, status, "body: %s", body)
+			assert.True(t, strings.HasPrefix(contentType, "text/plain"), "content type %q", contentType)
+			assert.Contains(t, body, "target_info{")
+			assert.Contains(t, body, `service_name="`+bin.service+`"`)
+			if !bin.servesHTTP {
+				return
+			}
+			for _, series := range rejectedAtZero {
+				assert.Regexp(t, series, body, "the rejection series must exist at 0 from startup")
+			}
+			publicStatus, publicBody := get(t, httpPort, "/metrics")
+			assert.Equal(t, http.StatusNotFound, publicStatus)
+			assert.Contains(t, publicBody, `"code":"route.not_found"`)
+		})
+	}
+}
+
+// The access line's trace must reach the collector at <endpoint>/v1/traces, flushed on SIGTERM.
+func TestAPIExportsTheTraceOfTheAccessLineToTheCollectorOnSIGTERM(t *testing.T) {
+	collector := newCollector(t)
+	port := testbin.FreePort(t)
+	env := withDatabase(t, "HTTP_PORT="+strconv.Itoa(port), freeMetricsPort(t), "OTEL_EXPORTER_OTLP_ENDPOINT="+collector.url)
+	p := testbin.StartBinary(t, apiPkg, t.TempDir(), env)
+	p.WaitForLog("starting", testbin.Bound)
+
+	path := "/api/v1/nope-" + rand.Text()
+	status, _ := get(t, port, path)
+	access := p.WaitForLog("request", testbin.Bound)
+	p.Signal(syscall.SIGTERM)
+	_, stderr, exitCode := p.Wait(testbin.Bound)
+
+	assert.Equal(t, 0, exitCode, "stderr: %s", stderr)
+	assert.Equal(t, http.StatusNotFound, status)
+	require.Equal(t, path, access["path"])
+	traceIDHex, isString := access["trace_id"].(string)
+	require.True(t, isString, "the access line has no trace_id: %v", access)
+	traceID, err := hex.DecodeString(traceIDHex)
+	require.NoError(t, err)
+	exports := collector.received()
+	require.NotEmpty(t, exports, "the collector got no export")
+	export := exports[len(exports)-1]
+	assert.Equal(t, http.MethodPost, export.method)
+	assert.Equal(t, "/v1/traces", export.path)
+	assert.True(t, bytes.Contains(export.body, traceID), "the export lacks trace id %s", traceIDHex)
+	assert.True(t, bytes.Contains(export.body, []byte("GET /api/v1/*")), "the export lacks the span name")
+	// The protobuf of the resource attribute service.name = "api": "api" alone also matches the span name.
+	serviceNameAPI := []byte("service.name\x12\x05\x0a\x03api")
+	assert.True(t, bytes.Contains(export.body, serviceNameAPI), "the export lacks service.name api")
+}
+
+// An unreachable collector must stay quiet: debug lines only, nothing on stderr, and a clean stop.
+func TestAPIStopsCleanlyAndQuietlyWhenTheCollectorIsUnreachable(t *testing.T) {
+	tests := []struct {
+		name     string
+		endpoint func(t *testing.T) string
+	}{
+		{name: "connection refused", endpoint: func(t *testing.T) string {
+			return "http://127.0.0.1:" + strconv.Itoa(testbin.FreePort(t))
+		}},
+		{name: "collector never answers", endpoint: hangingCollector},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			port := testbin.FreePort(t)
+			env := withDatabase(t, "HTTP_PORT="+strconv.Itoa(port), freeMetricsPort(t), "LOG_LEVEL=debug",
+				"OTEL_EXPORTER_OTLP_ENDPOINT="+tt.endpoint(t))
+			p := testbin.StartBinary(t, apiPkg, t.TempDir(), env)
+			p.WaitForLog("starting", testbin.Bound)
+
+			get(t, port, "/api/v1/x")
+			p.WaitForLog("request", testbin.Bound)
+			p.Signal(syscall.SIGTERM)
+			stdout, stderr, exitCode := p.Wait(testbin.Bound)
+
+			assert.Equal(t, 0, exitCode)
+			assert.Empty(t, stderr)
+			lines := jsonLines(t, stdout)
+			telemetryErrors := 0
+			for _, line := range lines {
+				assert.NotContains(t, []any{"warn", "error"}, line["level"], "line: %v", line)
+				if line["msg"] == "telemetry error" {
+					telemetryErrors++
+					assert.Equal(t, "debug", line["level"], "line: %v", line)
+				}
+			}
+			assert.Positive(t, telemetryErrors, "the failed export must be logged at debug level")
+			assert.Equal(t, "stopped", lines[len(lines)-1]["msg"], "stopped must be the last line")
+		})
+	}
+}
+
 func TestHealthcheckExitsZeroWhileTheAPIIsLive(t *testing.T) {
-	env := withDatabase(t, "HTTP_PORT="+strconv.Itoa(testbin.FreePort(t)))
+	// The same METRICS_PORT as the live api: the healthcheck must not bind it.
+	env := withDatabase(t, "HTTP_PORT="+strconv.Itoa(testbin.FreePort(t)), freeMetricsPort(t))
 	api := testbin.StartBinary(t, apiPkg, t.TempDir(), env)
 	api.WaitForLog("starting", testbin.Bound)
 
@@ -143,7 +279,7 @@ func TestHealthcheckExitsZeroWhileTheAPIIsLive(t *testing.T) {
 }
 
 func TestHealthcheckExitsOneWithOneJSONErrorLineWhenNothingListens(t *testing.T) {
-	env := withDatabase(t, "HTTP_PORT="+strconv.Itoa(testbin.FreePort(t)))
+	env := withDatabase(t, "HTTP_PORT="+strconv.Itoa(testbin.FreePort(t)), freeMetricsPort(t))
 
 	check := testbin.StartBinary(t, apiPkg, t.TempDir(), env, "healthcheck")
 	stdout, stderr, exitCode := check.Wait(3 * time.Second)
@@ -155,7 +291,7 @@ func TestHealthcheckExitsOneWithOneJSONErrorLineWhenNothingListens(t *testing.T)
 }
 
 func TestAnUnknownArgumentExitsOneWithOneJSONLineNamingEveryCommand(t *testing.T) {
-	env := withDatabase(t, "HTTP_PORT="+strconv.Itoa(testbin.FreePort(t)))
+	env := withDatabase(t, "HTTP_PORT="+strconv.Itoa(testbin.FreePort(t)), freeMetricsPort(t))
 
 	p := testbin.StartBinary(t, apiPkg, t.TempDir(), env, "bogus")
 	stdout, stderr, exitCode := p.Wait(testbin.Bound)
@@ -170,7 +306,7 @@ func TestAnUnknownArgumentExitsOneWithOneJSONLineNamingEveryCommand(t *testing.T
 func TestReadyzAnswersReadyWhilePostgresAnswers(t *testing.T) {
 	_, databaseURL := testdb.New(t)
 	port := testbin.FreePort(t)
-	p := testbin.StartBinary(t, apiPkg, t.TempDir(), []string{"HTTP_PORT=" + strconv.Itoa(port), "DATABASE_URL=" + databaseURL})
+	p := testbin.StartBinary(t, apiPkg, t.TempDir(), []string{"HTTP_PORT=" + strconv.Itoa(port), freeMetricsPort(t), "DATABASE_URL=" + databaseURL})
 	p.WaitForLog("starting", testbin.Bound)
 
 	status, body := get(t, port, "/readyz")
@@ -184,7 +320,7 @@ func TestReadyzAnswersReadyWhilePostgresAnswers(t *testing.T) {
 func TestAPIStartsWhilePostgresIsDownAndReadyzNamesItWithoutLeakingThePassword(t *testing.T) {
 	password := "pw-" + rand.Text()
 	port := testbin.FreePort(t)
-	env := []string{"HTTP_PORT=" + strconv.Itoa(port), "DATABASE_URL=" + closedDatabaseURL(t, password)}
+	env := []string{"HTTP_PORT=" + strconv.Itoa(port), freeMetricsPort(t), "DATABASE_URL=" + closedDatabaseURL(t, password)}
 	p := testbin.StartBinary(t, apiPkg, t.TempDir(), env)
 	p.WaitForLog("starting", testbin.Bound)
 
@@ -252,6 +388,63 @@ func withDatabase(t *testing.T, env ...string) []string {
 	return append(env, "DATABASE_URL="+closedDatabaseURL(t, "gofloat"))
 }
 
+// freeMetricsPort returns a METRICS_PORT variable on a free port, so binaries running at once never
+// share the 9464 default.
+func freeMetricsPort(t *testing.T) string {
+	t.Helper()
+	return "METRICS_PORT=" + strconv.Itoa(testbin.FreePort(t))
+}
+
+// export is one request a collector got.
+type export struct {
+	method string
+	path   string
+	body   []byte
+}
+
+// collector is a fake OTLP/HTTP collector that records every request and answers 200.
+type collector struct {
+	url     string
+	mu      sync.Mutex
+	exports []export
+}
+
+func newCollector(t *testing.T) *collector {
+	t.Helper()
+	c := &collector{}
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.exports = append(c.exports, export{method: r.Method, path: r.URL.Path, body: body})
+	}))
+	t.Cleanup(srv.Close)
+	c.url = srv.URL
+	return c
+}
+
+func (c *collector) received() []export {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.exports
+}
+
+// hangingCollector returns the URL of a collector that accepts connections and never answers.
+func hangingCollector(t *testing.T) string {
+	t.Helper()
+	released := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-released:
+		}
+	}))
+	t.Cleanup(srv.Close)
+	// Cleanups run last-registered first, so the handlers return before Close waits for them.
+	t.Cleanup(func() { close(released) })
+	return srv.URL
+}
+
 // closedDatabaseURL returns a postgres:// URL with password on a loopback port where nothing listens.
 func closedDatabaseURL(t *testing.T, password string) string {
 	t.Helper()
@@ -291,6 +484,21 @@ func get(t *testing.T, port int, path string) (status int, body string) {
 	content, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 	return resp.StatusCode, string(content)
+}
+
+// scrape returns the status, the content type and the body of GET /metrics at port.
+func scrape(t *testing.T, port int) (status int, contentType, body string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), testbin.Bound)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+"/metrics", nil)
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	content, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp.StatusCode, resp.Header.Get("Content-Type"), string(content)
 }
 
 // getLivez returns the status and the X-Request-ID of GET /livez on the api at port.

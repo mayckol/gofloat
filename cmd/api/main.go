@@ -16,6 +16,7 @@ import (
 	"github.com/mayckol/gofloat/internal/infra/database"
 	"github.com/mayckol/gofloat/internal/infra/lifecycle"
 	"github.com/mayckol/gofloat/internal/infra/logger"
+	"github.com/mayckol/gofloat/internal/infra/telemetry"
 	"github.com/mayckol/gofloat/internal/infra/webserver"
 )
 
@@ -35,11 +36,10 @@ func main() {
 func runAPI() {
 	cfg := loadConfig()
 	log := buildLogger(cfg.LogLevel)
-	pool := buildPool(cfg)
-	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", ":"+strconv.Itoa(cfg.HTTPPort))
-	if err != nil {
-		fail("listen", err)
-	}
+	tel := setupTelemetry(cfg.OTLPEndpoint, log)
+	pool := buildPool(cfg, tel)
+	listener := listen(cfg.HTTPPort)
+	metricsListener := listen(cfg.MetricsPort)
 
 	// The signals are caught before "starting" is logged, so one sent right after that line is not lost.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -48,6 +48,9 @@ func runAPI() {
 	deadlines := lifecycle.DefaultDeadlines
 	deadlines.DrainDelay = cfg.ShutdownDrainDelay
 	lc := lifecycle.New(deadlines)
+	// Registered first, so they run last: the spans of the final requests and queries are flushed.
+	lc.AddCloser("tracer", tel.CloseTracer)
+	lc.AddCloser("meter", tel.CloseMeter)
 	// Closers run after the server has drained, so no request is left without its connection.
 	lc.AddCloser("postgres", func(context.Context) error {
 		pool.Close()
@@ -61,7 +64,10 @@ func runAPI() {
 		RequestTimeout: cfg.HTTPRequestTimeout,
 		MaxBodyBytes:   cfg.HTTPMaxBodyBytes,
 		MaxInFlight:    cfg.HTTPMaxInFlight,
+		MeterProvider:  tel.MeterProvider(),
+		TracerProvider: tel.TracerProvider(),
 	}))
+	lc.AddServer(telemetry.NewMetricsServer(metricsListener, tel.MetricsHandler()))
 	log.Info("starting", zap.String("service", "api"), zap.String("addr", listener.Addr().String()))
 	if err := lc.Run(ctx); err != nil {
 		fail("stop", err)
@@ -92,19 +98,36 @@ func buildLogger(level string) *zap.Logger {
 	return log
 }
 
+func setupTelemetry(endpoint string, log *zap.Logger) *telemetry.Telemetry {
+	tel, err := telemetry.Setup("api", endpoint, log)
+	if err != nil {
+		fail("set up telemetry", err)
+	}
+	return tel
+}
+
 // buildPool does not connect: the api starts while Postgres is down, and /readyz reports it.
-func buildPool(cfg configs.Config) *pgxpool.Pool {
+func buildPool(cfg configs.Config, tel *telemetry.Telemetry) *pgxpool.Pool {
 	pool, err := database.NewPool(database.PoolOptions{
 		URL:             cfg.DatabaseURL,
 		MaxConns:        cfg.DBMaxConns,
 		ConnectTimeout:  cfg.DBConnectTimeout,
 		MaxConnLifetime: cfg.DBMaxConnLifetime,
 		MaxConnIdleTime: cfg.DBMaxConnIdleTime,
+		TracerProvider:  tel.TracerProvider(),
 	})
 	if err != nil {
 		fail("build database pool", err)
 	}
 	return pool
+}
+
+func listen(port int) net.Listener {
+	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", ":"+strconv.Itoa(port))
+	if err != nil {
+		fail("listen", err)
+	}
+	return listener
 }
 
 // fail writes one JSON error line to stderr and exits with code 1.
