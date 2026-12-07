@@ -366,6 +366,33 @@ tc21_postgres_on_loopback_only() {
   [[ $published =~ ^127\.0\.0\.1:[0-9]+$ ]] || fail "output of docker compose port postgres 5432" "\"$published\"" "127.0.0.1:<port>"
 }
 
+# --- telemetry TC-16: /metrics inside the compose network, and a quiet exporter without Jaeger ---
+
+# METRICS_PORT is published nowhere, so the page is fetched from inside the nginx container.
+tc16_telemetry_metrics_served() {
+  check "TC-16 (telemetry) api-1 and api-2 serve /metrics on port 9464 to the compose network"
+  local service page
+  for service in api-1 api-2; do
+    page=$(docker compose exec -T nginx wget -qO- "http://$service:9464/metrics") \
+      || fail "wget http://$service:9464/metrics from the nginx container" "exit code $?" "0"
+    grep -Eq '^target_info\{.*service_name="api"' <<< "$page" \
+      || fail "target_info of $service" "\"$(grep -m 1 '^target_info' <<< "$page" || true)\"" 'a target_info line with service_name="api"'
+  done
+}
+
+# Run last: the logs then hold the whole run, the stops of api-1 and api-2 (and their final flush) included.
+# make docker-run starts no jaeger, so every export fails, and that must stay out of the logs at info level.
+tc16_telemetry_logs_quiet() {
+  check "TC-16 (telemetry) the api logs hold no exporter error after the run"
+  local service text
+  for service in api-1 api-2; do
+    for text in "telemetry error" "traces export"; do
+      ! log_has "$service" "$text" \
+        || fail "$service log" "a line with \"$text\": $(grep -F -m 1 -- "$text" "$WORK/log.$service" | head -c 300)" "no such line"
+    done
+  done
+}
+
 # --- TC-20: /readyz follows Postgres ---
 
 # readyz_answers STATUS sends two /readyz in a row, one to each replica under round robin,
@@ -711,6 +738,7 @@ tc24_postgres_non_root
 tc3_worker
 tc5_replicas_not_published
 tc21_postgres_on_loopback_only
+tc16_telemetry_metrics_served
 tc20_readyz_follows_postgres
 
 refill
@@ -738,5 +766,6 @@ tc14_stop_api_1_under_traffic
 tc15a_restart_api_1
 tc14b_stop_api_1_under_sparse_traffic
 tc15b_both_apis_down
+tc16_telemetry_logs_quiet
 
 echo "all checks passed"
