@@ -56,6 +56,34 @@ func TestCallsInOnePackageShareOneServer(t *testing.T) {
 	assert.Equal(t, postmasterStart(t, first), postmasterStart(t, second), "the two calls reached different Postgres servers")
 }
 
+func TestStoppableComesBackOnTheSameURLWithItsData(t *testing.T) {
+	latest := int64(testdb.LatestVersion(t))
+	shared, _ := testdb.New(t)
+	server := testdb.NewStoppable(t)
+
+	conn, err := pgx.Connect(t.Context(), server.URL)
+	require.NoError(t, err)
+	var version int64
+	require.NoError(t, conn.QueryRow(t.Context(), "SELECT version FROM schema_migrations").Scan(&version))
+	assert.Equal(t, latest, version, "migration version of the stoppable server")
+	_, err = conn.Exec(t.Context(), "CREATE TABLE kept (id int); INSERT INTO kept VALUES (7)")
+	require.NoError(t, err)
+	require.NoError(t, conn.Close(t.Context()))
+
+	server.Stop(t)
+	_, err = pgx.Connect(t.Context(), server.URL)
+	assert.Error(t, err, "a connection to the stopped server succeeded")
+	assert.NoError(t, shared.Ping(t.Context()), "stopping the test's own server stopped the shared one")
+
+	server.Start(t)
+	conn, err = pgx.Connect(t.Context(), server.URL)
+	require.NoError(t, err, "no connection on the same URL after Start")
+	defer func() { _ = conn.Close(t.Context()) }()
+	var kept int
+	require.NoError(t, conn.QueryRow(t.Context(), "SELECT id FROM kept").Scan(&kept), "the data written before Stop is gone")
+	assert.Equal(t, 7, kept)
+}
+
 func postmasterStart(t *testing.T, pool *pgxpool.Pool) time.Time {
 	t.Helper()
 	var started time.Time
