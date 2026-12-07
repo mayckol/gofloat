@@ -26,12 +26,12 @@ func (q requirement) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		principal, isAuthenticated := entity.PrincipalFrom(r.Context())
 		if !isAuthenticated {
-			handlers.WriteProblem(w, http.StatusUnauthorized, "auth.unauthenticated", "Authentication is required.")
+			handlers.WriteUnauthenticated(w)
 			handlers.CountRejected(r.Context(), "auth.unauthenticated")
 			return
 		}
 		if !principal.Role.Has(q.permission) {
-			handlers.WriteProblem(w, http.StatusForbidden, "auth.forbidden", "You are not allowed to do this.")
+			handlers.WriteForbidden(w)
 			handlers.CountRejected(r.Context(), "auth.forbidden")
 			return
 		}

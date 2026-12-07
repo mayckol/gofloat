@@ -58,7 +58,7 @@ var kindProblems = []kindProblem{
 	{apperr.ErrPreconditionFailed, problem{status: http.StatusPreconditionFailed, code: "precondition.failed", detail: "The resource does not match the precondition of the request."}},
 	{apperr.ErrUnavailable, problem{status: http.StatusServiceUnavailable, code: "server.unavailable", detail: "The service is temporarily unavailable. Retry the request."}},
 	{apperr.ErrUnauthenticated, unauthenticatedProblem},
-	{apperr.ErrForbidden, problem{status: http.StatusForbidden, code: "auth.forbidden", detail: "You are not allowed to do this."}},
+	{apperr.ErrForbidden, forbiddenProblem},
 }
 
 var (
@@ -67,6 +67,7 @@ var (
 	shuttingDownProblem    = problem{status: http.StatusServiceUnavailable, code: "server.shutting_down", detail: "The server is shutting down. Retry the request."}
 	overloadedProblem      = problem{status: http.StatusServiceUnavailable, code: "server.overloaded", detail: "The server is busy. Retry the request."}
 	unauthenticatedProblem = problem{status: http.StatusUnauthorized, code: "auth.unauthenticated", detail: "Authentication is required."}
+	forbiddenProblem       = problem{status: http.StatusForbidden, code: "auth.forbidden", detail: "You are not allowed to do this."}
 	authUnavailableProblem = problem{status: http.StatusServiceUnavailable, code: "auth.unavailable", detail: "The service cannot check API keys right now. Retry the request."}
 )
 
@@ -139,6 +140,11 @@ func WriteOverloaded(w http.ResponseWriter) {
 // WriteUnauthenticated answers 401 auth.unauthenticated with the one generic detail, for code that answers outside Handle.
 func WriteUnauthenticated(w http.ResponseWriter) {
 	writeKnown(w, unauthenticatedProblem)
+}
+
+// WriteForbidden answers 403 auth.forbidden, for code that answers outside Handle.
+func WriteForbidden(w http.ResponseWriter) {
+	writeKnown(w, forbiddenProblem)
 }
 
 // WriteAuthUnavailable answers 503 auth.unavailable, for a key that cannot be checked until the key list is fresh again.
