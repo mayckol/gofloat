@@ -3,9 +3,6 @@
 package testdb_test
 
 import (
-	"io/fs"
-	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -14,7 +11,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/mayckol/gofloat/internal/infra/database"
 	"github.com/mayckol/gofloat/internal/testdb"
 )
 
@@ -24,7 +20,7 @@ type migrationState struct {
 }
 
 func TestEachCallGetsItsOwnMigratedSchemaDroppedAtTheEnd(t *testing.T) {
-	latest := migrationState{Version: latestEmbeddedVersion(t)}
+	latest := migrationState{Version: int64(testdb.LatestVersion(t))}
 	// Alive through both subtests: it sees the whole database and stands for another test running at the same time.
 	outside, _ := testdb.New(t)
 
@@ -82,20 +78,4 @@ func schemaAt(t *testing.T, databaseURL string) string {
 	var schema string
 	require.NoError(t, conn.QueryRow(t.Context(), "SELECT current_schema()").Scan(&schema))
 	return schema
-}
-
-// latestEmbeddedVersion reads the highest NNNNNN prefix of the embedded up files.
-func latestEmbeddedVersion(t *testing.T) int64 {
-	t.Helper()
-	names, err := fs.Glob(database.Migrations, "*.up.sql")
-	require.NoError(t, err)
-	require.NotEmpty(t, names, "no migration is embedded")
-	var latest int64
-	for _, name := range names {
-		prefix, _, _ := strings.Cut(name, "_")
-		version, err := strconv.ParseInt(prefix, 10, 64)
-		require.NoError(t, err, "migration %s has no numeric prefix", name)
-		latest = max(latest, version)
-	}
-	return latest
 }
