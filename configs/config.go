@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	z "github.com/Oudwins/zog"
 	p "github.com/Oudwins/zog/pkgs/internals"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // Config holds the validated settings.
@@ -23,6 +25,12 @@ type Config struct {
 	HTTPMaxBodyBytes   int64
 	HTTPMaxInFlight    int
 	ShutdownDrainDelay time.Duration
+	// DatabaseURL holds the database password: never log it or put it in an error.
+	DatabaseURL       string
+	DBMaxConns        int32
+	DBConnectTimeout  time.Duration
+	DBMaxConnLifetime time.Duration
+	DBMaxConnIdleTime time.Duration
 }
 
 // rawConfig is what the schema parses: every variable as a string, so each rule
@@ -34,6 +42,11 @@ type rawConfig struct {
 	HTTPMaxBodyBytes   string `env:"HTTP_MAX_BODY_BYTES"`
 	HTTPMaxInFlight    string `env:"HTTP_MAX_IN_FLIGHT"`
 	ShutdownDrainDelay string `env:"SHUTDOWN_DRAIN_DELAY"`
+	DatabaseURL        string `env:"DATABASE_URL"`
+	DBMaxConns         string `env:"DB_MAX_CONNS"`
+	DBConnectTimeout   string `env:"DB_CONNECT_TIMEOUT"`
+	DBMaxConnLifetime  string `env:"DB_MAX_CONN_LIFETIME"`
+	DBMaxConnIdleTime  string `env:"DB_MAX_CONN_IDLE_TIME"`
 }
 
 var logLevels = []string{"debug", "info", "warn", "error"}
@@ -46,7 +59,12 @@ var (
 	portRange        = wholeRange{lo: 1, hi: 65535}
 	maxBodyRange     = wholeRange{lo: 1, hi: math.MaxInt64}
 	maxInFlightRange = wholeRange{lo: 1, hi: math.MaxInt}
+	maxConnsRange    = wholeRange{lo: 1, hi: math.MaxInt32}
 )
+
+var postgresURLPrefixes = []string{"postgres://", "postgresql://"}
+
+const databaseURLMessage = "must be set to a postgres:// or postgresql:// URL"
 
 // Each rule carries its own message. Messages state the allowed values only,
 // never the rejected value. Zog's int and duration schemas give an issue with an
@@ -56,8 +74,13 @@ var schema = z.Struct(z.Shape{
 	"HTTPPort":           wholeNumberSchema("8080", portRange, "must be a whole number from 1 to 65535"),
 	"HTTPRequestTimeout": z.String().Default("10s").TestFunc(isPositiveDuration, z.Message("must be a positive duration with a unit, like 10s or 500ms")),
 	"HTTPMaxBodyBytes":   wholeNumberSchema("1048576", maxBodyRange, "must be a whole number of at least 1"),
-	"HTTPMaxInFlight":    wholeNumberSchema("100", maxInFlightRange, "must be a whole number of at least 1"),
+	"HTTPMaxInFlight":    wholeNumberSchema("20", maxInFlightRange, "must be a whole number of at least 1"),
 	"ShutdownDrainDelay": z.String().Default("0s").TestFunc(isZeroOrPositiveDuration, z.Message("must be a zero or positive duration with a unit, like 3s or 500ms")),
+	"DatabaseURL":        z.String().Required(z.Message(databaseURLMessage)).TestFunc(isPostgresURL, z.Message(databaseURLMessage)),
+	"DBMaxConns":         wholeNumberSchema("20", maxConnsRange, "must be a whole number from 1 to 2147483647"),
+	"DBConnectTimeout":   positiveDurationSchema("5s"),
+	"DBMaxConnLifetime":  positiveDurationSchema("1h"),
+	"DBMaxConnIdleTime":  positiveDurationSchema("30m"),
 })
 
 // Load validates the variables that getenv returns. An unset or empty variable takes its default.
@@ -68,7 +91,15 @@ func Load(getenv func(name string) string) (Config, error) {
 	if len(issues) > 0 {
 		return Config{}, invalidVariables(issues)
 	}
-	return convert(raw)
+	cfg, err := convert(raw)
+	if err != nil {
+		return Config{}, err
+	}
+	// Each request in flight may hold one connection, so more requests than connections would queue for one.
+	if cfg.HTTPMaxInFlight > int(cfg.DBMaxConns) {
+		return Config{}, errors.New("HTTP_MAX_IN_FLIGHT: must be at most DB_MAX_CONNS")
+	}
+	return cfg, nil
 }
 
 // convert turns the validated strings into their typed values. The schema accepted every value, so a
@@ -79,7 +110,12 @@ func convert(raw rawConfig) (Config, error) {
 	maxBody, maxBodyErr := convertWholeNumber("HTTP_MAX_BODY_BYTES", raw.HTTPMaxBodyBytes, maxBodyRange)
 	maxInFlight, maxInFlightErr := convertWholeNumber("HTTP_MAX_IN_FLIGHT", raw.HTTPMaxInFlight, maxInFlightRange)
 	drainDelay, drainDelayErr := time.ParseDuration(raw.ShutdownDrainDelay)
-	if err := errors.Join(portErr, timeoutErr, maxBodyErr, maxInFlightErr, drainDelayErr); err != nil {
+	maxConns, maxConnsErr := convertWholeNumber("DB_MAX_CONNS", raw.DBMaxConns, maxConnsRange)
+	connectTimeout, connectTimeoutErr := time.ParseDuration(raw.DBConnectTimeout)
+	lifetime, lifetimeErr := time.ParseDuration(raw.DBMaxConnLifetime)
+	idleTime, idleTimeErr := time.ParseDuration(raw.DBMaxConnIdleTime)
+	err := errors.Join(portErr, timeoutErr, maxBodyErr, maxInFlightErr, drainDelayErr, maxConnsErr, connectTimeoutErr, lifetimeErr, idleTimeErr)
+	if err != nil {
 		return Config{}, fmt.Errorf("convert validated variables: %w", err)
 	}
 	return Config{
@@ -89,6 +125,11 @@ func convert(raw rawConfig) (Config, error) {
 		HTTPMaxBodyBytes:   maxBody,
 		HTTPMaxInFlight:    int(maxInFlight),
 		ShutdownDrainDelay: drainDelay,
+		DatabaseURL:        raw.DatabaseURL,
+		DBMaxConns:         int32(maxConns),
+		DBConnectTimeout:   connectTimeout,
+		DBMaxConnLifetime:  lifetime,
+		DBMaxConnIdleTime:  idleTime,
 	}, nil
 }
 
@@ -117,6 +158,21 @@ func parseWholeNumber(value string, r wholeRange) (int64, bool) {
 		return 0, false
 	}
 	return number, number >= r.lo && number <= r.hi
+}
+
+func positiveDurationSchema(defaultValue string) *z.StringSchema[string] {
+	return z.String().Default(defaultValue).TestFunc(isPositiveDuration, z.Message("must be a positive duration with a unit, like "+defaultValue+" or 500ms"))
+}
+
+// isPostgresURL accepts only the URL form: golang-migrate cannot use pgx's keyword form (host=h user=u).
+func isPostgresURL(value *string, _ z.Ctx) bool {
+	isURLForm := slices.ContainsFunc(postgresURLPrefixes, func(prefix string) bool { return strings.HasPrefix(*value, prefix) })
+	if !isURLForm {
+		return false
+	}
+	// The parse error quotes the URL with its password, so only its absence is used.
+	_, err := pgconn.ParseConfig(*value)
+	return err == nil
 }
 
 func isPositiveDuration(value *string, _ z.Ctx) bool {

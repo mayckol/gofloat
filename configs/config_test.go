@@ -11,8 +11,23 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const testDatabaseURL = "postgres://gofloat:gofloat@127.0.0.1:5432/gofloat?sslmode=disable"
+
+// fromMap reads env, with DATABASE_URL set to testDatabaseURL unless env names it.
 func fromMap(env map[string]string) func(string) string {
-	return func(name string) string { return env[name] }
+	return func(name string) string {
+		value, isSet := env[name]
+		if !isSet && name == "DATABASE_URL" {
+			return testDatabaseURL
+		}
+		return value
+	}
+}
+
+// defaults is the config an env holding only DATABASE_URL loads.
+var defaults = Config{
+	LogLevel: "info", HTTPPort: 8080, HTTPRequestTimeout: 10 * time.Second, HTTPMaxBodyBytes: 1048576, HTTPMaxInFlight: 20,
+	DatabaseURL: testDatabaseURL, DBMaxConns: 20, DBConnectTimeout: 5 * time.Second, DBMaxConnLifetime: time.Hour, DBMaxConnIdleTime: 30 * time.Minute,
 }
 
 func TestLoadReadsTheLogLevel(t *testing.T) {
@@ -51,7 +66,6 @@ func TestLoadRejectsAnInvalidLogLevelWithoutEchoingIt(t *testing.T) {
 }
 
 func TestLoadReadsTheHTTPSettings(t *testing.T) {
-	defaults := Config{LogLevel: "info", HTTPPort: 8080, HTTPRequestTimeout: 10 * time.Second, HTTPMaxBodyBytes: 1048576, HTTPMaxInFlight: 100}
 	tests := []struct {
 		name   string
 		env    map[string]string
@@ -118,6 +132,112 @@ func TestLoadRejectsAnInvalidHTTPSettingWithOneItemAndWithoutEchoingIt(t *testin
 	}
 }
 
+func TestLoadReadsTheDatabaseSettings(t *testing.T) {
+	tests := []struct {
+		name   string
+		env    map[string]string
+		change func(*Config) // what differs from the defaults; nil when nothing does
+	}{
+		{"only DATABASE_URL set", map[string]string{}, nil},
+		{"empty values take the defaults", map[string]string{"DB_MAX_CONNS": "", "DB_CONNECT_TIMEOUT": "", "DB_MAX_CONN_LIFETIME": "", "DB_MAX_CONN_IDLE_TIME": ""}, nil},
+		{"postgresql scheme", map[string]string{"DATABASE_URL": "postgresql://u:pw@db:6543/app"}, func(c *Config) { c.DatabaseURL = "postgresql://u:pw@db:6543/app" }},
+		{"pool size", map[string]string{"DB_MAX_CONNS": "50"}, func(c *Config) { c.DBMaxConns = 50 }},
+		{"largest int32 pool size", map[string]string{"DB_MAX_CONNS": "2147483647"}, func(c *Config) { c.DBMaxConns = math.MaxInt32 }},
+		{"connect timeout", map[string]string{"DB_CONNECT_TIMEOUT": "250ms"}, func(c *Config) { c.DBConnectTimeout = 250 * time.Millisecond }},
+		{"connection lifetime", map[string]string{"DB_MAX_CONN_LIFETIME": "2h"}, func(c *Config) { c.DBMaxConnLifetime = 2 * time.Hour }},
+		{"connection idle time", map[string]string{"DB_MAX_CONN_IDLE_TIME": "90s"}, func(c *Config) { c.DBMaxConnIdleTime = 90 * time.Second }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			want := defaults
+			if tt.change != nil {
+				tt.change(&want)
+			}
+
+			cfg, err := Load(fromMap(tt.env))
+
+			require.NoError(t, err)
+			assert.Equal(t, want, cfg)
+		})
+	}
+}
+
+// pgx's parse error quotes the URL with its password, so the whole message is compared.
+func TestLoadRejectsAMissingOrInvalidDatabaseURLWithoutEchoingIt(t *testing.T) {
+	tests := []struct {
+		name string
+		env  map[string]string
+	}{
+		{"unset", map[string]string{}},
+		{"empty", map[string]string{"DATABASE_URL": ""}},
+		{"another scheme", map[string]string{"DATABASE_URL": "mysql://u:s3cr3t-pw@h/db"}},
+		{"port that is not a number", map[string]string{"DATABASE_URL": "postgres://u:s3cr3t-pw@h:notaport/db"}},
+		{"keyword form", map[string]string{"DATABASE_URL": "host=h user=u"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Load(func(name string) string { return tt.env[name] })
+
+			assert.EqualError(t, err, "DATABASE_URL: must be set to a postgres:// or postgresql:// URL")
+		})
+	}
+}
+
+func TestLoadRejectsAnInvalidDatabaseSettingWithOneItemAndWithoutEchoingIt(t *testing.T) {
+	const maxConnsMessage = "DB_MAX_CONNS: must be a whole number from 1 to 2147483647"
+	tests := []struct {
+		name, variable, value, want string
+	}{
+		{"pool size 0", "DB_MAX_CONNS", "0", maxConnsMessage},
+		{"pool size negative", "DB_MAX_CONNS", "-1", maxConnsMessage},
+		{"pool size text", "DB_MAX_CONNS", "abc", maxConnsMessage},
+		{"pool size above int32", "DB_MAX_CONNS", "2147483648", maxConnsMessage},
+		{"connect timeout 0s", "DB_CONNECT_TIMEOUT", "0s", "DB_CONNECT_TIMEOUT: must be a positive duration with a unit, like 5s or 500ms"},
+		{"connect timeout without a unit", "DB_CONNECT_TIMEOUT", "5", "DB_CONNECT_TIMEOUT: must be a positive duration with a unit, like 5s or 500ms"},
+		{"lifetime text", "DB_MAX_CONN_LIFETIME", "abc", "DB_MAX_CONN_LIFETIME: must be a positive duration with a unit, like 1h or 500ms"},
+		{"lifetime 0s", "DB_MAX_CONN_LIFETIME", "0s", "DB_MAX_CONN_LIFETIME: must be a positive duration with a unit, like 1h or 500ms"},
+		{"idle time negative", "DB_MAX_CONN_IDLE_TIME", "-1m", "DB_MAX_CONN_IDLE_TIME: must be a positive duration with a unit, like 30m or 500ms"},
+		{"idle time without a unit", "DB_MAX_CONN_IDLE_TIME", "30", "DB_MAX_CONN_IDLE_TIME: must be a positive duration with a unit, like 30m or 500ms"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Load(fromMap(map[string]string{tt.variable: tt.value}))
+
+			assert.EqualError(t, err, tt.want)
+		})
+	}
+}
+
+// Each request in flight may hold a connection, so the in-flight limit may not exceed the pool size.
+func TestLoadRejectsAnInFlightLimitAboveThePoolSize(t *testing.T) {
+	const crossCheckMessage = "HTTP_MAX_IN_FLIGHT: must be at most DB_MAX_CONNS"
+	tests := []struct {
+		name         string
+		env          map[string]string
+		wantInFlight int
+		wantMaxConns int32
+		wantErr      string
+	}{
+		{"both unset", map[string]string{}, 20, 20, ""},
+		{"equal", map[string]string{"HTTP_MAX_IN_FLIGHT": "20", "DB_MAX_CONNS": "20"}, 20, 20, ""},
+		{"one above the pool", map[string]string{"HTTP_MAX_IN_FLIGHT": "21", "DB_MAX_CONNS": "20"}, 0, 0, crossCheckMessage},
+		{"pool below the in-flight default", map[string]string{"DB_MAX_CONNS": "10"}, 0, 0, crossCheckMessage},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := Load(fromMap(tt.env))
+
+			if tt.wantErr != "" {
+				assert.EqualError(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantInFlight, cfg.HTTPMaxInFlight)
+			assert.Equal(t, tt.wantMaxConns, cfg.DBMaxConns)
+		})
+	}
+}
+
 func TestLoadReportsEveryInvalidVariable(t *testing.T) {
 	_, err := Load(fromMap(map[string]string{"HTTP_PORT": "0", "HTTP_MAX_IN_FLIGHT": "0"}))
 
@@ -131,7 +251,10 @@ func TestLoadReportsEveryInvalidVariable(t *testing.T) {
 
 // The schema never lets these values through; they stand for a schema and a conversion that disagree.
 func TestConvertReturnsAValueTheSchemaShouldHaveRejected(t *testing.T) {
-	valid := rawConfig{LogLevel: "info", HTTPPort: "8080", HTTPRequestTimeout: "10s", HTTPMaxBodyBytes: "1048576", HTTPMaxInFlight: "100", ShutdownDrainDelay: "3s"}
+	valid := rawConfig{
+		LogLevel: "info", HTTPPort: "8080", HTTPRequestTimeout: "10s", HTTPMaxBodyBytes: "1048576", HTTPMaxInFlight: "20", ShutdownDrainDelay: "3s",
+		DatabaseURL: testDatabaseURL, DBMaxConns: "20", DBConnectTimeout: "5s", DBMaxConnLifetime: "1h", DBMaxConnIdleTime: "30m",
+	}
 	tests := []struct {
 		name   string
 		change func(*rawConfig)
@@ -140,6 +263,7 @@ func TestConvertReturnsAValueTheSchemaShouldHaveRejected(t *testing.T) {
 		{"port out of range", func(r *rawConfig) { r.HTTPPort = "65536" }, "HTTP_PORT"},
 		{"body limit of 0", func(r *rawConfig) { r.HTTPMaxBodyBytes = "0" }, "HTTP_MAX_BODY_BYTES"},
 		{"in-flight limit that is not a number", func(r *rawConfig) { r.HTTPMaxInFlight = "many" }, "HTTP_MAX_IN_FLIGHT"},
+		{"pool size above int32", func(r *rawConfig) { r.DBMaxConns = "2147483648" }, "DB_MAX_CONNS"},
 		{"timeout without a unit", func(r *rawConfig) { r.HTTPRequestTimeout = "10" }, "time: missing unit"},
 	}
 	for _, tt := range tests {
@@ -157,9 +281,10 @@ func TestConvertReturnsAValueTheSchemaShouldHaveRejected(t *testing.T) {
 
 func TestEveryVariableTheSchemaReadsIsDocumentedInEnvExample(t *testing.T) {
 	var read []string
+	getenv := fromMap(map[string]string{})
 	_, err := Load(func(name string) string {
 		read = append(read, name)
-		return ""
+		return getenv(name)
 	})
 	require.NoError(t, err)
 
