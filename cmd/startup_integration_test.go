@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
@@ -24,7 +23,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/mayckol/gofloat/internal/infra/database"
 	"github.com/mayckol/gofloat/internal/testbin"
 	"github.com/mayckol/gofloat/internal/testdb"
 )
@@ -213,7 +211,7 @@ func TestAPIStartsWhilePostgresIsDownAndReadyzNamesItWithoutLeakingThePassword(t
 func TestMigrateBringsAFreshDatabaseToTheLatestEmbeddedVersionAndARerunChangesNothing(t *testing.T) {
 	pool, databaseURL := testdb.New(t)
 	schema, freshURL := freshSchema(t, pool, databaseURL)
-	latest := latestEmbeddedVersion(t)
+	latest := testdb.LatestVersion(t)
 	env := []string{"DATABASE_URL=" + freshURL}
 
 	for _, run := range []string{"first run", "second run"} {
@@ -278,22 +276,6 @@ func freshSchema(t *testing.T, pool *pgxpool.Pool, databaseURL string) (string, 
 	query.Set("search_path", schema)
 	u.RawQuery = query.Encode()
 	return schema, u.String()
-}
-
-// latestEmbeddedVersion reads the highest NNNNNN prefix of the up files built into the binary.
-func latestEmbeddedVersion(t *testing.T) uint {
-	t.Helper()
-	names, err := fs.Glob(database.Migrations, "*.up.sql")
-	require.NoError(t, err)
-	require.NotEmpty(t, names, "no migration is embedded")
-	var latest uint
-	for _, name := range names {
-		prefix, _, _ := strings.Cut(name, "_")
-		version, err := strconv.ParseUint(prefix, 10, 64)
-		require.NoError(t, err, "migration %s has no numeric prefix", name)
-		latest = max(latest, uint(version))
-	}
-	return latest
 }
 
 // get returns the status and the body of GET path on the api at port.

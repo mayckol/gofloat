@@ -83,9 +83,11 @@ seed:
 	docker compose run --rm seed
 
 # Only what `make run` needs: postgres, migrated and seeded, without the APIs or nginx.
-# `up --wait` can return while seed still runs, so `wait seed` waits for it and exits with its code.
+# No --wait: it fails as soon as it sees seed exited, even with code 0, since nothing selected here
+# depends on seed. `up -d` still fails when migrate fails (seed waits for it to complete), and
+# `wait seed` waits for the seed to end and exits with its code.
 deps-up:
-	docker compose up -d --build --wait postgres migrate seed
+	docker compose up -d --build postgres migrate seed
 	docker compose wait seed
 
 docker-run:

@@ -3,8 +3,6 @@
 package database_test
 
 import (
-	"io/fs"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -24,7 +22,7 @@ import (
 // itself over the same embedded files, down to zero and up again.
 func TestEmbeddedMigrationsGoDownToZeroAndUpAgain(t *testing.T) {
 	pool, databaseURL := testdb.New(t)
-	latest := latestEmbeddedVersion(t)
+	latest := testdb.LatestVersion(t)
 	require.GreaterOrEqual(t, latest, uint(1), "no migration is embedded")
 
 	source, err := iofs.New(database.Migrations, ".")
@@ -50,21 +48,6 @@ func assertVersion(t *testing.T, m *migrate.Migrate, want uint) {
 	require.NoError(t, err)
 	assert.Equal(t, want, version, "applied version")
 	assert.False(t, dirty, "the version is dirty")
-}
-
-// latestEmbeddedVersion reads the highest NNNNNN prefix of the embedded up files.
-func latestEmbeddedVersion(t *testing.T) uint {
-	t.Helper()
-	names, err := fs.Glob(database.Migrations, "*.up.sql")
-	require.NoError(t, err)
-	var latest uint
-	for _, name := range names {
-		prefix, _, _ := strings.Cut(name, "_")
-		version, err := strconv.ParseUint(prefix, 10, 64)
-		require.NoError(t, err, "migration %s has no numeric prefix", name)
-		latest = max(latest, uint(version))
-	}
-	return latest
 }
 
 // objectsInSchema lists what the current schema holds: relations other than indexes (an index

@@ -6,8 +6,10 @@ package testdb
 import (
 	"context"
 	"crypto/rand"
+	"io/fs"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -55,6 +57,23 @@ func New(t *testing.T) (*pgxpool.Pool, string) {
 	// Registered after the drop, so it runs before it: cleanups run last in, first out.
 	t.Cleanup(pool.Close)
 	return pool, schemaURL
+}
+
+// LatestVersion reads the highest NNNNNN prefix of the up files embedded in package database, the
+// version a fully migrated schema is at.
+func LatestVersion(t *testing.T) uint {
+	t.Helper()
+	names, err := fs.Glob(database.Migrations, "*.up.sql")
+	require.NoError(t, err)
+	require.NotEmpty(t, names, "no migration is embedded")
+	var latest uint
+	for _, name := range names {
+		prefix, _, _ := strings.Cut(name, "_")
+		version, err := strconv.ParseUint(prefix, 10, 64)
+		require.NoError(t, err, "migration %s has no numeric prefix", name)
+		latest = max(latest, uint(version))
+	}
+	return latest
 }
 
 func startServer(t *testing.T) string {
