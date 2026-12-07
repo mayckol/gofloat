@@ -75,13 +75,41 @@ jobs:
   docker:
     name: Docker
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
+      # The migrate make targets run the pinned migrate CLI through go run.
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
       - name: Build the image and start the stack
         run: make docker-run
       - name: Smoke tests
         run: bash test/e2e/smoke.sh
+      # TC-23: the database make targets work with no migrate or psql on the runner, and deps-up and
+      # seed build the image from the checkout. gofloat:dev is first re-tagged to the postgres image,
+      # which cannot run `migrate`, standing for an image built on another branch: a target that
+      # skips the build fails.
+      - name: Database make targets (TC-23)
+        run: |
+          make docker-down
+          cp .env.example .env
+          stand_in=$(docker compose config --format json | jq -r .services.postgres.image)
+          docker tag "$stand_in" gofloat:dev
+          make deps-up
+          health=$(docker compose ps --format '{{.Health}}' postgres)
+          [ "$health" = healthy ] || { echo "postgres: got health '$health', want healthy"; exit 1; }
+          for service in migrate seed; do
+            state=$(docker compose ps -a --format '{{.State}} {{.ExitCode}}' "$service")
+            [ "$state" = "exited 0" ] || { echo "$service: got '$state', want 'exited 0'"; exit 1; }
+          done
+          services=$(docker compose ps -a --format '{{.Service}}' | sort | paste -sd ' ')
+          [ "$services" = "migrate postgres seed" ] || { echo "containers: got '$services', want 'migrate postgres seed'"; exit 1; }
+          make migrate-down
+          make migrate-up
+          make migrate-up
+          docker tag "$stand_in" gofloat:dev
+          make seed
       - name: Compose logs
         if: failure()
         run: docker compose logs

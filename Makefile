@@ -1,4 +1,4 @@
-# Shell prefix for the recipes that need the values of .env (run, migrate-up, migrate-down, seed).
+# Shell prefix for the recipes that need the values of .env (run, migrate-up, migrate-down).
 # It reads .env as plain NAME=value lines, not as make syntax: values are used as written,
 # with no quote removal, no $ expansion and no trailing comments. A variable already set
 # in the caller's environment wins over the same name in .env, also when it is set but empty.
@@ -20,6 +20,11 @@ GOLANGCI_LINT ?= go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v
 
 # Pinned like golangci-lint, so `make sqlc` needs no sqlc on the host and generates the same code everywhere.
 SQLC ?= go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1
+
+# Pinned to the golang-migrate version in go.mod, built with its postgres driver, so the migrate
+# targets need no migrate on the host. Its default migrations table, schema_migrations, is the one
+# `api migrate` (database.Migrate) writes, so both see the same version.
+MIGRATE ?= go run -tags postgres github.com/golang-migrate/migrate/v4/cmd/migrate@v4.20.1
 
 .PHONY: build run lint fmt mocks sqlc \
 	test test-unit test-integration test-e2e cover \
@@ -61,20 +66,27 @@ cover:
 	go test -tags integration -coverpkg=./internal/...,./pkg/...,./configs/... -coverprofile=coverage.out ./...
 
 migrate-up:
-	$(LOAD_ENV) migrate -path internal/infra/database/migrations -database "$$DATABASE_URL" up
+	$(LOAD_ENV) $(MIGRATE) -path internal/infra/database/migrations -database "$$DATABASE_URL" up
 
 migrate-down:
-	$(LOAD_ENV) migrate -path internal/infra/database/migrations -database "$$DATABASE_URL" down 1
+	$(LOAD_ENV) $(MIGRATE) -path internal/infra/database/migrations -database "$$DATABASE_URL" down 1
 
 migrate-new:
 	@test -n "$(name)" || { echo "usage: make migrate-new name=<migration_name>" >&2; exit 1; }
-	migrate create -ext sql -dir internal/infra/database/migrations -seq "$(name)"
+	$(MIGRATE) create -ext sql -dir internal/infra/database/migrations -seq "$(name)"
 
+# The seed service runs psql in its container, after migrate (its dependency), so the host needs no psql.
+# The build comes first: migrate then runs the migrations of the checked-out code, never an old
+# gofloat:dev, and compose never tries to pull one.
 seed:
-	$(LOAD_ENV) for f in internal/infra/database/seed/*.sql; do [ -e "$$f" ] || continue; psql "$$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$$f" || exit 1; done
+	docker compose build migrate
+	docker compose run --rm seed
 
+# Only what `make run` needs: postgres, migrated and seeded, without the APIs or nginx.
+# `up --wait` can return while seed still runs, so `wait seed` waits for it and exits with its code.
 deps-up:
-	docker compose up -d postgres kafka
+	docker compose up -d --build --wait postgres migrate seed
+	docker compose wait seed
 
 docker-run:
 	docker compose up -d --build --wait
