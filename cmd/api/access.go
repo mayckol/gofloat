@@ -61,7 +61,7 @@ func clientCreate(ctx context.Context, access *service.APIAccess, args []string)
 	flags := newFlagSet()
 	name := flags.String("name", "", "")
 	role := flags.String("role", "", "")
-	if err := parseFlags(flags, args, 0); err != nil {
+	if _, err := parseFlags(flags, args, 0); err != nil {
 		return err
 	}
 	client, err := access.CreateClient(ctx, *name, *role)
@@ -76,7 +76,7 @@ func clientDisable(ctx context.Context, access *service.APIAccess, args []string
 	flags := newFlagSet()
 	name := flags.String("name", "", "")
 	by := flags.String("by", "", "")
-	if err := parseFlags(flags, args, 0); err != nil {
+	if _, err := parseFlags(flags, args, 0); err != nil {
 		return err
 	}
 	client, disabledNow, err := access.DisableClient(ctx, *name, *by)
@@ -98,7 +98,7 @@ func keyCreate(ctx context.Context, access *service.APIAccess, args []string) er
 	client := flags.String("client", "", "")
 	env := flags.String("env", "live", "")
 	ttl := flags.String("ttl", "", "")
-	if err := parseFlags(flags, args, 0); err != nil {
+	if _, err := parseFlags(flags, args, 0); err != nil {
 		return err
 	}
 	key, stored, err := access.CreateKey(ctx, service.NewKey{ClientName: *client, Env: *env, TTL: *ttl})
@@ -114,10 +114,11 @@ func keyCreate(ctx context.Context, access *service.APIAccess, args []string) er
 func keyRevoke(ctx context.Context, access *service.APIAccess, args []string) error {
 	flags := newFlagSet()
 	by := flags.String("by", "", "")
-	if err := parseFlags(flags, args, 1); err != nil {
+	positional, err := parseFlags(flags, args, 1)
+	if err != nil {
 		return err
 	}
-	key, revokedNow, err := access.RevokeKey(ctx, flags.Arg(0), *by)
+	key, revokedNow, err := access.RevokeKey(ctx, positional[0], *by)
 	if err != nil {
 		return err
 	}
@@ -136,25 +137,24 @@ func newFlagSet() *flag.FlagSet {
 	return flags
 }
 
-// parseFlags parses args with flags allowed before and after the positional arguments, which must
-// be exactly positional many. After it, flags.Args() holds them.
-func parseFlags(flags *flag.FlagSet, args []string, positional int) error {
-	var found []string
-	for {
+// parseFlags parses args with flags allowed before and after the positional arguments, and returns
+// those, which must be exactly want many.
+func parseFlags(flags *flag.FlagSet, args []string, want int) ([]string, error) {
+	var positional []string
+	for len(args) > 0 {
 		if err := flags.Parse(args); err != nil {
-			return fmt.Errorf("%w; %s", err, usage)
+			return nil, fmt.Errorf("%w; %s", err, usage)
 		}
 		if flags.NArg() == 0 {
 			break
 		}
-		found = append(found, flags.Arg(0))
+		positional = append(positional, flags.Arg(0))
 		args = flags.Args()[1:]
 	}
-	if len(found) != positional {
-		return fmt.Errorf("want %d positional arguments, got %d; %s", positional, len(found), usage)
+	if len(positional) != want {
+		return nil, fmt.Errorf("want %d positional arguments, got %d; %s", want, len(positional), usage)
 	}
-	// Parse once more so flags.Args() returns the positional arguments in order.
-	return flags.Parse(append([]string{"--"}, found...))
+	return positional, nil
 }
 
 func failUnknownCommand(args []string) {
