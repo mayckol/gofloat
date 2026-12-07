@@ -7,6 +7,8 @@
 # It needs only curl, jq and docker compose, and takes about 3 minutes.
 # It stops at the first failed check and says which check, what it got and what it wanted.
 # It ends with api-1 and api-2 stopped, so finish with `make docker-down`.
+# It makes its own admin client and key with the make targets, and leaves them in the dev database:
+# records are never deleted, so each run adds one disabled smoke-* client and one revoked key.
 #
 # nginx allows 100 req/s with a burst of 200 per IP, and 20 req/s with a burst of 40 per key.
 # That sets the order: every group of checks starts after a refill of the per-IP bucket (200 / 100 = 2 s),
@@ -429,6 +431,85 @@ tc20_readyz_follows_postgres() {
   expect_eq "api-2 StartedAt after the Postgres restart" "$(state_of api-2 StartedAt)" "${started[1]}"
 }
 
+# --- TC-11 (keys): smoke's own admin client and key, made and revoked with the make targets ---
+
+# Client names are lowercase letters, digits and hyphens.
+smoke_client="smoke-${run_id,,}"
+smoke_key=""
+smoke_key_id=""
+
+# key_answers STATUS KEY sends two pings with KEY in a row, one to each replica under round robin,
+# and succeeds when both answer STATUS.
+key_answers() {
+  for _ in 1 2; do
+    req GET /api/v1/ping --max-time 3 -H "X-API-Key: $2"
+    [[ $STATUS == "$1" ]] || return 1
+  done
+}
+
+# run_make OUTPUT_FILE ARG... runs make with the args, its stdout and stderr in OUTPUT_FILE, and fails the
+# check when it exits non-zero.
+run_make() {
+  local output=$1
+  shift
+  make "$@" > "$output" 2>&1 || fail "make $*" "exit code $?, output $(head -c 300 "$output")" "exit code 0"
+}
+
+tc11_smoke_key_served() {
+  check "TC-11 (keys) make client-create and make key-create give smoke its own admin key, served by both replicas within 15 s"
+  run_make "$WORK/client-create.out" client-create name="$smoke_client" role=admin
+  # stdout is captured alone, as a script would: it must hold the key and nothing else.
+  smoke_key=$(make key-create client="$smoke_client" ttl=1h 2> "$WORK/key-create.err") \
+    || fail "make key-create client=$smoke_client ttl=1h" "exit code $?, stderr $(head -c 300 "$WORK/key-create.err")" "exit code 0"
+  [[ $smoke_key =~ ^gf_(live|test)_[0-9A-Za-z]{12}_[0-9A-Za-z]{49}$ ]] \
+    || fail "stdout of make key-create" "$(wc -l <<< "$smoke_key") line(s), ${#smoke_key} characters" "exactly one line, the key"
+  smoke_key_id=${smoke_key:8:12}
+  poll 15 0.5 key_answers 404 "$smoke_key" \
+    || fail "GET /api/v1/ping with smoke's key to both replicas within 15 s" "status $STATUS (curl exit $CURL_RC), body $(head -c 200 "$WORK/resp.b")" "404 route.not_found"
+  expect_problem 404 "Not Found" route.not_found
+}
+
+# access_identity REQUEST_ID prints [client, role, key_id] of the api access line ("request") with that request_id.
+access_identity() {
+  docker compose logs --no-log-prefix api-1 api-2 2> /dev/null \
+    | jq -nRc --arg id "$1" 'first(inputs | fromjson? | select(.msg == "request" and .request_id == $id) | [.client, .role, .key_id])'
+}
+
+# psql_value SQL prints the value SQL selects, read in the postgres container as its own user.
+psql_value() {
+  docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "$1"' sh "$1"
+}
+
+# The demo keys expire 90 days after the first seed and are never renewed, so the answer follows the
+# expires_at of the seeded row: smoke passes on an old dev volume too, and names the fix.
+tc11_demo_admin_key() {
+  check "TC-11 (keys) the demo admin key of .env.example gets 404 until its seeded expires_at, 401 after it"
+  local key has_expired
+  key=$(sed -n 's/^# DEMO_ADMIN_API_KEY=//p' .env.example)
+  [[ $key =~ ^gf_test_[0-9A-Za-z]{12}_[0-9A-Za-z]{49}$ ]] \
+    || fail "DEMO_ADMIN_API_KEY line of .env.example" "\"$key\"" "one well-formed gf_test_ key"
+  has_expired=$(psql_value "SELECT expires_at <= now() FROM api_keys WHERE key_id = '${key:8:12}'" 2>&1 || true)
+  req GET /api/v1/ping -H "X-API-Key: $key"
+  case $has_expired in
+    f) expect_problem 404 "Not Found" route.not_found ;;
+    t)
+      expect_problem 401 "Unauthorized" auth.unauthenticated
+      echo "   the demo keys have expired: run docker compose down -v (it deletes the dev database), then make docker-run, for fresh ones"
+      ;;
+    *) fail "expires_at <= now() of the seeded key_id ${key:8:12}" "\"$has_expired\"" "t or f (is the seed applied?)" ;;
+  esac
+}
+
+# Run before TC-14: the make targets run in api-1, which TC-14 and TC-15 stop.
+tc11_smoke_key_revoked() {
+  check "TC-11 (keys) after make key-revoke smoke's key gets 401 on both replicas within 15 s, and make client-disable exits 0"
+  run_make "$WORK/key-revoke.out" key-revoke key_id="$smoke_key_id" by=smoke
+  poll 15 0.5 key_answers 401 "$smoke_key" \
+    || fail "GET /api/v1/ping with the revoked key to both replicas within 15 s" "status $STATUS (curl exit $CURL_RC), body $(head -c 200 "$WORK/resp.b")" "401 auth.unauthenticated"
+  expect_problem 401 "Unauthorized" auth.unauthenticated
+  run_make "$WORK/client-disable.out" client-disable name="$smoke_client" by=smoke
+}
+
 # --- TC-6 to TC-9: request ids, body limit and /metrics ---
 
 hex32='^[0-9a-f]{32}$'
@@ -463,11 +544,15 @@ make_body() {
 
 tc7_body_limit() {
   local body
-  check "TC-7a a body of exactly 1,048,576 bytes reaches the API"
+  local request_id
+  check "TC-7a a body of exactly 1,048,576 bytes reaches the API, and its access line names smoke's client, admin and key_id"
   body=$(make_body 1048576)
-  req POST /api/v1/ping -H 'Content-Type: application/json' --data-binary "@$body"
+  req POST /api/v1/ping -H 'Content-Type: application/json' -H "X-API-Key: $smoke_key" --data-binary "@$body"
   expect_problem 404 "Not Found" route.not_found
-  expect_in_logs "$(resp_header X-Request-ID)"
+  request_id=$(resp_header X-Request-ID)
+  expect_in_logs "$request_id"
+  expect_eq "[client, role, key_id] of the api access line" "$(access_identity "$request_id")" \
+    "$(jq -nc --arg client "$smoke_client" --arg key_id "$smoke_key_id" '[$client, "admin", $key_id]')"
 
   check "TC-7b a body of 1,048,577 bytes gets the 413 from nginx alone"
   body=$(make_body 1048577)
@@ -564,7 +649,7 @@ tc16_no_secret_in_logs() {
     || fail "nginx log" "no line with the key_id $key_id" "lines with the key_id of TC-10's key"
   local service secret_part
   for service in nginx api-1 api-2; do
-    for secret_part in "$secret" "$other_secret"; do
+    for secret_part in "$secret" "$other_secret" "${smoke_key:21}"; do
       ! log_has "$service" "$secret_part" || fail "$service log" "a line with the 49-character secret part of a key" "no such line"
     done
   done
@@ -607,15 +692,15 @@ traffic_has_samples() {
   (( $(cat "$WORK"/traffic/*.log 2> /dev/null | wc -l) >= $1 ))
 }
 
-# expect_traffic_served DIR STOP_END_MS MIN_LATE: every request logged in DIR got a 200 or the API's 404,
-# within 3 s, and at least MIN_LATE of them were sent after api-1's skip had ended.
+# expect_traffic_served DIR STOP_END_MS MIN_LATE: every request logged in DIR got a 200 or, for the keyless
+# ping, the API's 401, within 3 s, and at least MIN_LATE of them were sent after api-1's skip had ended.
 expect_traffic_served() {
   local dir=$1 stop_end=$2 min_late=$3 late=0 started method path status rc when
   cat "$dir"/*.log > "$WORK/traffic.all"
   while read -r started method path status rc; do
     when="sent $(( started - stop_end )) ms after the stop returned"
     [[ $rc == 0 ]] || fail "$method $path $when: curl exit code" "$rc" "0 (no failure, no timeout over 3 s)"
-    [[ $status == 200 || $status == 404 ]] || fail "$method $path $when: status" "$status" "200 or 404"
+    [[ $status == 200 || $status == 401 ]] || fail "$method $path $when: status" "$status" "200 or 401"
     if (( started > stop_end + 6000 )); then
       late=$(( late + 1 ))
     fi
@@ -740,10 +825,12 @@ tc5_replicas_not_published
 tc21_postgres_on_loopback_only
 tc16_telemetry_metrics_served
 tc20_readyz_follows_postgres
+tc11_smoke_key_served
 
 refill
 tc6_request_ids
 tc7_body_limit
+tc11_demo_admin_key
 tc8_hostile_request_id
 tc9_metrics_denied
 
@@ -760,6 +847,9 @@ tc16_no_secret_in_logs
 
 refill
 tc13_per_ip_limit
+
+refill
+tc11_smoke_key_revoked
 
 refill
 tc14_stop_api_1_under_traffic
