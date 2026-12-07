@@ -57,15 +57,18 @@ var kindProblems = []kindProblem{
 	{apperr.ErrValidation, problem{status: http.StatusUnprocessableEntity, code: "validation.failed", detail: "The request failed validation."}},
 	{apperr.ErrPreconditionFailed, problem{status: http.StatusPreconditionFailed, code: "precondition.failed", detail: "The resource does not match the precondition of the request."}},
 	{apperr.ErrUnavailable, problem{status: http.StatusServiceUnavailable, code: "server.unavailable", detail: "The service is temporarily unavailable. Retry the request."}},
-	{apperr.ErrUnauthenticated, problem{status: http.StatusUnauthorized, code: "auth.unauthenticated", detail: "Authentication is required."}},
-	{apperr.ErrForbidden, problem{status: http.StatusForbidden, code: "auth.forbidden", detail: "You are not allowed to do this."}},
+	{apperr.ErrUnauthenticated, unauthenticatedProblem},
+	{apperr.ErrForbidden, forbiddenProblem},
 }
 
 var (
-	internalProblem     = problem{status: http.StatusInternalServerError, code: "internal", detail: "An internal error occurred."}
-	timeoutProblem      = problem{status: http.StatusServiceUnavailable, code: "request.timeout", detail: "The request took too long. Retry it."}
-	shuttingDownProblem = problem{status: http.StatusServiceUnavailable, code: "server.shutting_down", detail: "The server is shutting down. Retry the request."}
-	overloadedProblem   = problem{status: http.StatusServiceUnavailable, code: "server.overloaded", detail: "The server is busy. Retry the request."}
+	internalProblem        = problem{status: http.StatusInternalServerError, code: "internal", detail: "An internal error occurred."}
+	timeoutProblem         = problem{status: http.StatusServiceUnavailable, code: "request.timeout", detail: "The request took too long. Retry it."}
+	shuttingDownProblem    = problem{status: http.StatusServiceUnavailable, code: "server.shutting_down", detail: "The server is shutting down. Retry the request."}
+	overloadedProblem      = problem{status: http.StatusServiceUnavailable, code: "server.overloaded", detail: "The server is busy. Retry the request."}
+	unauthenticatedProblem = problem{status: http.StatusUnauthorized, code: "auth.unauthenticated", detail: "Authentication is required."}
+	forbiddenProblem       = problem{status: http.StatusForbidden, code: "auth.forbidden", detail: "You are not allowed to do this."}
+	authUnavailableProblem = problem{status: http.StatusServiceUnavailable, code: "auth.unavailable", detail: "The service cannot check API keys right now. Retry the request."}
 )
 
 type responseHeader struct {
@@ -132,6 +135,21 @@ func WriteShuttingDown(w http.ResponseWriter) {
 // WriteOverloaded answers 503 server.overloaded, for code that answers outside Handle.
 func WriteOverloaded(w http.ResponseWriter) {
 	writeKnown(w, overloadedProblem)
+}
+
+// WriteUnauthenticated answers 401 auth.unauthenticated with the one generic detail, for code that answers outside Handle.
+func WriteUnauthenticated(w http.ResponseWriter) {
+	writeKnown(w, unauthenticatedProblem)
+}
+
+// WriteForbidden answers 403 auth.forbidden, for code that answers outside Handle.
+func WriteForbidden(w http.ResponseWriter) {
+	writeKnown(w, forbiddenProblem)
+}
+
+// WriteAuthUnavailable answers 503 auth.unavailable, for a key that cannot be checked until the key list is fresh again.
+func WriteAuthUnavailable(w http.ResponseWriter) {
+	writeKnown(w, authUnavailableProblem)
 }
 
 func writeKnown(w http.ResponseWriter, p problem) {
