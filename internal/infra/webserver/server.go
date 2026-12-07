@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 
+	"github.com/mayckol/gofloat/internal/entity"
 	"github.com/mayckol/gofloat/internal/infra/lifecycle"
 	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
 	"github.com/mayckol/gofloat/internal/infra/webserver/middleware"
@@ -31,9 +32,11 @@ type Options struct {
 	Listener net.Listener
 	// Readiness holds the checks behind /readyz. Nil gives an empty registry.
 	Readiness *Readiness
-	// Routes mounts the handlers under /api/v1, after the timeout, body limit and load shed.
-	// Nil mounts none.
+	// Routes mounts the handlers under /api/v1, after the timeout, body limit, load shed and
+	// authentication. Nil mounts none.
 	Routes func(r chi.Router)
+	// Authenticator tells who calls /api/v1. Nil refuses every /api/v1 request with 401.
+	Authenticator middleware.Authenticator
 
 	// RequestTimeout is the deadline of every /api/v1 request. Zero means 10 s.
 	RequestTimeout time.Duration
@@ -83,7 +86,8 @@ func New(opts Options) *Server {
 
 // newRouter puts recover, request id, tracing, the recover inside the span and the access log on
 // everything; tracing lets every path but /api/v1 through untraced. The probes stop there, so a
-// saturated instance still answers them; /api/v1 adds the timeout, the body limit and the load shed.
+// saturated instance still answers them; /api/v1 adds the timeout, the body limit, the load shed and,
+// last, authentication, which also guards its 404 and 405.
 func newRouter(opts Options, readiness *Readiness) http.Handler {
 	r := chi.NewRouter()
 	r.Use(
@@ -100,12 +104,16 @@ func newRouter(opts Options, readiness *Readiness) http.Handler {
 	r.Get("/readyz", readiness.Readyz)
 	rejected := handlers.NewRejectedCounter(meterProvider(opts))
 	r.Route("/api/v1", func(r chi.Router) {
-		r.Use(
+		api := chi.Chain(
 			carryRejected(rejected),
 			middleware.Timeout(cmp.Or(opts.RequestTimeout, 10*time.Second)),
 			middleware.BodyLimit(cmp.Or(opts.MaxBodyBytes, 1<<20)),
 			middleware.LoadShed(cmp.Or(opts.MaxInFlight, 20)),
+			middleware.Authenticate(opts.Authenticator),
 		)
+		r.Use(api...)
+		r.NotFound(afterAuthentication(api, handlers.NotFound))
+		r.MethodNotAllowed(afterAuthentication(api, handlers.MethodNotAllowed))
 		if opts.Routes != nil {
 			opts.Routes(r)
 		}
@@ -134,6 +142,21 @@ func carryRejected(counter metric.Int64Counter) func(http.Handler) http.Handler 
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			next.ServeHTTP(w, r.WithContext(handlers.WithRejected(r.Context(), counter)))
 		})
+	}
+}
+
+// afterAuthentication answers a /api/v1 404 or 405 only to an authenticated caller. A group with no
+// routes skips its middleware and calls its NotFound directly, so a request that has not been
+// through api yet goes through it now; one that has is answered as is, so it is not authenticated
+// twice nor holds a second load-shed slot.
+func afterAuthentication(api chi.Middlewares, answer http.HandlerFunc) http.HandlerFunc {
+	throughAPI := api.HandlerFunc(answer)
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, isAuthenticated := entity.PrincipalFrom(r.Context()); isAuthenticated {
+			answer(w, r)
+			return
+		}
+		throughAPI.ServeHTTP(w, r)
 	}
 }
 

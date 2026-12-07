@@ -35,10 +35,12 @@ import (
 	"github.com/mayckol/gofloat/internal/infra/webserver/webservertest"
 )
 
-// testOptions are limits no test reaches by accident; a test lowers the one it checks.
+// testOptions are limits no test reaches by accident; a test lowers the one it checks. Every
+// request is authenticated as the admin, so only the auth tests send keys.
 func testOptions(routes func(r chi.Router)) webserver.Options {
 	return webserver.Options{
 		Routes:         routes,
+		Authenticator:  webservertest.AdminAuthenticator{},
 		RequestTimeout: 10 * time.Second,
 		MaxBodyBytes:   1 << 20,
 		MaxInFlight:    10,
@@ -411,7 +413,10 @@ func TestZeroLimitOptionsServeAnAPIRequestWithABody(t *testing.T) {
 		}
 		return echoRoute(w, r)
 	}
-	srv := webserver.New(webserver.Options{Routes: func(r chi.Router) { r.Post("/echo", handlers.Handle(echoWithinDeadline)) }})
+	srv := webserver.New(webserver.Options{
+		Routes:        func(r chi.Router) { r.Post("/echo", handlers.Handle(echoWithinDeadline)) },
+		Authenticator: webservertest.AdminAuthenticator{},
+	})
 	rec := httptest.NewRecorder()
 
 	srv.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/echo", strings.NewReader(`{"name":"ship"}`)))

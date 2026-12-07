@@ -19,6 +19,7 @@ import (
 	"github.com/mayckol/gofloat/internal/infra/telemetry"
 	"github.com/mayckol/gofloat/internal/infra/webserver"
 	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
+	"github.com/mayckol/gofloat/internal/infra/webserver/webservertest"
 )
 
 // prometheusUID is the uid of the Prometheus datasource that provisioning/datasources gives Grafana.
@@ -179,6 +180,7 @@ func scrapeAfterOneOfEachAnswer(t *testing.T) string {
 				return r.Context().Err()
 			}))
 		},
+		Authenticator:  webservertest.AdminAuthenticator{},
 		MaxInFlight:    1,
 		RequestTimeout: 10 * time.Millisecond,
 		MeterProvider:  tel.MeterProvider(),
