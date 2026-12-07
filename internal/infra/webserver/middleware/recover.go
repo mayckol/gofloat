@@ -7,6 +7,8 @@ import (
 	"runtime/debug"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 
 	"github.com/mayckol/gofloat/internal/infra/logger"
@@ -18,6 +20,23 @@ import (
 // request id from the X-Request-ID response header and not from the context, which has none yet.
 // A panic with http.ErrAbortHandler is raised again: it is how a handler aborts a response on purpose.
 func Recover(next http.Handler) http.Handler {
+	return recoverWith(next, func(w *startedWriter, r *http.Request, panicValue any) {
+		answerPanic(w, panicLogger(w, r), panicValue)
+	})
+}
+
+// RecoverInSpan is the recover step that runs inside the server span, between Tracing and AccessLog.
+// Its panic line carries the span's ids and the request id RequestID put on the context logger, and
+// it marks the span as failed. Its 500 is written before the span ends, so the request metrics
+// record it. Recover stays outermost for a panic in RequestID or in Tracing itself.
+func RecoverInSpan(next http.Handler) http.Handler {
+	return recoverWith(next, func(w *startedWriter, r *http.Request, panicValue any) {
+		trace.SpanFromContext(r.Context()).SetStatus(codes.Error, "panic recovered")
+		answerPanic(w, logger.FromContext(r.Context()), panicValue)
+	})
+}
+
+func recoverWith(next http.Handler, answer func(w *startedWriter, r *http.Request, panicValue any)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tracked := &startedWriter{ResponseWriter: w}
 		defer func() {
@@ -28,22 +47,26 @@ func Recover(next http.Handler) http.Handler {
 			if err, ok := panicValue.(error); ok && errors.Is(err, http.ErrAbortHandler) {
 				panic(panicValue)
 			}
-			answerPanic(tracked, r, panicValue)
+			answer(tracked, r, panicValue)
 		}()
 		next.ServeHTTP(tracked, r)
 	})
 }
 
-// answerPanic logs the panic with its stack and, when the response has not started, answers 500.
-// The panic value and the stack are only logged: they never reach the client.
-func answerPanic(w *startedWriter, r *http.Request, panicValue any) {
+// panicLogger is the request logger with the response's request id, made here when RequestID has not run.
+func panicLogger(w *startedWriter, r *http.Request) *zap.Logger {
 	id := w.Header().Get("X-Request-ID")
 	if id == "" {
 		id = uuid.Must(uuid.NewV7()).String()
 		w.Header().Set("X-Request-ID", id)
 	}
-	logger.FromContext(r.Context()).Error("panic recovered",
-		logger.RequestID(id),
+	return logger.FromContext(r.Context()).With(logger.RequestID(id))
+}
+
+// answerPanic logs the panic with its stack and, when the response has not started, answers 500.
+// The panic value and the stack are only logged: they never reach the client.
+func answerPanic(w *startedWriter, log *zap.Logger, panicValue any) {
+	log.Error("panic recovered",
 		zap.String("panic", fmt.Sprint(panicValue)),
 		zap.String("stack", string(debug.Stack())),
 	)

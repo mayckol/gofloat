@@ -14,6 +14,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/metric/noop"
+	"go.opentelemetry.io/otel/trace"
+	tracenoop "go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/mayckol/gofloat/internal/infra/lifecycle"
 	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
@@ -45,8 +47,11 @@ type Options struct {
 	// IdleTimeout is how long a keep-alive connection may wait for its next request. Zero means 120 s.
 	IdleTimeout time.Duration
 
-	// MeterProvider holds the http.rejected counter of load-shed and timeout answers. Nil counts nowhere.
+	// MeterProvider holds the http.rejected counter of load-shed and timeout answers and the request
+	// metrics of /api/v1. Nil counts nowhere.
 	MeterProvider metric.MeterProvider
+	// TracerProvider records the server span of every /api/v1 request. Nil records none.
+	TracerProvider trace.TracerProvider
 }
 
 // Server is the api's HTTP server. It sets no ReadTimeout and no WriteTimeout: the request timeout
@@ -76,11 +81,18 @@ func New(opts Options) *Server {
 	return s
 }
 
-// newRouter puts recover, request id and access log on everything. The probes stop there, so a
+// newRouter puts recover, request id, tracing, the recover inside the span and the access log on
+// everything; tracing lets every path but /api/v1 through untraced. The probes stop there, so a
 // saturated instance still answers them; /api/v1 adds the timeout, the body limit and the load shed.
 func newRouter(opts Options, readiness *Readiness) http.Handler {
 	r := chi.NewRouter()
-	r.Use(middleware.Recover, middleware.RequestID, middleware.AccessLog)
+	r.Use(
+		middleware.Recover,
+		middleware.RequestID,
+		middleware.Tracing(tracerProvider(opts), meterProvider(opts)),
+		middleware.RecoverInSpan,
+		middleware.AccessLog,
+	)
 	r.NotFound(handlers.NotFound)
 	r.MethodNotAllowed(handlers.MethodNotAllowed)
 
@@ -106,6 +118,13 @@ func meterProvider(opts Options) metric.MeterProvider {
 		return noop.NewMeterProvider()
 	}
 	return opts.MeterProvider
+}
+
+func tracerProvider(opts Options) trace.TracerProvider {
+	if opts.TracerProvider == nil {
+		return tracenoop.NewTracerProvider()
+	}
+	return opts.TracerProvider
 }
 
 // carryRejected puts the http.rejected counter on the request context, where LoadShed and

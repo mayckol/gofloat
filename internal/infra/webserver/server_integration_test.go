@@ -14,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 
 	"github.com/mayckol/gofloat/internal/infra/webserver"
 	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
@@ -65,6 +66,8 @@ func TestABodyStillArrivingAtTheDeadlineGets503AndFreesTheSlot(t *testing.T) {
 	})
 	opts.RequestTimeout = 200 * time.Millisecond
 	opts.MaxInFlight = 1
+	// A real tracer: its response writer must still let the read deadline reach the connection.
+	opts.TracerProvider = sdktrace.NewTracerProvider()
 	addr := start(t, opts)
 
 	// The headers promise 100 bytes; 10 arrive and the client goes quiet.

@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	metricnoop "go.opentelemetry.io/otel/metric/noop"
+	tracenoop "go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
@@ -26,9 +28,11 @@ func serveWithLogs(next http.Handler, level zapcore.Level, req *http.Request) (*
 	return rec, logs
 }
 
-// fullChain is the order the router composes: recover outside request id, outside the access log.
+// fullChain is the order the router composes: recover, request id, tracing, the recover inside the
+// span, the access log. With no tracer the span records nothing, as when telemetry is off.
 func fullChain(next http.Handler) http.Handler {
-	return middleware.Recover(middleware.RequestID(middleware.AccessLog(next)))
+	tracing := middleware.Tracing(tracenoop.NewTracerProvider(), metricnoop.NewMeterProvider())
+	return middleware.Recover(middleware.RequestID(tracing(middleware.RecoverInSpan(middleware.AccessLog(next)))))
 }
 
 // occurrences counts how many times a line carries key: a field added twice is written twice.

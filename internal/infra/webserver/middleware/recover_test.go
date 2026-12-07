@@ -14,16 +14,27 @@ import (
 	"github.com/mayckol/gofloat/internal/infra/webserver/middleware"
 )
 
-func TestRecoverRaisesAnAbortHandlerPanicAgainAndWritesNothing(t *testing.T) {
+func TestBothRecoversRaiseAnAbortHandlerPanicAgainAndWriteNothing(t *testing.T) {
+	tests := []struct {
+		name    string
+		recover func(http.Handler) http.Handler
+	}{
+		{"outermost recover", middleware.Recover},
+		{"recover inside the span", middleware.RecoverInSpan},
+	}
 	aborting := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) })
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/vessels", nil)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/vessels", nil)
 
-	assert.PanicsWithValue(t, http.ErrAbortHandler, func() {
-		middleware.Recover(aborting).ServeHTTP(rec, req)
-	})
-	assert.Empty(t, rec.Body.String(), "no problem body may be written for an aborted response")
-	assert.Empty(t, rec.Header().Get("Content-Type"))
+			assert.PanicsWithValue(t, http.ErrAbortHandler, func() {
+				tt.recover(aborting).ServeHTTP(rec, req)
+			})
+			assert.Empty(t, rec.Body.String(), "no problem body may be written for an aborted response")
+			assert.Empty(t, rec.Header().Get("Content-Type"))
+		})
+	}
 }
 
 func TestRecoverWithoutARequestIDMiddlewareBeforeItMakesAUUIDv7ForTheHeaderBodyAndLog(t *testing.T) {
