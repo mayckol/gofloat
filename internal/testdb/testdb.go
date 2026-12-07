@@ -138,7 +138,8 @@ func (s *Stoppable) Start(t *testing.T) {
 
 func freePort(t *testing.T) string {
 	t.Helper()
-	listener, err := net.Listen("tcp", ":0")
+	var listen net.ListenConfig
+	listener, err := listen.Listen(t.Context(), "tcp", ":0")
 	require.NoError(t, err)
 	_, port, err := net.SplitHostPort(listener.Addr().String())
 	require.NoError(t, err)

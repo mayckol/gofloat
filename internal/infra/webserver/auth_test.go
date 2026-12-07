@@ -194,11 +194,11 @@ func TestNoSpanAttributeOrLogLineHoldsTheSecretOfAKeyWhoseRequestPanics(t *testi
 	span := onlySpan(t, recorder)
 	var recorded []string
 	for _, kv := range span.Attributes() {
-		recorded = append(recorded, "span attribute "+string(kv.Key)+"="+kv.Value.Emit())
+		recorded = append(recorded, "span attribute "+string(kv.Key)+"="+kv.Value.String())
 	}
 	for _, event := range span.Events() {
 		for _, kv := range event.Attributes {
-			recorded = append(recorded, "span event "+event.Name+" "+string(kv.Key)+"="+kv.Value.Emit())
+			recorded = append(recorded, "span event "+event.Name+" "+string(kv.Key)+"="+kv.Value.String())
 		}
 	}
 	for _, line := range logs.All() {

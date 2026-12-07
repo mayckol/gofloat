@@ -117,7 +117,7 @@ func TestEveryDemoKeyInEnvExampleAuthenticatesAsItsClientAndRole(t *testing.T) {
 		want, isDemoKey := demoClientRoles[name]
 		require.True(t, isDemoKey, ".env.example documents %s, which is not a demo key", name)
 		documented[name] = true
-		r := httptest.NewRequest("GET", "/api/v1/vessels", nil)
+		r := httptest.NewRequestWithContext(t.Context(), "GET", "/api/v1/vessels", nil)
 		r.Header.Set("X-API-Key", key)
 
 		principal, err := authenticator.Authenticate(httptest.NewRecorder(), r)

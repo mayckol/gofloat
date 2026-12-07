@@ -29,18 +29,26 @@ import (
 var errDatabaseDown = errors.New("database down")
 
 // fakeKeyRepo serves keys from memory and records every batch written. write, when set, decides
-// what a batch write returns.
+// what a batch write returns. When listHangs is set, the next list blocks until its ctx ends.
 type fakeKeyRepo struct {
-	mu      sync.Mutex
-	keys    []database.LiveKey
-	listErr error
-	write   func(ctx context.Context) error
-	batches []map[string]time.Time
+	mu        sync.Mutex
+	keys      []database.LiveKey
+	listErr   error
+	listHangs bool
+	write     func(ctx context.Context) error
+	batches   []map[string]time.Time
 }
 
-func (r *fakeKeyRepo) ListLiveKeys(context.Context) ([]database.LiveKey, error) {
+func (r *fakeKeyRepo) ListLiveKeys(ctx context.Context) ([]database.LiveKey, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.listHangs {
+		r.listHangs = false
+		r.mu.Unlock()
+		<-ctx.Done()
+		r.mu.Lock()
+		return nil, ctx.Err()
+	}
 	if r.listErr != nil {
 		return nil, r.listErr
 	}
@@ -68,6 +76,12 @@ func (r *fakeKeyRepo) failLists() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.listErr = errDatabaseDown
+}
+
+func (r *fakeKeyRepo) hangNextList() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.listHangs = true
 }
 
 func (r *fakeKeyRepo) setWrite(write func(ctx context.Context) error) {
@@ -196,7 +210,7 @@ func TestKeySnapshotIsUnavailableBeforeTheFirstLoadAndPastTheMaxAge(t *testing.T
 func scrape(t *testing.T, handler http.Handler) map[string]float64 {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil))
 	require.Equal(t, http.StatusOK, rec.Code)
 	values := map[string]float64{}
 	for line := range strings.Lines(rec.Body.String()) {
@@ -305,6 +319,44 @@ func TestKeySnapshotWritesUsesInOneBatchPerTickAndKeepsAFailedBatch(t *testing.T
 			{"KeyA00000000": start.Add(2 * time.Second), "KeyB00000000": start},
 			{"KeyA00000000": start.Add(2 * time.Second), "KeyB00000000": start.Add(3 * time.Second)},
 		}, repo.writtenBatches(), "a failed batch, its retry, and no write for the empty third tick")
+	})
+}
+
+// A query stuck on a dead connection never returns on its own. Each one is cut at the interval:
+// the tick at 10 s hangs in the reload until 20 s and in the write until 30 s, and the next tick
+// reloads the keys and writes the kept use.
+func TestKeySnapshotCutsAHungQueryAtTheIntervalAndRetriesAtTheNextTick(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		core, logs := observer.New(zapcore.WarnLevel)
+		expiresAt := time.Now().Add(30 * 24 * time.Hour)
+		repo := &fakeKeyRepo{keys: []database.LiveKey{liveKey("Old000000001", expiresAt)}}
+		s := database.NewKeySnapshot(repo, database.KeySnapshotOptions{
+			Interval: 10 * time.Second, MaxAge: 5 * time.Minute, Logger: zap.New(core),
+		})
+		runSnapshot(t, s)
+		usedAt := time.Now()
+		s.MarkUsed("KeyA00000000", usedAt)
+		repo.setKeys(liveKey("New000000001", expiresAt))
+		repo.hangNextList()
+		writeHangs := true
+		repo.setWrite(func(ctx context.Context) error {
+			if !writeHangs {
+				return nil
+			}
+			writeHangs = false
+			<-ctx.Done()
+			return ctx.Err()
+		})
+
+		time.Sleep(40 * time.Second)
+		synctest.Wait()
+
+		assert.True(t, found(t, s, "New000000001"), "new key after the hung tick")
+		assert.False(t, found(t, s, "Old000000001"), "old key after the hung tick")
+		used := map[string]time.Time{"KeyA00000000": usedAt}
+		assert.Equal(t, []map[string]time.Time{used, used}, repo.writtenBatches(), "the hung write and its retry")
+		assert.Equal(t, 1, logs.FilterMessage("reload api keys failed, kept the last snapshot").Len(), "reload warn lines")
+		assert.Equal(t, 1, logs.FilterMessage("last_used_at write failed, kept for the next one").Len(), "write warn lines")
 	})
 }
 
