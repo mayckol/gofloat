@@ -18,7 +18,7 @@ WORK=$(mktemp -d)
 TC=startup
 failure_reported=0
 
-# --- failing and waiting, as in smoke.sh ---
+# --- copies of fail, expect_eq, check, now_ms, poll and random_alnum from test/e2e/smoke.sh: change both files together ---
 
 # fail WHAT GOT WANT stops the whole run at the first failed check.
 fail() {
