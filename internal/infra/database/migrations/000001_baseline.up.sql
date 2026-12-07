@@ -1,0 +1,1 @@
+-- Baseline: the starting point of the schema. It changes nothing; later migrations add the tables.

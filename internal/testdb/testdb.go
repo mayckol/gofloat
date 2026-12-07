@@ -1,0 +1,116 @@
+//go:build integration
+
+// Package testdb gives integration tests an isolated Postgres schema with the embedded migrations applied.
+package testdb
+
+import (
+	"context"
+	"crypto/rand"
+	"net"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/require"
+	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/wait"
+
+	"github.com/mayckol/gofloat/internal/infra/database"
+)
+
+// Image is the Postgres image the tests run on. docker-compose.yml runs the same tag.
+const Image = "postgres:18.6-alpine"
+
+// bound is the longest the container may take to start, image pull included, and the longest one
+// schema statement may take, so a broken run fails instead of hanging.
+const bound = 2 * time.Minute
+
+// server is the package's one container. The first call to New starts it; Ryuk, the reaper
+// testcontainers starts next to it, removes it once the test binary exits.
+var server struct {
+	once sync.Once
+	url  string
+	err  error
+}
+
+// New returns a pool whose search_path is a new schema with every embedded migration applied, and
+// a DATABASE_URL for the same schema. Every call in a package shares one Postgres container. When
+// the test ends, the pool is closed and the schema dropped with everything in it.
+func New(t *testing.T) (*pgxpool.Pool, string) {
+	t.Helper()
+	serverURL := startServer(t)
+	schema := "test_" + strings.ToLower(rand.Text())
+	run(t, serverURL, "CREATE SCHEMA "+schema)
+	t.Cleanup(func() { run(t, serverURL, "DROP SCHEMA "+schema+" CASCADE") })
+
+	schemaURL := withSearchPath(t, serverURL, schema)
+	require.NoError(t, database.Migrate(t.Context(), schemaURL))
+	pool, err := pgxpool.New(t.Context(), schemaURL)
+	require.NoError(t, err)
+	// Registered after the drop, so it runs before it: cleanups run last in, first out.
+	t.Cleanup(pool.Close)
+	return pool, schemaURL
+}
+
+func startServer(t *testing.T) string {
+	t.Helper()
+	server.once.Do(func() {
+		// Not t.Context(): the container outlives the test that starts it.
+		ctx, cancel := context.WithTimeout(context.Background(), bound)
+		defer cancel()
+		server.url, server.err = runContainer(ctx)
+	})
+	require.NoError(t, server.err, "the Postgres container did not start")
+	return server.url
+}
+
+func runContainer(ctx context.Context) (string, error) {
+	container, err := testcontainers.Run(ctx, Image,
+		testcontainers.WithEnv(map[string]string{"POSTGRES_PASSWORD": "postgres"}),
+		testcontainers.WithExposedPorts("5432/tcp"),
+		// The image starts Postgres once to initialise the data folder, stops it, then starts it for good.
+		testcontainers.WithWaitStrategy(
+			wait.ForLog("database system is ready to accept connections").WithOccurrence(2),
+			wait.ForListeningPort("5432/tcp"),
+		),
+	)
+	if err != nil {
+		return "", err
+	}
+	host, err := container.Host(ctx)
+	if err != nil {
+		return "", err
+	}
+	port, err := container.MappedPort(ctx, "5432/tcp")
+	if err != nil {
+		return "", err
+	}
+	return "postgres://postgres:postgres@" + net.JoinHostPort(host, port.Port()) + "/postgres?sslmode=disable", nil
+}
+
+// run executes sql on a connection of its own. It uses its own context because cleanups run after
+// the test's context is cancelled.
+func run(t *testing.T, serverURL, sql string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), bound)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, serverURL)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close(ctx) }()
+	_, err = conn.Exec(ctx, sql)
+	require.NoError(t, err)
+}
+
+func withSearchPath(t *testing.T, serverURL, schema string) string {
+	t.Helper()
+	u, err := url.Parse(serverURL)
+	require.NoError(t, err)
+	query := u.Query()
+	query.Set("search_path", schema)
+	u.RawQuery = query.Encode()
+	return u.String()
+}

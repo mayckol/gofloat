@@ -1,0 +1,1 @@
+-- Baseline: the up migration changes nothing, so there is nothing to undo.
