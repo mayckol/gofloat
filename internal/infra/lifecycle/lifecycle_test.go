@@ -258,6 +258,57 @@ func TestRunGivesClosersOneContextWithADeadline(t *testing.T) {
 	})
 }
 
+// The task takes 4 s to return after its context is cancelled at 1 s: the closer must wait for it.
+func TestRunCancelsATaskAtStopAndRunsTheClosersOnceItHasReturned(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rec := &recorder{}
+		lc := New(withDrainDelay())
+		lc.AddTask("loader", func(ctx context.Context) error {
+			rec.add("task started")
+			<-ctx.Done()
+			rec.add("task cancelled")
+			time.Sleep(4 * time.Second)
+			rec.add("task returned")
+			return nil
+		})
+		lc.AddCloser("A", closerRecording(rec, "A", nil))
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error)
+
+		start := time.Now()
+		go func() { done <- lc.run(ctx) }()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		assert.Equal(t, []string{"task started"}, rec.all(), "the task's context must stay open until the stop")
+		cancel()
+		err := <-done
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{"task started", "task cancelled", "task returned", "close A"}, rec.all())
+		assert.Equal(t, time.Second, rec.at(t, "task cancelled").Sub(start))
+		assert.Equal(t, 5*time.Second, rec.at(t, "close A").Sub(start))
+	})
+}
+
+func TestRunStopsTheServersAndReturnsATaskError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		loadErr := errors.New("load failed")
+		srvRec, closerRec := &recorder{}, &recorder{}
+		lc := New(Deadlines{Drain: time.Second, Grace: time.Second, Closers: time.Second})
+		lc.AddServer(newFakeServer(srvRec))
+		lc.AddTask("loader", func(context.Context) error { return loadErr })
+		lc.AddCloser("A", closerRecording(closerRec, "A", nil))
+
+		// The parent context is never cancelled: only the task error can stop the run.
+		err := lc.run(context.Background())
+
+		require.ErrorIs(t, err, loadErr)
+		assert.EqualError(t, err, "task loader: load failed")
+		assert.Equal(t, []string{"not_ready", "shutdown"}, srvRec.all())
+		assert.Equal(t, []string{"close A"}, closerRec.all())
+	})
+}
+
 func TestRunStopsTheOtherServersAndReturnsAServeError(t *testing.T) {
 	listenErr := errors.New("address already in use")
 	failingRec, healthyRec, closerRec := &recorder{}, &recorder{}, &recorder{}
