@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/metric/noop"
 
 	"github.com/mayckol/gofloat/internal/infra/lifecycle"
 	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
@@ -42,6 +44,9 @@ type Options struct {
 	ReadHeaderTimeout time.Duration
 	// IdleTimeout is how long a keep-alive connection may wait for its next request. Zero means 120 s.
 	IdleTimeout time.Duration
+
+	// MeterProvider holds the http.rejected counter of load-shed and timeout answers. Nil counts nowhere.
+	MeterProvider metric.MeterProvider
 }
 
 // Server is the api's HTTP server. It sets no ReadTimeout and no WriteTimeout: the request timeout
@@ -81,8 +86,10 @@ func newRouter(opts Options, readiness *Readiness) http.Handler {
 
 	r.Get("/livez", Livez)
 	r.Get("/readyz", readiness.Readyz)
+	rejected := handlers.NewRejectedCounter(meterProvider(opts))
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Use(
+			carryRejected(rejected),
 			middleware.Timeout(cmp.Or(opts.RequestTimeout, 10*time.Second)),
 			middleware.BodyLimit(cmp.Or(opts.MaxBodyBytes, 1<<20)),
 			middleware.LoadShed(cmp.Or(opts.MaxInFlight, 20)),
@@ -92,6 +99,23 @@ func newRouter(opts Options, readiness *Readiness) http.Handler {
 		}
 	})
 	return r
+}
+
+func meterProvider(opts Options) metric.MeterProvider {
+	if opts.MeterProvider == nil {
+		return noop.NewMeterProvider()
+	}
+	return opts.MeterProvider
+}
+
+// carryRejected puts the http.rejected counter on the request context, where LoadShed and
+// handlers.Handle count their rejections.
+func carryRejected(counter metric.Int64Counter) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(handlers.WithRejected(r.Context(), counter)))
+		})
+	}
 }
 
 // countInFlight counts the requests that have started and not yet returned. It is the outermost

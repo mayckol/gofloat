@@ -16,6 +16,7 @@ import (
 // Handle adapts a handler that returns an error to an http.HandlerFunc.
 // A returned error becomes a problem+json response; a handler that returns nil has written its own response.
 // An error returned after the response has started is only logged: the client keeps what was sent.
+// A 503 request.timeout answer is counted in the http.rejected counter of the request context.
 func Handle(fn func(w http.ResponseWriter, r *http.Request) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		started := &startTrackingWriter{ResponseWriter: w}
@@ -30,7 +31,16 @@ func Handle(fn func(w http.ResponseWriter, r *http.Request) error) http.HandlerF
 		p := classify(r, err)
 		logServerError(r, p, err)
 		writeKnown(w, p)
+		countTimeout(r, p)
 	}
+}
+
+// countTimeout counts a 503 request.timeout answer in http.rejected. Any other answer is not a rejection.
+func countTimeout(r *http.Request, p problem) {
+	if p.code != timeoutProblem.code {
+		return
+	}
+	CountRejected(r.Context(), p.code)
 }
 
 // problemRules are tried in order; the first that recognises the error decides the answer.

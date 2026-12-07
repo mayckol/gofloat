@@ -14,13 +14,14 @@ import (
 
 	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
 	"github.com/mayckol/gofloat/internal/infra/webserver/middleware"
+	"github.com/mayckol/gofloat/pkg/apperr"
 )
 
 const timeoutWindow = 10 * time.Second
 
-func timeoutGet(h http.Handler) *httptest.ResponseRecorder {
+func timeoutGet(ctx context.Context, h http.Handler, path string) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/vessels", nil))
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil))
 	return rec
 }
 
@@ -46,28 +47,42 @@ func timeoutSucceedAfter(d time.Duration) func(http.ResponseWriter, *http.Reques
 	}
 }
 
+func waitForContext(_ http.ResponseWriter, r *http.Request) error {
+	<-r.Context().Done()
+	return r.Context().Err()
+}
+
+// Only the 503 request.timeout answer of Handle is a timeout rejection.
 func TestTimeoutAnswersThroughHandleOnlyWhenTheDeadlinePassed(t *testing.T) {
-	waitForContext := func(_ http.ResponseWriter, r *http.Request) error {
-		<-r.Context().Done()
-		return r.Context().Err()
+	writeThenWaitPastTheDeadline := func(w http.ResponseWriter, r *http.Request) error {
+		_, _ = w.Write([]byte("done"))
+		return waitForContext(w, r)
+	}
+	unavailable := func(http.ResponseWriter, *http.Request) error {
+		return apperr.ErrUnavailable
 	}
 	tests := []struct {
-		name       string
-		fn         func(http.ResponseWriter, *http.Request) error
-		wantStatus int
-		wantCode   string
+		name         string
+		fn           func(http.ResponseWriter, *http.Request) error
+		wantStatus   int
+		wantCode     string
+		wantTimeouts int64
 	}{
-		{"finishes 1ms before the deadline", timeoutSucceedAfter(timeoutWindow - time.Millisecond), http.StatusOK, ""},
-		{"waits on its context past the deadline", waitForContext, http.StatusServiceUnavailable, "request.timeout"},
+		{"finishes 1ms before the deadline", timeoutSucceedAfter(timeoutWindow - time.Millisecond), http.StatusOK, "", 0},
+		{"waits on its context past the deadline", waitForContext, http.StatusServiceUnavailable, "request.timeout", 1},
+		{"wrote 200 and then gets the deadline error", writeThenWaitPastTheDeadline, http.StatusOK, "", 0},
+		{"returns an unavailable error", unavailable, http.StatusServiceUnavailable, "server.unavailable", 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
+				ctx, reader := withRejectedCounter()
 				h := middleware.Timeout(timeoutWindow)(handlers.Handle(tt.fn))
 
-				rec := timeoutGet(h)
+				rec := timeoutGet(ctx, h, "/api/v1/vessels")
 
 				assert.Equal(t, tt.wantStatus, rec.Code)
+				assert.Equal(t, map[string]int64{"server.overloaded": 0, "request.timeout": tt.wantTimeouts}, rejectedCounts(t, reader))
 				if tt.wantCode == "" {
 					assert.Equal(t, "done", rec.Body.String())
 					return
@@ -81,21 +96,21 @@ func TestTimeoutAnswersThroughHandleOnlyWhenTheDeadlinePassed(t *testing.T) {
 
 func TestTimeoutGivesEachRequestAFreshWindow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		ctx, reader := withRejectedCounter()
 		h := middleware.Timeout(timeoutWindow)(handlers.Handle(func(w http.ResponseWriter, r *http.Request) error {
 			if r.URL.Path == "/slow" {
-				<-r.Context().Done()
-				return r.Context().Err()
+				return waitForContext(w, r)
 			}
 			return timeoutSucceedAfter(timeoutWindow-time.Millisecond)(w, r)
 		}))
 
-		slow := httptest.NewRecorder()
-		h.ServeHTTP(slow, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/slow", nil))
+		slow := timeoutGet(ctx, h, "/slow")
 		require.Equal(t, http.StatusServiceUnavailable, slow.Code)
 
-		next := httptest.NewRecorder()
-		h.ServeHTTP(next, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/fast", nil))
+		next := timeoutGet(ctx, h, "/fast")
 
 		assert.Equal(t, http.StatusOK, next.Code)
+		assert.Equal(t, map[string]int64{"server.overloaded": 0, "request.timeout": 1}, rejectedCounts(t, reader),
+			"only the slow request is counted")
 	})
 }

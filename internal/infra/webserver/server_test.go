@@ -13,6 +13,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
@@ -241,6 +243,80 @@ func TestProbesAnswerThroughTheRouter(t *testing.T) {
 			}
 			assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 			assert.JSONEq(t, tt.wantBody, rec.Body.String())
+		})
+	}
+}
+
+// rejectedCounts returns the http.rejected count of every reason the reader has seen.
+func rejectedCounts(t *testing.T, reader *sdkmetric.ManualReader) map[string]int64 {
+	t.Helper()
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(context.Background(), &rm))
+	counts := map[string]int64{}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			sum, ok := m.Data.(metricdata.Sum[int64])
+			if m.Name != "http.rejected" || !ok {
+				continue
+			}
+			for _, p := range sum.DataPoints {
+				reason, _ := p.Attributes.Value("reason")
+				counts[reason.AsString()] = p.Value
+			}
+		}
+	}
+	return counts
+}
+
+func TestNewExportsBothRejectionSeriesAtZeroAndCountsTheRejectionsOfTheAPIRoutes(t *testing.T) {
+	tests := []struct {
+		name string
+		send func(t *testing.T, srv *webserver.Server, block *blocker)
+		want map[string]int64
+	}{
+		{
+			name: "right after New",
+			send: func(*testing.T, *webserver.Server, *blocker) {},
+			want: map[string]int64{"server.overloaded": 0, "request.timeout": 0},
+		},
+		{
+			name: "after a load-shed 503",
+			send: func(t *testing.T, srv *webserver.Server, block *blocker) {
+				serveInBackground(srv, "/api/v1/block")
+				waitFor(t, block.started, "the request that fills the load shed")
+				rec, _ := serve(srv, zapcore.InfoLevel, http.MethodGet, "/api/v1/wait")
+				require.Equal(t, "server.overloaded", decodeProblem(t, rec)["code"])
+			},
+			want: map[string]int64{"server.overloaded": 1, "request.timeout": 0},
+		},
+		{
+			name: "after a timeout 503",
+			send: func(t *testing.T, srv *webserver.Server, _ *blocker) {
+				rec, _ := serve(srv, zapcore.InfoLevel, http.MethodGet, "/api/v1/wait")
+				require.Equal(t, "request.timeout", decodeProblem(t, rec)["code"])
+			},
+			want: map[string]int64{"server.overloaded": 0, "request.timeout": 1},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			block := newBlocker(t)
+			reader := sdkmetric.NewManualReader()
+			opts := testOptions(func(r chi.Router) {
+				r.Get("/block", block.route)
+				r.Get("/wait", handlers.Handle(func(_ http.ResponseWriter, r *http.Request) error {
+					<-r.Context().Done()
+					return r.Context().Err()
+				}))
+			})
+			opts.MaxInFlight = 1
+			opts.RequestTimeout = 10 * time.Millisecond
+			opts.MeterProvider = sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+			srv := webserver.New(opts)
+
+			tt.send(t, srv, block)
+
+			assert.Equal(t, tt.want, rejectedCounts(t, reader))
 		})
 	}
 }
