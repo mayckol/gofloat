@@ -124,11 +124,11 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
 - [ ] Postgres added to compose and `deps-up`; `pgxpool` with pool size and timeouts taken from env; the API registers Postgres in `/readyz`
 - [ ] golang-migrate + an empty baseline migration; one-shot `migrate` service, then a one-shot `seed` service (no-op until 1.6), started only by the dev compose file; the APIs depend on both completing
 - [ ] `sqlc.yaml` (pgx/v5 driver, input `internal/infra/database/queries`, output `internal/infra/database/sqlc`); migrations embedded with `//go:embed`
-- [ ] Transaction helper (`WithTx(ctx, fn)`); repository error translation (`repo.Err*` sentinels from pgx errors)
+- [ ] Transaction helper (`WithTx(ctx, fn)`); repository error translation (`database.Err*` sentinels from pgx errors)
 - [ ] sqlc override mapping `numeric(9,6)` coordinates to `float64`, with one integration test proving the round trip
 - [ ] testcontainers Postgres helper (Wave 1.4 also adds the `testcontainers-go` dependency): one container per package; each test gets a fresh schema (dropped afterwards, never cleaned by deleting rows)
 
-**Done when:** `make migrate-up` works against compose; an integration test runs a migration up/down round trip; integration tests show a unique and an FK violation come back as `repo.ErrUniqueViolation` / `repo.ErrFKViolation`.
+**Done when:** `make migrate-up` works against compose; an integration test runs a migration up/down round trip; integration tests show a unique and an FK violation come back as `database.ErrUniqueViolation` / `database.ErrFKViolation`.
 
 ### Wave 1.5: Instrumentation and telemetry
 - [ ] OpenTelemetry SDK: traces (OTLP → Jaeger) and metrics (Prometheus exporter on `/metrics` on an internal port, in both api and worker)
@@ -164,6 +164,7 @@ Each wave includes: migration (with `down`), sqlc queries, repository (integrati
   - `ports` (code char(5) PK with the UN/LOCODE CHECK, name UNIQUE, latitude, longitude) + about 20 real ports inserted by the same migration (Q21)
   - `vessels` (id, name, capacity_tonnes > 0, latitude, longitude, port_code FK, version, created_at, updated_at, created_by, updated_by, deleted_at, deleted_by) with the A6 CHECKs; UNIQUE index on `lower(name) WHERE deleted_at IS NULL`; index `(created_at, id) WHERE deleted_at IS NULL`
   - `vessel_positions` (id, vessel_id FK `ON DELETE RESTRICT`, latitude, longitude NOT NULL, port_code FK, recorded_at, corrects_id, note, created_by); index `(vessel_id, recorded_at, id)`; UNIQUE `(corrects_id) WHERE corrects_id IS NOT NULL`; triggers rejecting UPDATE/DELETE/TRUNCATE
+  - Coordinates are `numeric(9,6)`: Postgres rounds a 7th decimal with no error (1.2345678 is stored as 1.234568), so request validation rejects more than 6 decimals (A6) before a value reaches the database
 - [ ] `POST/GET/GET{id}/PATCH/DELETE /api/v1/vessels` (PATCH: name and capacity only); `PUT /api/v1/vessels/{id}/location` (Q24, `If-Match` optional); pagination; `ETag`; `If-Match` required on PATCH/DELETE; DELETE is a soft delete (A3); `GET /vessels?include_deleted=true`; `POST /vessels/{id}/positions/{position_id}/correction` (UC-14); every write sets `created_by` / `updated_by` from the `Principal` (Q27)
 - [ ] Vessel create and every location change insert one `vessel_positions` row in the same transaction; a port-only location takes the port's coordinates
 - [ ] `PUT` and `DELETE` handlers are safe to repeat: nginx re-sends them once after a send error or a read timeout (`proxy_next_upstream error timeout`); the mechanism is chosen in this wave (for example, the location `PUT` ignores an identical report replayed with the same `X-Request-ID`)
