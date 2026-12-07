@@ -159,6 +159,14 @@ services:
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    # Healthy once the provisioned dashboard is served, so `make docker-run-obs` (--wait) returns only then:
+    # Grafana runs its migrations and provisioning for tens of seconds after it starts.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/dashboards/uid/api-overview"]
+      interval: 2s
+      timeout: 3s
+      start_period: 120s
+      retries: 3
     ports:
       - "127.0.0.1:3000:3000"
     volumes:
