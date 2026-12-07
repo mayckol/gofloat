@@ -134,10 +134,14 @@ func refusedEndpoint(t *testing.T) string {
 
 func hangingEndpoint(t *testing.T) string {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		<-r.Context().Done()
+	// The handler never reads the body, so the server does not notice the client hanging up:
+	// release it before Close, which waits for every handler.
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		<-release
 	}))
 	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
 	return srv.URL
 }
 
