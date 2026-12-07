@@ -1,0 +1,35 @@
+version: "2"
+
+# Written once here, these overrides apply to every entry below. The test-only entry exists to run
+# exactly these lines through generated code (numeric_integration_test.go), so no entry repeats or
+# changes them. Coordinates are numeric(9,6); tonnes numeric(12,3) also become float64.
+overrides:
+  go:
+    overrides:
+      - db_type: pg_catalog.numeric
+        go_type: float64
+      - db_type: pg_catalog.numeric
+        nullable: true
+        go_type:
+          type: float64
+          pointer: true
+
+sql:
+  - engine: postgresql
+    schema: internal/infra/database/migrations
+    queries: internal/infra/database/queries
+    gen:
+      go:
+        package: db
+        out: internal/infra/database/sqlc
+        sql_package: pgx/v5
+
+  # Test-only: integration tests import this package, nothing under cmd/ does.
+  - engine: postgresql
+    schema: internal/infra/database/sqlctest/schema.sql
+    queries: internal/infra/database/sqlctest/queries.sql
+    gen:
+      go:
+        package: sqlctest
+        out: internal/infra/database/sqlctest
+        sql_package: pgx/v5
