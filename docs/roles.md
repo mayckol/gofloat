@@ -2,7 +2,7 @@
 
 Who acts on the system, why, and what each one is allowed to do. Requirements ([`requirements.md`](requirements.md)) and use cases ([`use-cases.md`](use-cases.md)) name these roles as their actors.
 
-The challenge names no roles. API callers get one of **five roles** (Q22 in [`decisions.md`](decisions.md)); the other roles below are system processes and the person who runs the system, not API permissions. Data is shared: roles limit what a client can **do**, not what it can **see**.
+The challenge names no roles. API callers get one of **five roles** (Q22 in [`decisions.md`](decisions.md)); the other roles below are system processes and the person who runs the system, not API permissions. Roles limit what a client can **do**, and, for customer systems, what it can **see**: only its own cargo (Q28), no exact coordinates, and only the history meant for it (Q34).
 
 **Diagrams:**
 - [How a request gets in](assets/diagrams/auth-request-flow.html): four questions in order (within limits? who are you? may you do it? does the data pass?), what each one looks at, and what the client gets back when the answer is no.
@@ -40,8 +40,11 @@ Every API client is a row in `api_clients` with exactly one role, and holds one 
 | `cargoes:status` (pending → in transit → delivered) | | ✓ | ✓ | | ✓ |
 | `tracking:write` (add or correct a tracking entry) | | ✓ | ✓ | | ✓ |
 | `cargoes:all` (see every client's cargo, not only its own) | | ✓ | | ✓ | ✓ |
+| `internal:read` (exact coordinates, raw vessel positions, full history; without it: port only, milestones, customer entries) | | ✓ | | ✓ | ✓ |
 
 **Whose cargo:** a cargo belongs to the client that created it. `viewer` and `operator` are customer systems: they see and change only their own cargo, and someone else's cargo answers `404` as if it didn't exist. `tracker`, `fleet_admin` and `admin` are the platform's own systems and see all. Vessels and ports are shared by everyone (Q28).
+
+**What they see (Q34):** customer systems get the customer view. A location shows only the port (or "at sea"), never coordinates. A cargo's history shows milestones: created, status changes, port arrivals and departures, and the tracking entries meant for the customer (its own, or platform entries marked `visibility = customer`), with corrections shown only in their latest version. The platform's systems (`internal:read`) see the internal view: exact coordinates, raw vessel positions and every entry.
 
 ### viewer
 - **Typical client:** a dashboard or a customer portal.

@@ -183,6 +183,7 @@ pending ──► in_transit ──► delivered
 | `status_at_time` | `cargo_status` | The cargo's status when the entry was written |
 | `source` | enum | `created`, `manual`, `status_change`, `correction` |
 | `note` | text | Optional, ≤ 500 characters; required on a correction (the reason) |
+| `visibility` | enum | `internal` or `customer` (Q34). `created` and `status_change` entries are `customer`; a `manual` entry written by the cargo's owner is `customer`, one written by a platform system defaults to `internal`; a `correction` copies the visibility of the entry it corrects |
 | `recorded_at` | timestamptz | Set by the server (A9) |
 | `corrects_id` | uuid | Optional, FK → TrackingEntry of the same cargo: this entry fixes that one |
 | `created_by` | uuid | FK → ApiClient: the system that reported it, or the client whose request wrote an automatic entry (Q27) |
@@ -194,7 +195,7 @@ pending ──► in_transit ──► delivered
 - Corrections: `POST /cargoes/{id}/tracking` with `corrects_id` and a `note`. Only `manual` entries can be corrected (an automatic entry copies the vessel's location, so fix the vessel position instead); each entry once (`409 tracking.already_corrected`). Allowed on any cargo status, delivered included, because fixing history after the fact is the point.
 - In history, a corrected entry carries `corrected_by` so clients can hide it; both rows stay.
 
-**Read model:** the history endpoint returns tracking entries **plus** the vessel's positions recorded while the cargo was `in_transit`, the latter with `source = vessel_position`. Positions are joined at read time, not copied.
+**Read model:** the history endpoint returns tracking entries **plus** the vessel's positions recorded while the cargo was `in_transit`, the latter with `source = vessel_position`. Positions are joined at read time, not copied. Without `internal:read` the same endpoint returns the customer view (Q34): no coordinates, port arrivals and departures derived from consecutive positions instead of raw positions, only `customer` entries, and only the latest version of a corrected entry.
 
 **Indexes:** `(cargo_id, recorded_at, id)` for the history; UNIQUE `(corrects_id) WHERE corrects_id IS NOT NULL` (one correction per entry, and finds it when reading).
 

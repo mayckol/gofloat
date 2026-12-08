@@ -238,7 +238,7 @@ All paths are under `/api/v1`.
 - **Preconditions:** the cargo exists and is not `delivered`
 
 **Main flow**
-1. Client sends `POST /cargoes/{id}/tracking` with `location` (required) and optional `note` (optionally `Idempotency-Key`).
+1. Client sends `POST /cargoes/{id}/tracking` with `location` (required), optional `note` and optional `visibility` (`internal` or `customer`; ignored and set to `customer` when the cargo's owner writes it) (optionally `Idempotency-Key`).
 2. The system validates the input.
 3. The system adds an entry with `source = manual`, the cargo's current status and vessel, and `recorded_at = now`.
 4. The system returns `201` with the entry.
@@ -270,6 +270,7 @@ All paths are under `/api/v1`.
 1. Client sends `GET /cargoes/{id}/tracking?limit=20`.
 2. The system reads the cargo's tracking entries and, for the time the cargo was `in_transit`, its vessel's positions.
 3. The system returns `200` with `{data: [...], next_cursor}`, oldest first; each item has a `source` (`created`, `manual`, `status_change`, `vessel_position`) and a `location` (`null` on an automatic entry written while the vessel had no location).
+   Without `internal:read` (customer systems) the system returns the customer view instead (Q34): locations show only the port, vessel positions become `port_arrival` / `port_departure` items, only `customer` entries are listed, and a corrected entry shows only in its latest version.
 4. Client repeats with `cursor=<next_cursor>` until `next_cursor` is `null`.
 
 **Errors**
