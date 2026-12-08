@@ -31,6 +31,8 @@ worker_container=""
 fresh_ids=()
 demo_expires_at=unreached
 demo_expired=unreached
+demo_state_before=unreached
+demo_state_after=unreached
 demo_ping=unreached
 demo_ping_retry=unreached
 declare -A BURST_COUNTS=()
@@ -59,6 +61,7 @@ on_exit() {
     echo "FAIL $TC: unexpected error: '$command' exited with $status" >&2
   fi
   printf '   demo admin key expires_at: %s (expired: %s)\n' "$demo_expires_at" "$demo_expired"
+  printf '   demo admin key observations (expired|revoked|client disabled): %s -> %s\n' "$demo_state_before" "$demo_state_after"
   printf '   demo admin key ping: %s\n' "$demo_ping"
   printf '   demo admin key ping retry: %s\n' "$demo_ping_retry"
   for pid in "${traffic_pids[@]}"; do
@@ -503,37 +506,51 @@ demo_ping_result() {
   printf '%s %s\n' "$STATUS" "$code"
 }
 
-# The demo keys expire 90 days after the first seed and are never renewed, so expect the
-# ping response that corresponds to the stored expires_at on either a fresh or an old volume.
+demo_key_observation() {
+  psql_value "SELECT k.expires_at AT TIME ZONE 'UTC', k.expires_at <= now(),
+                     k.revoked_at IS NOT NULL, c.disabled_at IS NOT NULL
+              FROM api_keys k JOIN api_clients c ON c.id = k.client_id WHERE k.key_id = '$1'" 2> /dev/null
+}
+
+# Observe key usability on both sides of the request so expiry during ping is
+# compatible with either first response. Once unusable, a retry must be refused.
 tc11_demo_admin_key() {
-  check "TC-11 (keys) the demo admin key of .env.example gets 404 until its seeded expires_at, 401 after it"
-  local key expiry_row expires_at has_expired
+  check "TC-11 (keys) the demo admin key of .env.example gets 404 while usable and 401 once unusable"
+  local key key_id before after expires_at observed_expiry state_pattern='^[ft]\|[ft]\|[ft]$'
   key=$(sed -n 's/^# DEMO_ADMIN_API_KEY=//p' .env.example)
   [[ $key =~ ^gf_test_[0-9A-Za-z]{12}_[0-9A-Za-z]{49}$ ]] \
     || fail "DEMO_ADMIN_API_KEY line of .env.example" "missing or malformed value" "one well-formed gf_test_ key"
-  expiry_row=$(psql_value "SELECT expires_at AT TIME ZONE 'UTC', expires_at <= now() FROM api_keys WHERE key_id = '${key:8:12}'" 2> /dev/null) \
+  key_id=${key:8:12}
+  before=$(demo_key_observation "$key_id") \
     || fail "reading demo admin key expiry" "exit code $?" "exit code 0"
-  IFS='|' read -r expires_at has_expired <<< "$expiry_row"
+  IFS='|' read -r expires_at demo_state_before <<< "$before"
   [[ $expires_at =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?$ ]] \
     || fail "demo admin key expiry" "missing or malformed timestamp" "a seeded UTC timestamp"
   demo_expires_at="$expires_at UTC"
-  [[ $has_expired =~ ^[ft]$ ]] || fail "demo admin key expired flag" "missing or malformed value" "t or f"
-  demo_expired=$has_expired
+  [[ $demo_state_before =~ $state_pattern ]] || fail "demo admin key state before ping" "missing or malformed flags" "three t/f flags"
+  demo_expired=${demo_state_before:0:1}
 
   req GET /api/v1/ping -H "X-API-Key: $key"
   demo_ping=$(demo_ping_result)
-  case $has_expired in
-    f)
-      demo_ping_retry="not applicable"
-      expect_problem 404 "Not Found" route.not_found
-      ;;
-    t)
-      expect_problem 401 "Unauthorized" auth.unauthenticated "Authentication is required."
-      req GET /api/v1/ping -H "X-API-Key: $key"
-      demo_ping_retry=$(demo_ping_result)
-      expect_problem 401 "Unauthorized" auth.unauthenticated "Authentication is required."
-      ;;
-  esac
+  after=$(demo_key_observation "$key_id") \
+    || fail "reading demo admin key state after ping" "exit code $?" "exit code 0"
+  IFS='|' read -r observed_expiry demo_state_after <<< "$after"
+  expect_eq "demo admin key expiry after ping" "$observed_expiry" "$expires_at"
+  [[ $demo_state_after =~ $state_pattern ]] || fail "demo admin key state after ping" "missing or malformed flags" "three t/f flags"
+
+  if [[ $demo_state_before == 'f|f|f' && $demo_state_after == 'f|f|f' ]]; then
+    demo_ping_retry="not applicable"
+    expect_problem 404 "Not Found" route.not_found
+    return
+  fi
+  if [[ $demo_state_before == 'f|f|f' && $STATUS == 404 ]]; then
+    expect_problem 404 "Not Found" route.not_found
+  else
+    expect_problem 401 "Unauthorized" auth.unauthenticated "Authentication is required."
+  fi
+  req GET /api/v1/ping -H "X-API-Key: $key"
+  demo_ping_retry=$(demo_ping_result)
+  expect_problem 401 "Unauthorized" auth.unauthenticated "Authentication is required."
 }
 
 # Run before TC-14: the make targets run in api-1, which TC-14 and TC-15 stop.
@@ -851,6 +868,8 @@ tc15b_both_apis_down() {
 }
 
 # --- run order ---
+
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 
 tc4_stack_is_up
 tc22_one_shots_in_order
