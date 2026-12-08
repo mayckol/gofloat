@@ -2,6 +2,7 @@ package service_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -11,7 +12,7 @@ import (
 )
 
 func TestListPlacesChecksReadPermissionBeforeValidatingOptions(t *testing.T) {
-	places := service.NewPlaces(nil, nil)
+	places := service.NewPlaces(nil, nil, time.Now)
 	_, err := places.List(t.Context(), entity.Principal{}, service.PlaceListOptions{Limit: 101})
 	require.ErrorIs(t, err, apperr.ErrForbidden)
 }

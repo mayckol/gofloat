@@ -252,6 +252,41 @@ func (q *Queries) LockPlace(ctx context.Context, code string) (Place, error) {
 	return i, err
 }
 
+const lockVisiblePlace = `-- name: LockVisiblePlace :one
+SELECT code, unlocode, name, kind, latitude, longitude, owner_client_id, version, created_at, updated_at, created_by, updated_by, deactivated_at, deactivated_by FROM places
+WHERE code = $1
+  AND ($2::boolean OR owner_client_id IS NULL OR owner_client_id = $3)
+FOR SHARE
+`
+
+type LockVisiblePlaceParams struct {
+	Code         string
+	InternalRead bool
+	ClientID     pgtype.UUID
+}
+
+func (q *Queries) LockVisiblePlace(ctx context.Context, arg LockVisiblePlaceParams) (Place, error) {
+	row := q.db.QueryRow(ctx, lockVisiblePlace, arg.Code, arg.InternalRead, arg.ClientID)
+	var i Place
+	err := row.Scan(
+		&i.Code,
+		&i.Unlocode,
+		&i.Name,
+		&i.Kind,
+		&i.Latitude,
+		&i.Longitude,
+		&i.OwnerClientID,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.CreatedBy,
+		&i.UpdatedBy,
+		&i.DeactivatedAt,
+		&i.DeactivatedBy,
+	)
+	return i, err
+}
+
 const placeCodeExists = `-- name: PlaceCodeExists :one
 SELECT EXISTS (SELECT 1 FROM places WHERE code = $1)
 `

@@ -41,6 +41,18 @@ func (r *PlacesRepository) GetVisible(ctx context.Context, principal entity.Prin
 	return placeResult(row, err)
 }
 
+// LockVisible keeps the visible row stable until the caller's transaction ends.
+func (r *PlacesRepository) LockVisible(ctx context.Context, principal entity.Principal, code string) (entity.Place, error) {
+	tx, ok := QuerierFrom(ctx, r.pool).(pgx.Tx)
+	if !ok {
+		return entity.Place{}, errors.New("database: locking a visible place requires a transaction")
+	}
+	row, err := db.New(tx).LockVisiblePlace(ctx, db.LockVisiblePlaceParams{
+		Code: code, ClientID: pgUUID(principal.ID), InternalRead: principal.Role.Has(entity.PermInternalRead),
+	})
+	return placeResult(row, err)
+}
+
 func (r *PlacesRepository) ListVisible(ctx context.Context, principal entity.Principal, filter entity.PlaceFilter) ([]entity.Place, error) {
 	q := r.queries(ctx)
 	kind := db.NullPlaceKind{PlaceKind: db.PlaceKind(filter.Kind), Valid: filter.Kind != ""}

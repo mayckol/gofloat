@@ -155,6 +155,24 @@ func TestDemoSeedRejectsConflictingWarehouseOwner(t *testing.T) {
 	}
 }
 
+func TestDemoSeedRejectsWarehouseCodeOwnedByAnotherOperator(t *testing.T) {
+	pool, _ := testdb.New(t)
+	exec(t, pool, `INSERT INTO api_clients (id, name, role)
+		VALUES ('019af0d0-0000-7000-8000-000000000022', 'another-operator', 'operator')`)
+	exec(t, pool, `
+		INSERT INTO places (code, name, kind, latitude, longitude, owner_client_id, created_by, updated_by)
+		SELECT 'DEMO-WH01', 'Existing Warehouse', 'warehouse', 10, 20, id, id, id
+		FROM api_clients WHERE name = 'another-operator'
+	`)
+	const warehouse = "SELECT to_jsonb(p)::text FROM places p WHERE code = 'DEMO-WH01'"
+	before := jsonRows(t, pool, warehouse)
+	require.Len(t, before, 1)
+
+	err := testdb.ApplyDemoSeed(t, pool)
+	require.ErrorContains(t, err, "cannot seed warehouse DEMO-WH01: code collides")
+	assert.Equal(t, before, jsonRows(t, pool, warehouse))
+}
+
 // envExampleKeyLine matches a commented demo key line of .env.example: # DEMO_<ROLE>_API_KEY=<key>.
 var envExampleKeyLine = regexp.MustCompile(`(?m)^# (DEMO_[A-Z_]+_API_KEY)=(\S+)$`)
 

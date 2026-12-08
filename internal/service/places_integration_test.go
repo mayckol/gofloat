@@ -20,9 +20,14 @@ import (
 func TestCatalogReadsRejectPrincipalsWithoutPlacesRead(t *testing.T) {
 	pool, _ := testdb.New(t)
 	ctx := t.Context()
-	places := service.NewPlaces(database.NewPlacesRepository(pool), database.NewTxManager(pool))
+	places := service.NewPlaces(database.NewPlacesRepository(pool), database.NewTxManager(pool), time.Now)
 	access := service.NewAPIAccess(database.NewAPIAccessRepository(pool))
 	viewer := placePrincipal(t, access, "catalog-viewer", entity.RoleViewer)
+	admin := placePrincipal(t, access, "catalog-admin", entity.RoleAdmin)
+	private, err := places.Create(ctx, admin, entity.NewPlace{
+		Code: "WH-OWN", Name: "Owner warehouse", Kind: entity.PlaceKindWarehouse, OwnerClientID: &viewer.ID,
+	})
+	require.NoError(t, err)
 
 	place, err := places.Get(ctx, viewer, "BRSSZ", false)
 	require.NoError(t, err)
@@ -48,6 +53,13 @@ func TestCatalogReadsRejectPrincipalsWithoutPlacesRead(t *testing.T) {
 				require.ErrorIs(t, err, apperr.ErrForbidden)
 				require.Equal(t, entity.Place{}, place)
 			})
+			for _, code := range []string{"BRSSZ", private.Code} {
+				t.Run("lookup "+code, func(t *testing.T) {
+					place, err := places.LookupActive(ctx, principal, code)
+					require.ErrorIs(t, err, apperr.ErrForbidden)
+					require.Equal(t, entity.Place{}, place)
+				})
+			}
 		})
 	}
 }
@@ -55,7 +67,8 @@ func TestCatalogReadsRejectPrincipalsWithoutPlacesRead(t *testing.T) {
 func TestLookupActivePlaceUsesVisibilityBeforeActivity(t *testing.T) {
 	pool, _ := testdb.New(t)
 	ctx := t.Context()
-	places := service.NewPlaces(database.NewPlacesRepository(pool), database.NewTxManager(pool))
+	tx := database.NewTxManager(pool)
+	places := service.NewPlaces(database.NewPlacesRepository(pool), tx, time.Now)
 	access := service.NewAPIAccess(database.NewAPIAccessRepository(pool))
 	admin := placePrincipal(t, access, "catalog-admin", entity.RoleFleetAdmin)
 	owner := placePrincipal(t, access, "warehouse-owner", entity.RoleViewer)
@@ -93,15 +106,25 @@ func TestLookupActivePlaceUsesVisibilityBeforeActivity(t *testing.T) {
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := places.LookupActive(ctx, tt.principal, tt.code)
+			var locked entity.Place
+			lockErr := tx.WithTx(t.Context(), func(ctx context.Context) error {
+				var err error
+				locked, err = places.LookupActiveForWrite(ctx, tt.principal, tt.code)
+				return err
+			})
 			if tt.wantErrCode != "" {
 				requirePlaceError(t, err, apperr.ErrValidation, tt.wantErrCode)
+				requirePlaceError(t, lockErr, apperr.ErrValidation, tt.wantErrCode)
 				require.Equal(t, entity.Place{}, got)
+				require.Equal(t, entity.Place{}, locked)
 				return
 			}
 			require.NoError(t, err)
+			require.NoError(t, lockErr)
 			require.Equal(t, tt.code, got.Code)
 			require.Equal(t, tt.latitude, got.Latitude)
 			require.Equal(t, tt.longitude, got.Longitude)
+			require.Equal(t, got, locked)
 		})
 	}
 
@@ -119,10 +142,83 @@ func TestLookupActivePlaceUsesVisibilityBeforeActivity(t *testing.T) {
 	require.Equal(t, newLongitude, got.Longitude)
 }
 
+func TestLookupActiveForWriteSerializesWithDeactivation(t *testing.T) {
+	pool, _ := testdb.New(t)
+	tx := database.NewTxManager(pool)
+	places := service.NewPlaces(database.NewPlacesRepository(pool), tx, time.Now)
+	access := service.NewAPIAccess(database.NewAPIAccessRepository(pool))
+	admin := placePrincipal(t, access, "catalog-admin", entity.RoleAdmin)
+	viewer := placePrincipal(t, access, "catalog-viewer", entity.RoleViewer)
+	_, err := places.LookupActiveForWrite(t.Context(), viewer, "BRSSZ")
+	require.ErrorContains(t, err, "requires a transaction")
+
+	for _, tt := range []struct {
+		name        string
+		code        string
+		lookupFirst bool
+	}{
+		{name: "location write first", code: "USZZ8", lookupFirst: true},
+		{name: "deactivation first", code: "USZZ9"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			place, err := places.Create(t.Context(), admin, entity.NewPlace{
+				Code: tt.code, Name: tt.name, Kind: entity.PlaceKindDepot, Latitude: 12, Longitude: -24,
+			})
+			require.NoError(t, err)
+			lookup := func(ctx context.Context) (entity.Place, error) {
+				return places.LookupActiveForWrite(ctx, viewer, place.Code)
+			}
+			deactivate := func(ctx context.Context) (entity.Place, error) {
+				return places.Deactivate(ctx, admin, place.Code, place.Version)
+			}
+			first, second := deactivate, lookup
+			if tt.lookupFirst {
+				first, second = lookup, deactivate
+			}
+
+			pending := make(chan error, 1)
+			err = tx.WithTx(t.Context(), func(ctx context.Context) error {
+				var pid int
+				require.NoError(t, database.QuerierFrom(ctx, pool).QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pid))
+				got, err := first(ctx)
+				require.NoError(t, err)
+				if tt.lookupFirst {
+					require.Equal(t, place, got)
+				}
+				go func() {
+					pending <- tx.WithTx(t.Context(), func(ctx context.Context) error {
+						_, err := second(ctx)
+						return err
+					})
+				}()
+				waitUntilBlockedBy(t, pool, pid, pending)
+				return nil
+			})
+			require.NoError(t, err)
+			select {
+			case err = <-pending:
+			case <-t.Context().Done():
+				t.Fatal("second transaction did not finish")
+			case <-time.After(10 * time.Second):
+				t.Fatal("second transaction did not finish after the first commit")
+			}
+			if tt.lookupFirst {
+				require.NoError(t, err)
+			} else {
+				requirePlaceError(t, err, apperr.ErrValidation, "location.place_inactive")
+			}
+			stored, err := places.Get(t.Context(), viewer, place.Code, true)
+			require.NoError(t, err)
+			require.NotNil(t, stored.DeactivatedAt)
+			require.Equal(t, int32(2), stored.Version)
+		})
+	}
+}
+
 func TestListPlacesFiltersEveryPageForTheCurrentReader(t *testing.T) {
 	pool, _ := testdb.New(t)
 	ctx := t.Context()
-	places := service.NewPlaces(database.NewPlacesRepository(pool), database.NewTxManager(pool))
+	places := service.NewPlaces(database.NewPlacesRepository(pool), database.NewTxManager(pool), time.Now)
 	access := service.NewAPIAccess(database.NewAPIAccessRepository(pool))
 	admin := placePrincipal(t, access, "places-admin", entity.RoleAdmin)
 	a := placePrincipal(t, access, "places-a", entity.RoleViewer)
@@ -188,7 +284,7 @@ func TestPlaceConditionalWritesUseTheCurrentVersion(t *testing.T) {
 	pool, _ := testdb.New(t)
 	ctx := t.Context()
 	tx := database.NewTxManager(pool)
-	places := service.NewPlaces(database.NewPlacesRepository(pool), tx)
+	places := service.NewPlaces(database.NewPlacesRepository(pool), tx, time.Now)
 	access := service.NewAPIAccess(database.NewAPIAccessRepository(pool))
 	a := placePrincipal(t, access, "first-catalog-editor", entity.RoleAdmin)
 	b := placePrincipal(t, access, "second-catalog-editor", entity.RoleFleetAdmin)

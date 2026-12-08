@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -51,6 +52,9 @@ func TestPlacesCreateRejectsMalformedAndInvalidObjectsWithoutInsertingRows(t *te
 			assert.Equal(t, before, api.catalogKeys(t))
 		})
 	}
+	trailing := `{"owner_client_id":42} {}`
+	placesProblem(t, api.request(t, "fleet", http.MethodPost, placesPath, "", trailing), 400, "request.malformed")
+	assert.Equal(t, before, api.catalogKeys(t))
 
 	public := api.createBody("USZZ9", "Rejected place", "warehouse", "")
 	private := api.createBody("ACME-WH01", "Rejected place", "warehouse", "owner")
@@ -263,6 +267,67 @@ func TestPlacesConditionalWritesRejectMissingStaleAndUnknownVersions(t *testing.
 	}
 }
 
+func TestPlacesPatchRejectsAKeyThatExpiresWhileWaitingForTheRow(t *testing.T) {
+	pool, _ := testdb.New(t)
+	ctx := t.Context()
+	repo := database.NewAPIAccessRepository(pool)
+	admin := dbAuthClient(t, repo, "catalog-admin", entity.RoleAdmin)
+	expiringKey, row := dbAuthKey(t, repo, admin.ID)
+	readKey, _ := dbAuthKey(t, repo, admin.ID)
+	expiry := row.ExpiresAt.Add(-30 * time.Minute)
+	_, err := pool.Exec(ctx, "UPDATE api_keys SET expires_at = $1 WHERE key_id = $2", expiry, row.KeyID)
+	require.NoError(t, err)
+	var clock atomic.Int64
+	clock.Store(expiry.Add(-time.Nanosecond).UnixNano())
+	now := func() time.Time { return time.Unix(0, clock.Load()) }
+	tx := database.NewTxManager(pool)
+	places := service.NewPlaces(database.NewPlacesRepository(pool), tx, now)
+	snapshot := dbAuthSnapshot(t, repo, time.Minute, 2*time.Minute)
+	server := httptest.NewServer(webserver.New(dbAuthOptions(snapshot, now, webserver.PlacesRoutes(places))).Handler())
+	t.Cleanup(server.Close)
+	api := placesAPI{server: server, pool: pool, callers: map[string]placesCaller{
+		"expiring": {admin.ID, expiringKey},
+		"reader":   {admin.ID, readKey},
+	}}
+
+	const code = "BRSSZ"
+	path := placesPath + "/" + code
+	before := api.storedRow(t, code)
+	get := api.request(t, "reader", http.MethodGet, path, "", "")
+	require.Equal(t, 200, get.status)
+	tag := get.header.Get("ETag")
+	require.Equal(t, `"1"`, tag)
+
+	lock, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = lock.Rollback(ctx) }()
+	var pid int
+	require.NoError(t, lock.QueryRow(ctx, "SELECT pg_backend_pid() FROM places WHERE code = $1 FOR UPDATE", code).Scan(&pid))
+	reply := make(chan placesReply, 1)
+	go func() {
+		reply <- api.request(t, "expiring", http.MethodPatch, path, tag, `{"name":"Expired edit"}`)
+	}()
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		var blocked bool
+		err := pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1::int = ANY (pg_blocking_pids(pid)))", pid).Scan(&blocked)
+		if assert.NoError(c, err) {
+			assert.True(c, blocked, "PATCH has acquired authentication but is waiting for the place row")
+		}
+	}, 5*time.Second, 10*time.Millisecond)
+	clock.Store(expiry.UnixNano())
+	require.NoError(t, lock.Commit(ctx))
+	select {
+	case response := <-reply:
+		placesProblem(t, response, 401, "auth.unauthenticated")
+	case <-time.After(10 * time.Second):
+		t.Fatal("PATCH did not finish after the row lock was released")
+	}
+	assert.Equal(t, before, api.storedRow(t, code))
+	after := api.request(t, "reader", http.MethodGet, path, "", "")
+	require.Equal(t, 200, after.status)
+	assert.Equal(t, tag, after.header.Get("ETag"))
+}
+
 func TestPlacesCompetingPatchesCommitOneChangeAndCanRetryWithTheNewTag(t *testing.T) {
 	api := newPlacesAPI(t, false)
 	place := api.createWarehouse(t)
@@ -329,7 +394,7 @@ func newPlacesAPI(t *testing.T, seedDemo bool) placesAPI {
 		}
 	}
 	snapshot := dbAuthSnapshot(t, repo, time.Minute, 2*time.Minute)
-	places := service.NewPlaces(database.NewPlacesRepository(pool), database.NewTxManager(pool))
+	places := service.NewPlaces(database.NewPlacesRepository(pool), database.NewTxManager(pool), time.Now)
 	server := httptest.NewServer(webserver.New(dbAuthOptions(snapshot, time.Now, webserver.PlacesRoutes(places))).Handler())
 	t.Cleanup(server.Close)
 	return placesAPI{server: server, pool: pool, callers: callers}
@@ -512,7 +577,9 @@ func TestPlacesPagesFilterBeforeApplyingTheLimitAndCursor(t *testing.T) {
 			path := placesPath + "?kind=warehouse&limit=2"
 			next := path
 			for i, want := range tc.want {
-				page := placesJSON[placesPageDocument](t, api.request(t, tc.caller, http.MethodGet, next, "", ""), 200, "application/json")
+				reply := api.request(t, tc.caller, http.MethodGet, next, "", "")
+				page := placesJSON[placesPageDocument](t, reply, 200, "application/json")
+				assert.Equal(t, "no-store", reply.header.Get("Cache-Control"))
 				assert.Equal(t, want, page.codes())
 				if i == len(tc.want)-1 {
 					assert.Equal(t, "null", string(page.NextCursor))
@@ -678,6 +745,7 @@ func TestPlacesDetailExposesCoordinatesAndVersionsOnlyForVisiblePlaces(t *testin
 	assert.Equal(t, -23.959, port.Latitude)
 	assert.Equal(t, -46.308, port.Longitude)
 	assert.Equal(t, `"1"`, santos.header.Get("ETag"))
+	assert.Equal(t, "no-store", santos.header.Get("Cache-Control"))
 
 	for _, active := range []bool{true, false} {
 		want, tag := created, `"1"`
@@ -698,6 +766,7 @@ func TestPlacesDetailExposesCoordinatesAndVersionsOnlyForVisiblePlaces(t *testin
 					unknown := api.request(t, caller, http.MethodGet, placesPath+"/UNKNOWN"+query, "", "")
 					assert.Equal(t, placesProblem(t, unknown, 404, "place.not_found"), placesProblem(t, reply, 404, "place.not_found"))
 					assert.Empty(t, reply.header.Get("ETag"))
+					assert.Equal(t, "no-store", reply.header.Get("Cache-Control"))
 				})
 			}
 		}
