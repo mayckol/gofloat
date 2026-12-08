@@ -93,31 +93,39 @@ jobs:
         run: |
           smoke_log="$RUNNER_TEMP/compose-smoke.log"
           compose_step() {
-            local label=$1 target=$2 status=0
-            make "$target" || status=$?
-            printf '%s exit status: %s\n' "$label" "$status"
-            return "$status"
+            local label=$1 target=$2 statuses=(0 0)
+            make "$target" 2>&1 | sed -E "$REDACT_API_KEYS" || statuses=("${PIPESTATUS[@]}")
+            printf '%s exit status: %s\n' "$label" "${statuses[0]}"
+            (( statuses[0] == 0 )) || return "${statuses[0]}"
+            return "${statuses[1]}"
           }
           for volume in fresh-volume retained-volume; do
             echo "::group::Smoke tests ($volume)"
+            compose_status=0
             if [[ $volume == retained-volume ]]; then
-              compose_step "Stop after fresh-volume smoke" docker-down
+              compose_step "Stop after fresh-volume smoke" docker-down || compose_status=$?
             fi
-            compose_step "Start stack ($volume)" docker-run
-
+            if (( compose_status == 0 )); then
+              compose_step "Start stack ($volume)" docker-run || compose_status=$?
+            fi
+            smoke_status=unreached
             pipeline_status=(0 0 0)
-            bash test/e2e/smoke.sh 2>&1 | sed -E "$REDACT_API_KEYS" | tee "$smoke_log" \
-              || pipeline_status=("${PIPESTATUS[@]}")
-            printf 'Smoke tests (%s) exit status: %s\n' "$volume" "${pipeline_status[0]}"
-            if ! grep -q '^   GET /api/v1/places/BRSSZ:' "$smoke_log"; then
+            if (( compose_status == 0 )); then
+              SMOKE_VOLUME="$volume" bash test/e2e/smoke.sh 2>&1 | sed -E "$REDACT_API_KEYS" | tee "$smoke_log" \
+                || pipeline_status=("${PIPESTATUS[@]}")
+              smoke_status=${pipeline_status[0]}
+            fi
+            printf 'Smoke tests (%s) exit status: %s\n' "$volume" "$smoke_status"
+            if (( compose_status != 0 )) || ! grep -q '^   GET /api/v1/places/BRSSZ:' "$smoke_log"; then
               echo "   GET /api/v1/places/BRSSZ: unreached"
             fi
-            if ! grep -q '^   demo admin key expires_at:' "$smoke_log"; then
+            if (( compose_status != 0 )) || ! grep -q '^   demo admin key expires_at:' "$smoke_log"; then
               echo "   demo admin key expires_at: unreached (expired: unreached)"
               echo "   demo admin key ping: unreached"
               echo "   demo admin key ping retry: unreached"
             fi
             echo "::endgroup::"
+            (( compose_status == 0 )) || exit "$compose_status"
             (( pipeline_status[0] == 0 )) || exit "${pipeline_status[0]}"
             (( pipeline_status[1] == 0 && pipeline_status[2] == 0 )) || exit 1
 
