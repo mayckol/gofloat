@@ -333,9 +333,10 @@ All paths are under `/api/v1`.
 - 4a. Duplicate delivery → the insert does nothing; the offset is committed.
 - 4b. Database error → the consumer retries with backoff and doesn't commit the offset.
 - 4c. Message can't be parsed → it goes to the dead-letter topic and the offset is committed.
+- 4d. If the consumer outage exceeds Kafka retention, the platform team restores missing audit events from retained published outbox rows and resumes the group using the [recovery procedure](decisions.md#event-retention-and-recovery-q7-q8-q26).
 - 1a. Another worker replica is running → it doesn't hold the lock and waits; it takes over if the active relay stops.
 
-**Postconditions:** exactly one `cargo_events` row per status change.
+**Postconditions:** exactly one `cargo_events` row per status change. Cleanup can remove its outbox row once the post-publication retention period also elapses.
 
 ---
 

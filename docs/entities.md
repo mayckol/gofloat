@@ -25,7 +25,7 @@ ApiClient 1 ──< Place                (a client's private places; public plac
 | Cargo | Business | Yes (versioned, status forward only) | Never (closed as `delivered` or `cancelled`) |
 | TrackingEntry | Business, history | No (fixed by a correction row) | Never |
 | CargoEvent | Audit | No | Never |
-| OutboxMessage | Technical | Only `published_at` | Published rows, after 7 days |
+| OutboxMessage | Technical | Only `published_at` | Published and audited rows after the post-publication retention period |
 | IdempotencyKey | Technical | Replaced once expired | By the maintenance job after expiry |
 | Place | Reference, managed | Yes (versioned; code never changes) | Never (deactivated instead) |
 | ApiClient | Security | Only `disabled_at`, `disabled_by` | Never (disabled instead) |
@@ -56,7 +56,7 @@ The table answers three questions for each entity: why it exists, whether a row 
 | Cargo | The goods. Editable, but its status only moves forward (pending → in transit → delivered, or pending → cancelled). Never deleted: a booking that falls through is **cancelled**, which keeps the record and frees the ship's capacity (Q3, A3). |
 | TrackingEntry | One line in a cargo's movement history. Never edited, never deleted; database triggers block it even with direct SQL (A4). This is the challenge's "cargo movements must be fully logged, not overwritten". A wrong entry is fixed by adding a correction that points to it. |
 | CargoEvent | The challenge's bonus: a record of each status change, written after the event went through Kafka. A permanent audit record. |
-| OutboxMessage | A "to send" note saved in the same transaction as the status change. The worker sends it to Kafka and stamps `published_at`; that stamp is the only change ever made. Published rows are deleted after 7 days: by then Kafka and `cargo_events` hold the event (Q26). |
+| OutboxMessage | A "to send" note saved in the same transaction as the status change. The worker sends it to Kafka and stamps `published_at`; that stamp is the only change ever made. The worker retains the payload until cleanup can verify the permanent audit copy (Q26). |
 | IdempotencyKey | Remembers "client A already sent request K, and this was the answer" for 24 h, so a retry doesn't create a duplicate. After 24 h the row counts as expired: a new request with the same key replaces it, and the maintenance job deletes old rows to save space. |
 | Place | A named location that locations point to by code: a seaport, airport, terminal, warehouse or depot, public or private to one client. About 20 real seaports come from a migration; the rest are added through the API by `fleet_admin` or `admin`. Deactivated, never deleted (Q21). |
 | ApiClient | A system allowed to call the API, with one role. Disabled rather than deleted, so logs and idempotency records keep pointing to a real client. |
@@ -241,7 +241,7 @@ pending ──► in_transit ──► delivered
 | `created_at` | timestamptz | |
 | `published_at` | timestamptz | Empty until Kafka acknowledges |
 
-**Rules:** published rows older than `OUTBOX_RETENTION` (7 days) are deleted by the worker in small batches (Q26); unpublished rows are never deleted.
+**Rules:** a row is eligible for batched deletion when its `published_at` is older than `OUTBOX_RETENTION` (default 7 days) and a committed `cargo_events` row has the same `event_id`. Unpublished rows and published rows missing from the audit remain available (Q26).
 
 **Indexes:** partial on `id WHERE published_at IS NULL` (relay); partial on `published_at WHERE published_at IS NOT NULL` (cleanup).
 
@@ -369,7 +369,7 @@ Every index exists because a named query needs it. The plan is a **hypothesis**:
 | tracking_entries | UNIQUE `(corrects_id) WHERE corrects_id IS NOT NULL` | one correction per entry; marking `corrected_by` when reading | 2.3 |
 | outbox | PK `id` (bigserial) | publish in insert order | 2.3 |
 | outbox | `(id) WHERE published_at IS NULL` | relay reads unpublished rows | 2.3 |
-| outbox | `(published_at) WHERE published_at IS NOT NULL` | cleanup deletes published rows older than 7 days | 2.5 |
+| outbox | `(published_at) WHERE published_at IS NOT NULL` | find aged publication candidates and check the unique audit event ID before deletion | 2.5 |
 | idempotency_keys | UNIQUE `(client_id, method, path, key)` | claim or replay a key | 2.4 |
 | idempotency_keys | `(expires_at)` | cleanup job deletes expired rows | 2.4 |
 | cargo_events | UNIQUE `event_id` | consumer ignores duplicates | 2.5 |

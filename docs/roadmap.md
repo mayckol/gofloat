@@ -231,8 +231,9 @@ Each wave includes: migration (with `down`), sqlc queries, repository (integrati
   - A message that can never be processed (bad payload) → dead-letter topic
   - A DB error → retry with backoff, offset not committed
 - [ ] Trace context carried in Kafka headers; worker `/readyz` checks Postgres + Kafka
-- [ ] Metrics: outbox lag (oldest unpublished row), consumer lag
-- [ ] Cleanup job deletes published outbox rows older than `OUTBOX_RETENTION` (7 days) in batches (FR-37); index `(published_at) WHERE published_at IS NOT NULL`
+- [ ] Measure outbox lag, consumer lag, and age since publication of the oldest event missing from the audit. Alert at 24 h with seven-day Kafka retention, and on missing worker telemetry.
+- [ ] In each cleanup batch, require both a publication older than `OUTBOX_RETENTION` (default 7 days) and a matching audit `event_id` in the deletion predicate (FR-37). Use the partial publication-time index and the unique audit event index.
+- [ ] Exercise the [audit recovery procedure](decisions.md#event-retention-and-recovery-q7-q8-q26) with an expired Kafka offset. Verify that cleanup retains unpublished, young audited and old unaudited rows, and deletes eligible old audited rows. Recover the missing event from the outbox and replay overlapping records. Check the original event ID and time, one audit row per event, and eligibility for the next cleanup batch.
 
 **Done when:** stopping Kafka, changing a status, then starting Kafka still delivers the event exactly once into `cargo_events`; restarting the relay after broker acknowledgement but before marking publication still leaves one audit row per event; two worker replicas preserve per-cargo order; one trace in Jaeger covers HTTP → outbox → Kafka → consumer.
 
@@ -251,7 +252,7 @@ Each wave includes: migration (with `down`), sqlc queries, repository (integrati
 
 ### Wave 3.2: Load and scale checks
 - [ ] k6 scenarios in `test/load/`: burst for one API key → 429 from nginx; overload → 503 + `Retry-After` from load shedding (both replicas stay in rotation)
-- [ ] Grafana panels: rejections, p95 latency, outbox lag, consumer lag
+- [ ] Grafana panels: rejections, p95 latency, outbox lag, consumer lag, oldest published event missing from the audit
 - [ ] Compare equal-rate booking bursts across many vessels and on one busy vessel. Record write p95, vessel-lock waits and time to drain the burst in `docs/benchmarks.md`. Interpret against agreed write and freshness targets when available (see [ingestion review criteria](decisions.md#when-to-revisit-asynchronous-ingestion)).
 - [ ] Stop one API replica during load → no 5xx beyond the requests that were in flight
 - [ ] Index benchmark analysis as described in [`entities.md` → "Benchmark analysis"](entities.md#benchmark-analysis-after-implementation): `make bench-seed`, `EXPLAIN (ANALYZE, BUFFERS)` for every planned query, k6 with `pg_stat_statements`, unused indexes from `pg_stat_user_indexes`, write cost per optional index; results and keep/remove decisions in `docs/benchmarks.md`

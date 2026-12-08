@@ -61,7 +61,7 @@ Functional (FR) and non-functional (NFR) requirements of the logistics API. Each
 | FR-20 | Cargo writes can commit while Kafka is down. The relay publishes their pending status events after recovery. Events of one cargo are published in the order they happened. | Q8 | Missing or out-of-order events |
 | FR-21 | A background consumer logs each event and stores it in `cargo_events` exactly once, even if Kafka delivers it twice. | Challenge | Duplicate or missing audit rows |
 | FR-22 | A message the consumer can never process goes to a dead-letter topic; a database error is retried without losing the message. | Q8 | One bad message blocks all events, or a DB outage loses events |
-| FR-37 | Published outbox rows older than 7 days (`OUTBOX_RETENTION`) are deleted by the worker in small batches; unpublished rows are never deleted. | Q26 | The outbox table grows forever |
+| FR-37 | The worker deletes outbox rows in small batches only when `published_at` is older than `OUTBOX_RETENTION` (default 7 days) and `cargo_events` contains the same `event_id`. A published event missing from the audit survives Kafka expiry and can be recovered exactly once into the audit table. | Q26 | Premature cleanup loses the recovery copy, or completed events accumulate |
 
 ### Cross-cutting API behaviour
 
@@ -163,7 +163,7 @@ Each NFR names how it is checked; the wave that delivers it is in [`roadmap.md`]
 |---|---|---|
 | NFR-18 | Structured JSON logs (zap) with `request_id`, client name, `trace_id`, `span_id` on every line written while serving a request. | Unit test on the logging middleware |
 | NFR-19 | Traces cover HTTP → database → Kafka → consumer in one trace. | Jaeger check (Wave 2.5) |
-| NFR-20 | Metrics: request rate, errors and latency per route; rejections by reason; outbox lag; consumer lag. Shown on a Grafana dashboard. | Grafana check (Waves 1.5, 3.2) |
+| NFR-20 | Metrics: request rate, errors and latency per route; rejections by reason; outbox lag; consumer lag; age of the oldest published event missing from the audit. Show these on Grafana and alert before Kafka retention expires (Q26). | Grafana check (Waves 1.5, 3.2) |
 
 ### Delivery and testing
 

@@ -116,7 +116,7 @@ Every API client is a row in `api_clients` with exactly one role, and holds one 
 
 **Can:**
 - delete expired `idempotency_keys` rows (an expired row is already treated as absent);
-- delete `outbox` rows published more than 7 days ago (Kafka and `cargo_events` already hold them).
+- delete aged, published `outbox` rows in batches after verifying each matching `event_id` in `cargo_events` (FR-37).
 
 Nothing else: business data is never deleted.
 
@@ -130,6 +130,7 @@ Nothing else: business data is never deleted.
 
 **Does:**
 - `make docker-run` / `make docker-run-obs` / `make docker-down`
+- Investigates missing audit events and follows the [audit recovery procedure](decisions.md#event-retention-and-recovery-q7-q8-q26) when the audit group falls behind Kafka retention.
 - Sets `.env` (database, Kafka, limits, `AUTH_REFRESH_INTERVAL`)
 - Runs migrations and seed (automatic in compose; `make migrate-up`, `make seed` locally). The seed creates one demo client per role with fixed demo keys, documented in `.env.example` and the README
 - Manages API access with CLI subcommands (UC-11):
