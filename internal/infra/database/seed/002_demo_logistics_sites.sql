@@ -18,7 +18,7 @@ BEGIN
             warehouse_code, operator_id;
     END IF;
 
-    INSERT INTO places (code, name, kind, latitude, longitude, owner_client_id, created_by, updated_by)
+    INSERT INTO logistics_sites (code, name, kind, latitude, longitude, owner_client_id, created_by, updated_by)
     VALUES (warehouse_code, 'Demo Warehouse', 'warehouse', -23.930, -46.340, operator_id, operator_id, operator_id)
     ON CONFLICT (code) DO NOTHING;
 
@@ -26,9 +26,9 @@ BEGIN
         RETURN;
     END IF;
 
-    SELECT owner_client_id INTO existing_owner FROM places WHERE code = warehouse_code;
+    SELECT owner_client_id INTO existing_owner FROM logistics_sites WHERE code = warehouse_code;
     IF existing_owner IS DISTINCT FROM operator_id THEN
-        RAISE EXCEPTION 'cannot seed warehouse %: code collides with a place outside the demo operator catalog',
+        RAISE EXCEPTION 'cannot seed warehouse %: code collides with a logistics site outside the demo operator catalog',
             warehouse_code;
     END IF;
 END;

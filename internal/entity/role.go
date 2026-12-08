@@ -12,19 +12,19 @@ type Permission string
 
 // The permissions a role can grant.
 const (
-	PermVesselsRead     Permission = "vessels:read"
-	PermCargoesRead     Permission = "cargoes:read"
-	PermTrackingRead    Permission = "tracking:read"
-	PermPlacesRead      Permission = "places:read"
-	PermPlacesWrite     Permission = "places:write"
-	PermVesselsWrite    Permission = "vessels:write"
-	PermVesselsLocation Permission = "vessels:location"
-	PermVesselsDelete   Permission = "vessels:delete"
-	PermCargoesWrite    Permission = "cargoes:write"
-	PermCargoesStatus   Permission = "cargoes:status"
-	PermTrackingWrite   Permission = "tracking:write"
-	PermCargoesAll      Permission = "cargoes:all"
-	PermInternalRead    Permission = "internal:read"
+	PermVesselsRead         Permission = "vessels:read"
+	PermCargoesRead         Permission = "cargoes:read"
+	PermTrackingRead        Permission = "tracking:read"
+	PermLogisticsSitesRead  Permission = "logistics-sites:read"
+	PermLogisticsSitesWrite Permission = "logistics-sites:write"
+	PermVesselsWrite        Permission = "vessels:write"
+	PermVesselsLocation     Permission = "vessels:location"
+	PermVesselsDelete       Permission = "vessels:delete"
+	PermCargoesWrite        Permission = "cargoes:write"
+	PermCargoesStatus       Permission = "cargoes:status"
+	PermTrackingWrite       Permission = "tracking:write"
+	PermCargoesAll          Permission = "cargoes:all"
+	PermInternalRead        Permission = "internal:read"
 )
 
 // Role is the one role an API client holds. Its values match the api_role database enum.
@@ -39,7 +39,7 @@ const (
 	RoleAdmin      Role = "admin"
 )
 
-var readPermissions = []Permission{PermVesselsRead, PermCargoesRead, PermTrackingRead, PermPlacesRead}
+var readPermissions = []Permission{PermVesselsRead, PermCargoesRead, PermTrackingRead, PermLogisticsSitesRead}
 
 // rolePermissions is the permission matrix in docs/roles.md.
 var rolePermissions = map[Role]map[Permission]bool{
@@ -52,12 +52,12 @@ var rolePermissions = map[Role]map[Permission]bool{
 	),
 	RoleFleetAdmin: permissionSet(
 		PermVesselsWrite, PermVesselsLocation, PermVesselsDelete, PermCargoesAll,
-		PermPlacesWrite, PermInternalRead,
+		PermLogisticsSitesWrite, PermInternalRead,
 	),
 	RoleAdmin: permissionSet(
 		PermVesselsWrite, PermVesselsLocation, PermVesselsDelete,
 		PermCargoesWrite, PermCargoesStatus, PermTrackingWrite, PermCargoesAll,
-		PermPlacesWrite, PermInternalRead,
+		PermLogisticsSitesWrite, PermInternalRead,
 	),
 }
 

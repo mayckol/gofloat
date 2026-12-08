@@ -14,9 +14,9 @@ import (
 // TestRolesGrantExactlyTheirRowOfTheTable checks the permission matrix in docs/roles.md.
 // Literal expectations catch a misspelled permission as well as an incorrect grant.
 func TestRolesGrantExactlyTheirRowOfTheTable(t *testing.T) {
-	reads := []Permission{"vessels:read", "cargoes:read", "tracking:read", "places:read"}
+	reads := []Permission{"vessels:read", "cargoes:read", "tracking:read", "logistics-sites:read"}
 	permissions := []Permission{
-		"vessels:read", "cargoes:read", "tracking:read", "places:read", "places:write",
+		"vessels:read", "cargoes:read", "tracking:read", "logistics-sites:read", "logistics-sites:write",
 		"vessels:write", "vessels:location", "vessels:delete",
 		"cargoes:write", "cargoes:status", "tracking:write", "cargoes:all", "internal:read",
 	}
@@ -24,7 +24,7 @@ func TestRolesGrantExactlyTheirRowOfTheTable(t *testing.T) {
 		"viewer":      reads,
 		"tracker":     append([]Permission{"vessels:location", "cargoes:status", "tracking:write", "cargoes:all", "internal:read"}, reads...),
 		"operator":    append([]Permission{"cargoes:write", "cargoes:status", "tracking:write"}, reads...),
-		"fleet_admin": append([]Permission{"vessels:write", "vessels:location", "vessels:delete", "cargoes:all", "places:write", "internal:read"}, reads...),
+		"fleet_admin": append([]Permission{"vessels:write", "vessels:location", "vessels:delete", "cargoes:all", "logistics-sites:write", "internal:read"}, reads...),
 		"admin":       permissions,
 		"superuser":   nil,
 	}

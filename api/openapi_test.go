@@ -40,6 +40,7 @@ type response struct {
 }
 
 type operation struct {
+	ID          string               `yaml:"operationId"`
 	Security    yaml.Node            `yaml:"security"`
 	Parameters  []reference          `yaml:"parameters"`
 	Responses   map[string]reference `yaml:"responses"`
@@ -164,53 +165,53 @@ paths:
 	assert.Equal(t, want, operationsWithoutAuthResponses(t, s))
 }
 
-type placeOperationContract struct {
-	method, path, success, result, input string
-	params, headers                      []string
-	problems                             map[string]string
+type logisticsSiteOperationContract struct {
+	method, path, id, success, result, input string
+	params, headers                          []string
+	problems                                 map[string]string
 }
 
-func TestPlacesOperationsDocumentTheirHTTPContract(t *testing.T) {
+func TestLogisticsSitesOperationsDocumentTheirHTTPContract(t *testing.T) {
 	var s spec
 	loadYAML(t, "openapi.yaml", &s)
 	require.NotEmpty(t, s.Servers)
 	assert.Equal(t, "/api/v1", s.Servers[0].URL)
-	for _, tc := range []placeOperationContract{
+	for _, tc := range []logisticsSiteOperationContract{
 		{
-			method: "get", path: "/places", success: "200", result: "PlacePage",
-			params:   []string{"PlaceKind", "IncludeInactive", "PlaceCursor", "PlaceLimit"},
+			method: "get", path: "/logistics-sites", id: "listLogisticsSites", success: "200", result: "LogisticsSitePage",
+			params:   []string{"LogisticsSiteKind", "IncludeInactive", "LogisticsSiteCursor", "LogisticsSiteLimit"},
 			problems: map[string]string{"422": "validation.failed"},
 		},
 		{
-			method: "post", path: "/places", success: "201", result: "Place", input: "CreatePlace",
+			method: "post", path: "/logistics-sites", id: "createLogisticsSite", success: "201", result: "LogisticsSite", input: "CreateLogisticsSite",
 			headers: []string{"ETag", "Location"},
 			problems: map[string]string{
-				"400": "request.malformed", "409": "place.code_taken", "413": "request.too_large", "422": "validation.failed",
+				"400": "request.malformed", "409": "logistics_site.code_taken", "413": "request.too_large", "422": "validation.failed",
 			},
 		},
 		{
-			method: "get", path: "/places/{code}", success: "200", result: "Place",
-			params: []string{"PlaceCode", "IncludeInactive"}, headers: []string{"ETag"},
-			problems: map[string]string{"404": "place.not_found", "422": "validation.failed"},
+			method: "get", path: "/logistics-sites/{code}", id: "getLogisticsSite", success: "200", result: "LogisticsSite",
+			params: []string{"LogisticsSiteCode", "IncludeInactive"}, headers: []string{"ETag"},
+			problems: map[string]string{"404": "logistics_site.not_found", "422": "validation.failed"},
 		},
 		{
-			method: "patch", path: "/places/{code}", success: "200", result: "Place", input: "PatchPlace",
-			params: []string{"PlaceCode", "PlaceIfMatch"}, headers: []string{"ETag"},
+			method: "patch", path: "/logistics-sites/{code}", id: "updateLogisticsSite", success: "200", result: "LogisticsSite", input: "PatchLogisticsSite",
+			params: []string{"LogisticsSiteCode", "LogisticsSiteIfMatch"}, headers: []string{"ETag"},
 			problems: map[string]string{
-				"400": "request.malformed", "404": "place.not_found", "409": "place.name_taken", "412": "precondition.failed",
+				"400": "request.malformed", "404": "logistics_site.not_found", "409": "logistics_site.name_taken", "412": "precondition.failed",
 				"413": "request.too_large", "422": "validation.failed", "428": "precondition.required",
 			},
 		},
 		{
-			method: "post", path: "/places/{code}/deactivate", success: "200", result: "Place",
-			params: []string{"PlaceCode", "PlaceIfMatch"}, headers: []string{"ETag"},
-			problems: map[string]string{"404": "place.not_found", "412": "precondition.failed", "428": "precondition.required"},
+			method: "post", path: "/logistics-sites/{code}/deactivate", id: "deactivateLogisticsSite", success: "200", result: "LogisticsSite",
+			params: []string{"LogisticsSiteCode", "LogisticsSiteIfMatch"}, headers: []string{"ETag"},
+			problems: map[string]string{"404": "logistics_site.not_found", "412": "precondition.failed", "428": "precondition.required"},
 		},
 		{
-			method: "post", path: "/places/{code}/reactivate", success: "200", result: "Place",
-			params: []string{"PlaceCode", "PlaceIfMatch"}, headers: []string{"ETag"},
+			method: "post", path: "/logistics-sites/{code}/reactivate", id: "reactivateLogisticsSite", success: "200", result: "LogisticsSite",
+			params: []string{"LogisticsSiteCode", "LogisticsSiteIfMatch"}, headers: []string{"ETag"},
 			problems: map[string]string{
-				"404": "place.not_found", "409": "place.name_taken", "412": "precondition.failed", "428": "precondition.required",
+				"404": "logistics_site.not_found", "409": "logistics_site.name_taken", "412": "precondition.failed", "428": "precondition.required",
 			},
 		},
 	} {
@@ -219,12 +220,13 @@ func TestPlacesOperationsDocumentTheirHTTPContract(t *testing.T) {
 			require.True(t, found, "operation missing")
 			var op operation
 			require.NoError(t, node.Decode(&op))
-			assert.Zero(t, op.Security.Kind, "Places operations inherit the required API key")
+			assert.Equal(t, tc.id, op.ID, "operation ID used by client generators")
+			assert.Zero(t, op.Security.Kind, "Logistics site operations inherit the required API key")
 			assert.Equal(t, "#/components/responses/Unauthorized", op.Responses["401"].Ref)
 			assert.Equal(t, "#/components/responses/Forbidden", op.Responses["403"].Ref)
-			assertPlacesOperationParameters(t, op, tc.params)
-			assertPlacesSuccess(t, s, op.Responses[tc.success], tc)
-			assertPlacesProblems(t, s, op, tc.problems)
+			assertLogisticsSitesOperationParameters(t, op, tc.params)
+			assertLogisticsSitesSuccess(t, s, op.Responses[tc.success], tc)
+			assertLogisticsSitesProblems(t, s, op, tc.problems)
 			if tc.input == "" {
 				assert.Nil(t, op.RequestBody)
 				return
@@ -236,11 +238,11 @@ func TestPlacesOperationsDocumentTheirHTTPContract(t *testing.T) {
 			assert.Contains(t, malformed.Description, "Literal null")
 		})
 	}
-	assert.Contains(t, s.Components.Responses["PlaceCreateConflict"].Description, "place.name_taken")
-	assert.Contains(t, s.Components.Responses["PlaceCreateValidation"].Description, "place.owner_not_found")
+	assert.Contains(t, s.Components.Responses["LogisticsSiteCreateConflict"].Description, "logistics_site.name_taken")
+	assert.Contains(t, s.Components.Responses["LogisticsSiteCreateValidation"].Description, "logistics_site.owner_not_found")
 }
 
-func assertPlacesOperationParameters(t *testing.T, op operation, names []string) {
+func assertLogisticsSitesOperationParameters(t *testing.T, op operation, names []string) {
 	t.Helper()
 	var want []reference
 	for _, name := range names {
@@ -249,12 +251,12 @@ func assertPlacesOperationParameters(t *testing.T, op operation, names []string)
 	assert.ElementsMatch(t, want, op.Parameters)
 }
 
-func assertPlacesSuccess(t *testing.T, s spec, ref reference, tc placeOperationContract) {
+func assertLogisticsSitesSuccess(t *testing.T, s spec, ref reference, tc logisticsSiteOperationContract) {
 	t.Helper()
 	response, found := s.Components.Responses[strings.TrimPrefix(ref.Ref, "#/components/responses/")]
 	require.True(t, found, "missing success response %s", tc.success)
 	assert.Equal(t, "#/components/schemas/"+tc.result, response.Content["application/json"].Schema.Ref)
-	wantRefs := map[string]string{"ETag": "PlaceETag", "Location": "PlaceLocation"}
+	wantRefs := map[string]string{"ETag": "LogisticsSiteETag", "Location": "LogisticsSiteLocation"}
 	var names []string
 	for name := range response.Headers {
 		names = append(names, name)
@@ -266,7 +268,7 @@ func assertPlacesSuccess(t *testing.T, s spec, ref reference, tc placeOperationC
 	}
 }
 
-func assertPlacesProblems(t *testing.T, s spec, op operation, problems map[string]string) {
+func assertLogisticsSitesProblems(t *testing.T, s spec, op operation, problems map[string]string) {
 	t.Helper()
 	for status, code := range problems {
 		ref := op.Responses[status].Ref
@@ -281,18 +283,18 @@ func assertPlacesProblems(t *testing.T, s spec, op operation, problems map[strin
 	}
 }
 
-func TestPlacesSchemasMatchObjectPayloadsAndCatalogResponses(t *testing.T) {
+func TestLogisticsSitesSchemasMatchObjectPayloadsAndCatalogResponses(t *testing.T) {
 	var s spec
 	loadYAML(t, "openapi.yaml", &s)
 	schemas := s.Components.Schemas
 	editable := map[string]string{
-		"name": "PlaceName", "kind": "PlaceKind", "latitude": "PlaceLatitude", "longitude": "PlaceLongitude",
+		"name": "LogisticsSiteName", "kind": "LogisticsSiteKind", "latitude": "LogisticsSiteLatitude", "longitude": "LogisticsSiteLongitude",
 	}
-	create := map[string]string{"code": "PlaceCode", "unlocode": "", "owner_client_id": ""}
+	create := map[string]string{"code": "LogisticsSiteCode", "unlocode": "", "owner_client_id": ""}
 	for field, ref := range editable {
 		create[field] = ref
 	}
-	for name, fields := range map[string]map[string]string{"CreatePlace": create, "PatchPlace": editable} {
+	for name, fields := range map[string]map[string]string{"CreateLogisticsSite": create, "PatchLogisticsSite": editable} {
 		t.Run(name, func(t *testing.T) {
 			object := schemas[name]
 			assert.Equal(t, "object", object.Type)
@@ -310,26 +312,26 @@ func TestPlacesSchemasMatchObjectPayloadsAndCatalogResponses(t *testing.T) {
 			}
 		})
 	}
-	assert.ElementsMatch(t, []string{"code", "name", "kind", "latitude", "longitude"}, schemas["CreatePlace"].Required)
-	assert.Empty(t, schemas["PatchPlace"].Required)
-	assert.Equal(t, 200, schemas["PlaceName"].MaxLength)
+	assert.ElementsMatch(t, []string{"code", "name", "kind", "latitude", "longitude"}, schemas["CreateLogisticsSite"].Required)
+	assert.Empty(t, schemas["PatchLogisticsSite"].Required)
+	assert.Equal(t, 200, schemas["LogisticsSiteName"].MaxLength)
 
-	place := schemas["Place"]
-	assert.Equal(t, "object", place.Type)
-	assert.ElementsMatch(t, strings.Fields("code unlocode name kind latitude longitude owner_client_id version created_at updated_at created_by updated_by deactivated_at deactivated_by"), place.Required)
-	for _, field := range place.Required {
-		assert.Contains(t, place.Properties, field)
+	site := schemas["LogisticsSite"]
+	assert.Equal(t, "object", site.Type)
+	assert.ElementsMatch(t, strings.Fields("code unlocode name kind latitude longitude owner_client_id version created_at updated_at created_by updated_by deactivated_at deactivated_by"), site.Required)
+	for _, field := range site.Required {
+		assert.Contains(t, site.Properties, field)
 	}
-	page := schemas["PlacePage"]
+	page := schemas["LogisticsSitePage"]
 	assert.ElementsMatch(t, []string{"data", "next_cursor"}, page.Required)
 	assert.Equal(t, "array", page.Properties["data"].Type)
 	require.NotNil(t, page.Properties["data"].Items)
-	assert.Equal(t, "#/components/schemas/Place", page.Properties["data"].Items.Ref)
+	assert.Equal(t, "#/components/schemas/LogisticsSite", page.Properties["data"].Items.Ref)
 	assert.Equal(t, []any{"string", "null"}, page.Properties["next_cursor"].Type)
-	assertPlacesValidationSchema(t, schemas["ValidationProblem"])
+	assertLogisticsSitesValidationSchema(t, schemas["ValidationProblem"])
 }
 
-func assertPlacesValidationSchema(t *testing.T, validation schema) {
+func assertLogisticsSitesValidationSchema(t *testing.T, validation schema) {
 	t.Helper()
 	require.Len(t, validation.AllOf, 2)
 	assert.Equal(t, "#/components/schemas/Problem", validation.AllOf[0].Ref)
@@ -343,19 +345,19 @@ func assertPlacesValidationSchema(t *testing.T, validation schema) {
 	assert.Equal(t, "string", errors.Items.Properties["message"].Type)
 }
 
-func TestPlacesParameterSchemasDocumentFiltersAndQuotedVersions(t *testing.T) {
+func TestLogisticsSitesParameterSchemasDocumentFiltersAndQuotedVersions(t *testing.T) {
 	var s spec
 	loadYAML(t, "openapi.yaml", &s)
 	for _, tc := range []struct {
 		component, name, in, ref string
 		required                 bool
 	}{
-		{"PlaceCode", "code", "path", "PlaceCode", true},
-		{"PlaceKind", "kind", "query", "PlaceKind", false},
-		{"PlaceCursor", "cursor", "query", "", false},
-		{"PlaceLimit", "limit", "query", "", false},
+		{"LogisticsSiteCode", "code", "path", "LogisticsSiteCode", true},
+		{"LogisticsSiteKind", "kind", "query", "LogisticsSiteKind", false},
+		{"LogisticsSiteCursor", "cursor", "query", "", false},
+		{"LogisticsSiteLimit", "limit", "query", "", false},
 		{"IncludeInactive", "include_inactive", "query", "", false},
-		{"PlaceIfMatch", "If-Match", "header", "PlaceETag", true},
+		{"LogisticsSiteIfMatch", "If-Match", "header", "LogisticsSiteETag", true},
 	} {
 		param := s.Components.Parameters[tc.component]
 		assert.Equal(t, tc.name, param.Name)
@@ -366,20 +368,20 @@ func TestPlacesParameterSchemasDocumentFiltersAndQuotedVersions(t *testing.T) {
 		}
 	}
 	params, schemas := s.Components.Parameters, s.Components.Schemas
-	limit := params["PlaceLimit"].Schema
+	limit := params["LogisticsSiteLimit"].Schema
 	assert.Equal(t, "integer", limit.Type)
 	assert.Equal(t, 1, limit.Min)
 	assert.Equal(t, 100, limit.Max)
 	assert.Equal(t, 20, limit.Default)
-	assert.Equal(t, "string", params["PlaceCursor"].Schema.Type)
+	assert.Equal(t, "string", params["LogisticsSiteCursor"].Schema.Type)
 	assert.Equal(t, "boolean", params["IncludeInactive"].Schema.Type)
 	assert.Equal(t, false, params["IncludeInactive"].Schema.Default)
-	assert.ElementsMatch(t, []string{"seaport", "airport", "terminal", "warehouse", "depot"}, schemas["PlaceKind"].Enum)
-	assert.Equal(t, "#/components/schemas/PlaceETag", s.Components.Headers["PlaceETag"].Schema.Ref)
-	assert.Equal(t, `^"[1-9][0-9]*"$`, schemas["PlaceETag"].Pattern)
-	assert.Equal(t, "string", s.Components.Headers["PlaceLocation"].Schema.Type)
+	assert.ElementsMatch(t, []string{"seaport", "airport", "terminal", "warehouse", "depot"}, schemas["LogisticsSiteKind"].Enum)
+	assert.Equal(t, "#/components/schemas/LogisticsSiteETag", s.Components.Headers["LogisticsSiteETag"].Schema.Ref)
+	assert.Equal(t, `^"[1-9][0-9]*"$`, schemas["LogisticsSiteETag"].Pattern)
+	assert.Equal(t, "string", s.Components.Headers["LogisticsSiteLocation"].Schema.Type)
 
-	for name, bound := range map[string]int{"PlaceLatitude": 90, "PlaceLongitude": 180} {
+	for name, bound := range map[string]int{"LogisticsSiteLatitude": 90, "LogisticsSiteLongitude": 180} {
 		coordinate := schemas[name]
 		assert.Equal(t, "number", coordinate.Type)
 		assert.Equal(t, -bound, coordinate.Min)

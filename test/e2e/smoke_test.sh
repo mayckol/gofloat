@@ -59,26 +59,26 @@ psql_value() {
 }
 
 req() {
-  expect_eq "catalog request method and path" "$1 $2" "GET /api/v1/places/BRSSZ"
-  STATUS=$place_status
-  printf '%s\n' "$place_body" > "$WORK/resp.b"
+  expect_eq "catalog request method and path" "$1 $2" "GET /api/v1/logistics-sites/BRSSZ"
+  STATUS=$logistics_site_status
+  printf '%s\n' "$logistics_site_body" > "$WORK/resp.b"
 }
 
 for SMOKE_VOLUME in fresh-volume retained-volume; do
-  while IFS='|' read -r name place_status place_body failure; do
+  while IFS='|' read -r name logistics_site_status logistics_site_body failure; do
     if [[ -z $failure ]]; then
-      tc14_places_catalog
+      tc14_logistics_sites_catalog
       continue
     fi
-    if output=$(tc14_places_catalog 2>&1); then
+    if output=$(tc14_logistics_sites_catalog 2>&1); then
       fail "$SMOKE_VOLUME $name" "check passed" "check failed"
     fi
     [[ $output == *"$failure"* ]] || fail "$SMOKE_VOLUME $name" "$output" "the expected failure"
   done <<'CASES'
 seeded|200|{"code":"BRSSZ","name":"Santos","deactivated_at":null}|
-renamed|200|{"code":"BRSSZ","name":"Renamed Santos","deactivated_at":null}|place code, name and active state:
-deactivated|404|{"code":"place.not_found"}|GET /api/v1/places/BRSSZ status:
-inactive response|200|{"code":"BRSSZ","name":"Santos","deactivated_at":"2027-03-01T12:00:00Z"}|place code, name and active state:
+renamed|200|{"code":"BRSSZ","name":"Renamed Santos","deactivated_at":null}|logistics site code, name and active state:
+deactivated|404|{"code":"logistics_site.not_found"}|GET /api/v1/logistics-sites/BRSSZ status:
+inactive response|200|{"code":"BRSSZ","name":"Santos","deactivated_at":"2027-03-01T12:00:00Z"}|logistics site code, name and active state:
 CASES
 done
 
@@ -101,7 +101,7 @@ fixture_make() {
 
 fixture_smoke() {
   printf '%s\n' "fixture ran smoke for $SMOKE_VOLUME" \
-    '   GET /api/v1/places/BRSSZ: 200 ["BRSSZ","Santos",true]' \
+    '   GET /api/v1/logistics-sites/BRSSZ: 200 ["BRSSZ","Santos",true]' \
     '   demo admin key expires_at: 2027-03-01 12:30:00 UTC (expired: f)' \
     '   demo admin key ping: 404 route.not_found'
 }
@@ -119,7 +119,7 @@ while IFS='|' read -r scenario affected_volume want_status make_report; do
     || fail "$scenario $affected_volume" "an unredacted diagnostic or a smoke invocation" "a redacted failure report and skipped smoke"
   for line in "$make_report" \
     "Smoke tests ($affected_volume) exit status: unreached" \
-    "   GET /api/v1/places/BRSSZ: unreached" \
+    "   GET /api/v1/logistics-sites/BRSSZ: unreached" \
     "   demo admin key expires_at: unreached (expired: unreached)" \
     "   demo admin key ping: unreached" \
     "   demo admin key ping retry: unreached"; do

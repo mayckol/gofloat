@@ -22,7 +22,7 @@ import (
 
 const (
 	catalogAuthorID   = "019af0d0-0000-7000-8000-000000000020"
-	catalogAuthorName = "system-places-catalog"
+	catalogAuthorName = "system-logistics-sites-catalog"
 )
 
 // The helper applies the migrations through database.Migrate; the test then drives golang-migrate
@@ -55,17 +55,17 @@ func embeddedMigrator(t *testing.T, databaseURL string) *migrate.Migrate {
 	return m
 }
 
-func prePlacesDB(t *testing.T) (*pgxpool.Pool, *migrate.Migrate, string) {
+func preLogisticsSitesDB(t *testing.T) (*pgxpool.Pool, *migrate.Migrate, string) {
 	t.Helper()
 	pool, databaseURL := testdb.New(t)
 	m := embeddedMigrator(t, databaseURL)
-	require.NoError(t, m.Down(), "clear the Places author before setting up the upgrade")
-	require.NoError(t, m.Migrate(2), "apply the pre-Places schema")
+	require.NoError(t, m.Down(), "clear the logistics site author before setting up the upgrade")
+	require.NoError(t, m.Migrate(2), "apply the pre-catalog schema")
 	return pool, m, databaseURL
 }
 
-func TestPlacesMigrationInstallsCatalogAndRetainsKeylessAuthorOnDown(t *testing.T) {
-	pool, m, _ := prePlacesDB(t)
+func TestLogisticsSitesMigrationInstallsCatalogAndRetainsKeylessAuthorOnDown(t *testing.T) {
+	pool, m, _ := preLogisticsSitesDB(t)
 	repo := database.NewAPIAccessRepository(pool)
 	access := service.NewAPIAccess(repo)
 	customer, err := access.CreateClient(t.Context(), "cargo-partner", "operator")
@@ -81,7 +81,7 @@ func TestPlacesMigrationInstallsCatalogAndRetainsKeylessAuthorOnDown(t *testing.
 
 	require.NoError(t, m.Steps(-1))
 	assertVersion(t, m, 2)
-	assert.Equal(t, originalObjects, objectsInSchema(t, pool), "Places objects after single-step down")
+	assert.Equal(t, originalObjects, objectsInSchema(t, pool), "Logistics site objects after single-step down")
 	assert.Equal(t, author, assertKeylessCatalogAuthor(t, pool), "author after single-step down")
 
 	require.NoError(t, m.Migrate(3))
@@ -147,7 +147,7 @@ func assertSeaportCatalog(t *testing.T, pool *pgxpool.Pool) {
 		{"USNYC", "New York", 40.665, -74.141},
 		{"ZADUR", "Durban", -29.877, 31.031},
 	}
-	rows, err := pool.Query(t.Context(), "SELECT code, name, latitude, longitude FROM places ORDER BY code")
+	rows, err := pool.Query(t.Context(), "SELECT code, name, latitude, longitude FROM logistics_sites ORDER BY code")
 	require.NoError(t, err)
 	got, err := pgx.CollectRows(rows, pgx.RowToStructByPos[port])
 	require.NoError(t, err)
@@ -155,7 +155,7 @@ func assertSeaportCatalog(t *testing.T, pool *pgxpool.Pool) {
 
 	var invalid int
 	err = pool.QueryRow(t.Context(), `
-		SELECT count(*) FROM places
+		SELECT count(*) FROM logistics_sites
 		WHERE unlocode IS DISTINCT FROM code OR kind <> 'seaport' OR owner_client_id IS NOT NULL
 			OR version <> 1 OR deactivated_at IS NOT NULL OR deactivated_by IS NOT NULL
 			OR created_by <> $1 OR updated_by <> $1 OR created_at IS DISTINCT FROM updated_at
@@ -164,7 +164,7 @@ func assertSeaportCatalog(t *testing.T, pool *pgxpool.Pool) {
 	assert.Zero(t, invalid, "catalog rows with incorrect state, ownership or audit data")
 }
 
-func TestPlacesMigrationRejectsReservedAuthorCollisions(t *testing.T) {
+func TestLogisticsSitesMigrationRejectsReservedAuthorCollisions(t *testing.T) {
 	for _, tt := range []struct {
 		name, clientID, clientName string
 		disabledAt, disabledBy     any
@@ -173,11 +173,11 @@ func TestPlacesMigrationRejectsReservedAuthorCollisions(t *testing.T) {
 		{name: "reserved name only", clientID: "019af0d0-0000-7000-8000-000000000021", clientName: catalogAuthorName},
 		{
 			name: "matching identity without provenance", clientID: catalogAuthorID, clientName: catalogAuthorName,
-			disabledAt: "2026-01-01T00:00:00Z", disabledBy: "migration:000003_places",
+			disabledAt: "2026-01-01T00:00:00Z", disabledBy: "migration:000003_logistics_sites",
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			pool, _, databaseURL := prePlacesDB(t)
+			pool, _, databaseURL := preLogisticsSitesDB(t)
 			access := service.NewAPIAccess(database.NewAPIAccessRepository(pool))
 			customer, err := access.CreateClient(t.Context(), "existing-customer", "operator")
 			require.NoError(t, err)
@@ -207,82 +207,82 @@ func TestPlacesMigrationRejectsReservedAuthorCollisions(t *testing.T) {
 	}
 }
 
-func TestPlacesMigrationRollsBackAuthorAndSchemaAfterLateFailure(t *testing.T) {
-	pool, m, databaseURL := prePlacesDB(t)
-	exec(t, pool, "CREATE TABLE places_owner_code_idx (id integer)")
+func TestLogisticsSitesMigrationRollsBackAuthorAndSchemaAfterLateFailure(t *testing.T) {
+	pool, m, databaseURL := preLogisticsSitesDB(t)
+	exec(t, pool, "CREATE TABLE logistics_sites_owner_code_idx (id integer)")
 	objects := objectsInSchema(t, pool)
 
 	_, err := database.Migrate(t.Context(), databaseURL)
-	require.ErrorContains(t, err, `relation "places_owner_code_idx" already exists`)
+	require.ErrorContains(t, err, `relation "logistics_sites_owner_code_idx" already exists`)
 
 	assert.Equal(t, objects, objectsInSchema(t, pool), "schema after index creation failed")
 	assert.Empty(t, jsonRows(t, pool, "SELECT to_jsonb(c)::text FROM api_clients c"), "failed migration leaked an author")
 
-	exec(t, pool, "DROP TABLE places_owner_code_idx")
+	exec(t, pool, "DROP TABLE logistics_sites_owner_code_idx")
 	require.NoError(t, m.Force(2), "clear the failed migration marker")
 	require.NoError(t, m.Migrate(3), "retry after removing the conflicting object")
 	assertSeaportCatalog(t, pool)
 }
 
-func TestPlacesConstraintsRejectInvalidDirectWrites(t *testing.T) {
+func TestLogisticsSitesConstraintsRejectInvalidDirectWrites(t *testing.T) {
 	pool, _ := testdb.New(t)
 	var kinds []string
-	require.NoError(t, pool.QueryRow(t.Context(), "SELECT enum_range(NULL::place_kind)::text[]").Scan(&kinds))
+	require.NoError(t, pool.QueryRow(t.Context(), "SELECT enum_range(NULL::logistics_site_kind)::text[]").Scan(&kinds))
 	assert.Equal(t, []string{"seaport", "airport", "terminal", "warehouse", "depot"}, kinds)
 
 	_, err := pool.Exec(t.Context(), `
-		INSERT INTO places (code, unlocode, name, kind, latitude, longitude, owner_client_id, created_by, updated_by)
+		INSERT INTO logistics_sites (code, unlocode, name, kind, latitude, longitude, owner_client_id, created_by, updated_by)
 		VALUES ('TST-01', 'XXTRM', 'Test Terminal', 'terminal', 90, -180, $1, $1, $1)
 	`, catalogAuthorID)
 	require.NoError(t, err, "valid active row at coordinate boundaries")
-	const allPlaces = "SELECT to_jsonb(p)::text FROM places p ORDER BY code"
-	before := jsonRows(t, pool, allPlaces)
+	const allLogisticsSites = "SELECT to_jsonb(p)::text FROM logistics_sites p ORDER BY code"
+	before := jsonRows(t, pool, allLogisticsSites)
 
 	for _, tt := range []struct {
 		name, sql, state, constraint string
 	}{
-		{"short code", "INSERT INTO places (code, name, kind, latitude, longitude, owner_client_id, created_by, updated_by) SELECT 'AB', 'Other Terminal', kind, latitude, longitude, owner_client_id, created_by, updated_by FROM places WHERE code = 'TST-01'", "23514", "places_code_format"},
-		{"lowercase code", "INSERT INTO places (code, name, kind, latitude, longitude, owner_client_id, created_by, updated_by) SELECT 'lower', 'Other Terminal', kind, latitude, longitude, owner_client_id, created_by, updated_by FROM places WHERE code = 'TST-01'", "23514", "places_code_format"},
-		{"duplicate code", "INSERT INTO places (code, name, kind, latitude, longitude, owner_client_id, created_by, updated_by) SELECT code, 'Other Terminal', kind, latitude, longitude, owner_client_id, created_by, updated_by FROM places WHERE code = 'TST-01'", "23505", "places_pkey"},
-		{"immutable code", "UPDATE places SET code = 'TST-02' WHERE code = 'TST-01'", "23514", "places_code_immutable"},
-		{"invalid UN/LOCODE", "UPDATE places SET unlocode = 'BR0SS' WHERE code = 'TST-01'", "23514", "places_unlocode_format"},
-		{"missing public UN/LOCODE", "UPDATE places SET unlocode = NULL WHERE code = 'BRSSZ'", "23514", "places_public_code_matches_unlocode"},
-		{"mismatched public UN/LOCODE", "UPDATE places SET unlocode = 'XXTRM' WHERE code = 'BRSSZ'", "23514", "places_public_code_matches_unlocode"},
-		{"invalid kind", "UPDATE places SET kind = 'station' WHERE code = 'TST-01'", "22P02", ""},
-		{"missing kind", "UPDATE places SET kind = NULL WHERE code = 'TST-01'", "23502", ""},
-		{"missing name", "UPDATE places SET name = NULL WHERE code = 'TST-01'", "23502", ""},
-		{"oversized active name", "UPDATE places SET name = repeat('港', 201) WHERE code = 'TST-01'", "23514", "places_name_length"},
-		{"oversized inactive name", "UPDATE places SET name = repeat('港', 201), deactivated_at = now(), deactivated_by = created_by WHERE code = 'TST-01'", "23514", "places_name_length"},
-		{"null latitude", "UPDATE places SET latitude = NULL WHERE code = 'TST-01'", "23502", ""},
-		{"null longitude", "UPDATE places SET longitude = NULL WHERE code = 'TST-01'", "23502", ""},
-		{"latitude out of range", "UPDATE places SET latitude = 90.000001 WHERE code = 'TST-01'", "23514", "places_latitude_range"},
-		{"longitude out of range", "UPDATE places SET longitude = -180.000001 WHERE code = 'TST-01'", "23514", "places_longitude_range"},
-		{"unknown owner", "UPDATE places SET owner_client_id = '00000000-0000-0000-0000-000000000001' WHERE code = 'TST-01'", "23503", "places_owner_client_id_fkey"},
-		{"active case-only name collision", "UPDATE places SET name = 'santos' WHERE code = 'TST-01'", "23505", "places_active_name_key"},
-		{"null creator", "UPDATE places SET created_by = NULL WHERE code = 'TST-01'", "23502", ""},
-		{"null updater", "UPDATE places SET updated_by = NULL WHERE code = 'TST-01'", "23502", ""},
-		{"unknown creator", "UPDATE places SET created_by = '00000000-0000-0000-0000-000000000001' WHERE code = 'TST-01'", "23503", "places_created_by_fkey"},
-		{"unknown updater", "UPDATE places SET updated_by = '00000000-0000-0000-0000-000000000001' WHERE code = 'TST-01'", "23503", "places_updated_by_fkey"},
-		{"unknown deactivator", "UPDATE places SET deactivated_at = now(), deactivated_by = '00000000-0000-0000-0000-000000000001' WHERE code = 'TST-01'", "23503", "places_deactivated_by_fkey"},
-		{"deactivation time only", "UPDATE places SET deactivated_at = now() WHERE code = 'TST-01'", "23514", "places_deactivated_both_or_neither"},
-		{"deactivator only", "UPDATE places SET deactivated_by = created_by WHERE code = 'TST-01'", "23514", "places_deactivated_both_or_neither"},
+		{"short code", "INSERT INTO logistics_sites (code, name, kind, latitude, longitude, owner_client_id, created_by, updated_by) SELECT 'AB', 'Other Terminal', kind, latitude, longitude, owner_client_id, created_by, updated_by FROM logistics_sites WHERE code = 'TST-01'", "23514", "logistics_sites_code_format"},
+		{"lowercase code", "INSERT INTO logistics_sites (code, name, kind, latitude, longitude, owner_client_id, created_by, updated_by) SELECT 'lower', 'Other Terminal', kind, latitude, longitude, owner_client_id, created_by, updated_by FROM logistics_sites WHERE code = 'TST-01'", "23514", "logistics_sites_code_format"},
+		{"duplicate code", "INSERT INTO logistics_sites (code, name, kind, latitude, longitude, owner_client_id, created_by, updated_by) SELECT code, 'Other Terminal', kind, latitude, longitude, owner_client_id, created_by, updated_by FROM logistics_sites WHERE code = 'TST-01'", "23505", "logistics_sites_pkey"},
+		{"immutable code", "UPDATE logistics_sites SET code = 'TST-02' WHERE code = 'TST-01'", "23514", "logistics_sites_code_immutable"},
+		{"invalid UN/LOCODE", "UPDATE logistics_sites SET unlocode = 'BR0SS' WHERE code = 'TST-01'", "23514", "logistics_sites_unlocode_format"},
+		{"missing public UN/LOCODE", "UPDATE logistics_sites SET unlocode = NULL WHERE code = 'BRSSZ'", "23514", "logistics_sites_public_code_matches_unlocode"},
+		{"mismatched public UN/LOCODE", "UPDATE logistics_sites SET unlocode = 'XXTRM' WHERE code = 'BRSSZ'", "23514", "logistics_sites_public_code_matches_unlocode"},
+		{"invalid kind", "UPDATE logistics_sites SET kind = 'station' WHERE code = 'TST-01'", "22P02", ""},
+		{"missing kind", "UPDATE logistics_sites SET kind = NULL WHERE code = 'TST-01'", "23502", ""},
+		{"missing name", "UPDATE logistics_sites SET name = NULL WHERE code = 'TST-01'", "23502", ""},
+		{"oversized active name", "UPDATE logistics_sites SET name = repeat('港', 201) WHERE code = 'TST-01'", "23514", "logistics_sites_name_length"},
+		{"oversized inactive name", "UPDATE logistics_sites SET name = repeat('港', 201), deactivated_at = now(), deactivated_by = created_by WHERE code = 'TST-01'", "23514", "logistics_sites_name_length"},
+		{"null latitude", "UPDATE logistics_sites SET latitude = NULL WHERE code = 'TST-01'", "23502", ""},
+		{"null longitude", "UPDATE logistics_sites SET longitude = NULL WHERE code = 'TST-01'", "23502", ""},
+		{"latitude out of range", "UPDATE logistics_sites SET latitude = 90.000001 WHERE code = 'TST-01'", "23514", "logistics_sites_latitude_range"},
+		{"longitude out of range", "UPDATE logistics_sites SET longitude = -180.000001 WHERE code = 'TST-01'", "23514", "logistics_sites_longitude_range"},
+		{"unknown owner", "UPDATE logistics_sites SET owner_client_id = '00000000-0000-0000-0000-000000000001' WHERE code = 'TST-01'", "23503", "logistics_sites_owner_client_id_fkey"},
+		{"active case-only name collision", "UPDATE logistics_sites SET name = 'santos' WHERE code = 'TST-01'", "23505", "logistics_sites_active_name_key"},
+		{"null creator", "UPDATE logistics_sites SET created_by = NULL WHERE code = 'TST-01'", "23502", ""},
+		{"null updater", "UPDATE logistics_sites SET updated_by = NULL WHERE code = 'TST-01'", "23502", ""},
+		{"unknown creator", "UPDATE logistics_sites SET created_by = '00000000-0000-0000-0000-000000000001' WHERE code = 'TST-01'", "23503", "logistics_sites_created_by_fkey"},
+		{"unknown updater", "UPDATE logistics_sites SET updated_by = '00000000-0000-0000-0000-000000000001' WHERE code = 'TST-01'", "23503", "logistics_sites_updated_by_fkey"},
+		{"unknown deactivator", "UPDATE logistics_sites SET deactivated_at = now(), deactivated_by = '00000000-0000-0000-0000-000000000001' WHERE code = 'TST-01'", "23503", "logistics_sites_deactivated_by_fkey"},
+		{"deactivation time only", "UPDATE logistics_sites SET deactivated_at = now() WHERE code = 'TST-01'", "23514", "logistics_sites_deactivated_both_or_neither"},
+		{"deactivator only", "UPDATE logistics_sites SET deactivated_by = created_by WHERE code = 'TST-01'", "23514", "logistics_sites_deactivated_both_or_neither"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := pool.Exec(t.Context(), tt.sql)
 			assertPgError(t, err, tt.state, tt.constraint)
-			assert.Equal(t, before, jsonRows(t, pool, allPlaces), "rejected write changed the catalog")
+			assert.Equal(t, before, jsonRows(t, pool, allLogisticsSites), "rejected write changed the catalog")
 		})
 	}
 
 	exec(t, pool, `
-		UPDATE places SET name = 'santos', deactivated_at = '2026-01-02T03:04:05Z', deactivated_by = created_by
+		UPDATE logistics_sites SET name = 'santos', deactivated_at = '2026-01-02T03:04:05Z', deactivated_by = created_by
 		WHERE code = 'TST-01'
 	`)
 	var name, deactivatedBy string
 	var inactive bool
 	err = pool.QueryRow(t.Context(), `
 		SELECT name, deactivated_by::text, deactivated_at = '2026-01-02T03:04:05Z'
-		FROM places WHERE code = 'TST-01'
+		FROM logistics_sites WHERE code = 'TST-01'
 	`).Scan(&name, &deactivatedBy, &inactive)
 	require.NoError(t, err)
 	assert.Equal(t, "santos", name, "an inactive row may reuse an active name")

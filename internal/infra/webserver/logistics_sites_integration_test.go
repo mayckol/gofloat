@@ -27,9 +27,9 @@ import (
 	"github.com/mayckol/gofloat/pkg/apperr"
 )
 
-const placesPath = "/api/v1/places"
+const logisticsSitesPath = "/api/v1/logistics-sites"
 
-var malformedPlaceBodies = []struct{ name, body string }{
+var malformedLogisticsSiteBodies = []struct{ name, body string }{
 	{"literal null", "null"},
 	{"empty", ""},
 	{"malformed", `{"name":`},
@@ -42,22 +42,22 @@ var malformedPlaceBodies = []struct{ name, body string }{
 	{"case-variant field", `{"NAME":"Changed"}`},
 }
 
-func TestPlacesCreateRejectsMalformedAndInvalidObjectsWithoutInsertingRows(t *testing.T) {
-	api := newPlacesAPI(t, false)
+func TestLogisticsSitesCreateRejectsMalformedAndInvalidObjectsWithoutInsertingRows(t *testing.T) {
+	api := newLogisticsSitesAPI(t, false)
 	before := api.catalogKeys(t)
-	for _, tc := range malformedPlaceBodies {
+	for _, tc := range malformedLogisticsSiteBodies {
 		t.Run(tc.name, func(t *testing.T) {
-			reply := api.request(t, "fleet", http.MethodPost, placesPath, "", tc.body)
-			placesProblem(t, reply, 400, "request.malformed")
+			reply := api.request(t, "fleet", http.MethodPost, logisticsSitesPath, "", tc.body)
+			logisticsSitesProblem(t, reply, 400, "request.malformed")
 			assert.Equal(t, before, api.catalogKeys(t))
 		})
 	}
 	trailing := `{"owner_client_id":42} {}`
-	placesProblem(t, api.request(t, "fleet", http.MethodPost, placesPath, "", trailing), 400, "request.malformed")
+	logisticsSitesProblem(t, api.request(t, "fleet", http.MethodPost, logisticsSitesPath, "", trailing), 400, "request.malformed")
 	assert.Equal(t, before, api.catalogKeys(t))
 
-	public := api.createBody("USZZ9", "Rejected place", "warehouse", "")
-	private := api.createBody("ACME-WH01", "Rejected place", "warehouse", "owner")
+	public := api.createBody("USZZ9", "Rejected site", "warehouse", "")
+	private := api.createBody("ACME-WH01", "Rejected site", "warehouse", "owner")
 	for _, tc := range []struct {
 		name, body string
 		fields     []string
@@ -82,36 +82,36 @@ func TestPlacesCreateRejectsMalformedAndInvalidObjectsWithoutInsertingRows(t *te
 		{"owner is not a UUID", strings.Replace(private, api.callers["owner"].id.String(), "not-a-uuid", 1), []string{"owner_client_id"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			placesFieldErrors(t, api.request(t, "fleet", http.MethodPost, placesPath, "", tc.body), tc.fields...)
+			logisticsSitesFieldErrors(t, api.request(t, "fleet", http.MethodPost, logisticsSitesPath, "", tc.body), tc.fields...)
 			assert.Equal(t, before, api.catalogKeys(t))
 		})
 	}
 	unknownOwner := strings.Replace(private, api.callers["owner"].id.String(), "00000000-0000-0000-0000-000000000001", 1)
-	placesProblem(t, api.request(t, "fleet", http.MethodPost, placesPath, "", unknownOwner), 422, "place.owner_not_found")
+	logisticsSitesProblem(t, api.request(t, "fleet", http.MethodPost, logisticsSitesPath, "", unknownOwner), 422, "logistics_site.owner_not_found")
 	assert.Equal(t, before, api.catalogKeys(t))
 }
 
-func TestPlacesConflictsPreserveCodesAndReserveActiveNamesAcrossOwners(t *testing.T) {
-	api := newPlacesAPI(t, false)
+func TestLogisticsSitesConflictsPreserveCodesAndReserveActiveNamesAcrossOwners(t *testing.T) {
+	api := newLogisticsSitesAPI(t, false)
 	original := api.createWarehouse(t)
-	path := placesPath + "/" + original.Code
+	path := logisticsSitesPath + "/" + original.Code
 	retry := api.createBody(original.Code, original.Name, string(original.Kind), "owner")
 	replacement := api.createBody("OTHER-WH01", "ACME WAREHOUSE", "warehouse", "other")
 	for _, tc := range []struct{ body, code string }{
-		{retry, "place.code_taken"}, {replacement, "place.name_taken"},
+		{retry, "logistics_site.code_taken"}, {replacement, "logistics_site.name_taken"},
 	} {
 		before := api.catalogKeys(t)
-		placesProblem(t, api.request(t, "fleet", http.MethodPost, placesPath, "", tc.body), 409, tc.code)
+		logisticsSitesProblem(t, api.request(t, "fleet", http.MethodPost, logisticsSitesPath, "", tc.body), 409, tc.code)
 		assert.Equal(t, before, api.catalogKeys(t))
 	}
 	deactivated := api.request(t, "admin", http.MethodPost, path+"/deactivate", `"1"`, "")
-	placesJSON[placeDocument](t, deactivated, 200, "application/json")
+	logisticsSitesJSON[logisticsSiteDocument](t, deactivated, 200, "application/json")
 	before := api.catalogKeys(t)
-	placesProblem(t, api.request(t, "fleet", http.MethodPost, placesPath, "", retry), 409, "place.code_taken")
+	logisticsSitesProblem(t, api.request(t, "fleet", http.MethodPost, logisticsSitesPath, "", retry), 409, "logistics_site.code_taken")
 	assert.Equal(t, before, api.catalogKeys(t))
-	placesJSON[placeDocument](t, api.request(t, "fleet", http.MethodPost, placesPath, "", replacement), 201, "application/json")
+	logisticsSitesJSON[logisticsSiteDocument](t, api.request(t, "fleet", http.MethodPost, logisticsSitesPath, "", replacement), 201, "application/json")
 	third := api.createBody("THIRD-WH01", "Third Warehouse", "warehouse", "owner")
-	placesJSON[placeDocument](t, api.request(t, "fleet", http.MethodPost, placesPath, "", third), 201, "application/json")
+	logisticsSitesJSON[logisticsSiteDocument](t, api.request(t, "fleet", http.MethodPost, logisticsSitesPath, "", third), 201, "application/json")
 
 	for _, tc := range []struct{ code, method, suffix, tag, body string }{
 		{"THIRD-WH01", http.MethodPatch, "", `"1"`, `{"name":"Acme warehouse"}`},
@@ -119,9 +119,9 @@ func TestPlacesConflictsPreserveCodesAndReserveActiveNamesAcrossOwners(t *testin
 	} {
 		t.Run(tc.code, func(t *testing.T) {
 			row := api.storedRow(t, tc.code)
-			detail := placesPath + "/" + tc.code
+			detail := logisticsSitesPath + "/" + tc.code
 			reply := api.request(t, "fleet", tc.method, detail+tc.suffix, tc.tag, tc.body)
-			placesProblem(t, reply, 409, "place.name_taken")
+			logisticsSitesProblem(t, reply, 409, "logistics_site.name_taken")
 			assert.Equal(t, row, api.storedRow(t, tc.code))
 			get := api.request(t, "fleet", http.MethodGet, detail+"?include_inactive=true", "", "")
 			require.Equal(t, 200, get.status)
@@ -130,19 +130,19 @@ func TestPlacesConflictsPreserveCodesAndReserveActiveNamesAcrossOwners(t *testin
 	}
 
 	renamed := api.request(t, "fleet", http.MethodPatch, path, `"2"`, `{"name":"Acme Annex"}`)
-	assert.Equal(t, "Acme Annex", placesJSON[placeDocument](t, renamed, 200, "application/json").Name)
+	assert.Equal(t, "Acme Annex", logisticsSitesJSON[logisticsSiteDocument](t, renamed, 200, "application/json").Name)
 	active := api.request(t, "fleet", http.MethodPost, path+"/reactivate", `"3"`, "")
-	place := placesJSON[placeDocument](t, active, 200, "application/json")
-	assert.Equal(t, original.Code, place.Code)
-	assert.Equal(t, "Acme Annex", place.Name)
-	assert.Nil(t, place.DeactivatedAt)
+	site := logisticsSitesJSON[logisticsSiteDocument](t, active, 200, "application/json")
+	assert.Equal(t, original.Code, site.Code)
+	assert.Equal(t, "Acme Annex", site.Name)
+	assert.Nil(t, site.DeactivatedAt)
 	assert.Equal(t, `"4"`, active.header.Get("ETag"))
 }
 
-func TestPlacesPatchRejectionsPreserveTheEntireRowAndItsETag(t *testing.T) {
-	api := newPlacesAPI(t, false)
+func TestLogisticsSitesPatchRejectionsPreserveTheEntireRowAndItsETag(t *testing.T) {
+	api := newLogisticsSitesAPI(t, false)
 	created := api.createWarehouse(t)
-	path := placesPath + "/" + created.Code
+	path := logisticsSitesPath + "/" + created.Code
 	before := api.storedRow(t, created.Code)
 	get := api.request(t, "owner", http.MethodGet, path, "", "")
 	require.Equal(t, 200, get.status)
@@ -157,10 +157,10 @@ func TestPlacesPatchRejectionsPreserveTheEntireRowAndItsETag(t *testing.T) {
 		assert.Equal(t, tag, reply.header.Get("ETag"))
 	}
 
-	for _, tc := range malformedPlaceBodies {
+	for _, tc := range malformedLogisticsSiteBodies {
 		t.Run(tc.name, func(t *testing.T) {
 			reply := api.request(t, "fleet", http.MethodPatch, path, tag, tc.body)
-			placesProblem(t, reply, 400, "request.malformed")
+			logisticsSitesProblem(t, reply, 400, "request.malformed")
 			assertUnchanged(t)
 		})
 	}
@@ -169,7 +169,7 @@ func TestPlacesPatchRejectionsPreserveTheEntireRowAndItsETag(t *testing.T) {
 	} {
 		t.Run(field, func(t *testing.T) {
 			reply := api.request(t, "fleet", http.MethodPatch, path, tag, fmt.Sprintf(`{%q:null}`, field))
-			placesProblem(t, reply, 400, "request.malformed")
+			logisticsSitesProblem(t, reply, 400, "request.malformed")
 			assertUnchanged(t)
 		})
 	}
@@ -183,29 +183,29 @@ func TestPlacesPatchRejectionsPreserveTheEntireRowAndItsETag(t *testing.T) {
 		{"excess precision with exponent", `{"longitude":12345678e-7}`, "longitude"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			placesFieldErrors(t, api.request(t, "fleet", http.MethodPatch, path, tag, tc.body), tc.field)
+			logisticsSitesFieldErrors(t, api.request(t, "fleet", http.MethodPatch, path, tag, tc.body), tc.field)
 			assertUnchanged(t)
 		})
 	}
 }
 
-func TestPlacesRejectsOversizedRenameOfAnInactivePlace(t *testing.T) {
-	api := newPlacesAPI(t, false)
+func TestLogisticsSitesRejectsOversizedRenameOfAnInactiveLogisticsSite(t *testing.T) {
+	api := newLogisticsSitesAPI(t, false)
 	created := api.createWarehouse(t)
-	path := placesPath + "/" + created.Code
+	path := logisticsSitesPath + "/" + created.Code
 	deactivated := api.request(t, "fleet", http.MethodPost, path+"/deactivate", `"1"`, "")
-	require.NotNil(t, placesJSON[placeDocument](t, deactivated, 200, "application/json").DeactivatedAt)
+	require.NotNil(t, logisticsSitesJSON[logisticsSiteDocument](t, deactivated, 200, "application/json").DeactivatedAt)
 	before := api.storedRow(t, created.Code)
 
 	body := fmt.Sprintf(`{"name":%q}`, strings.Repeat("港", 201))
-	placesFieldErrors(t, api.request(t, "fleet", http.MethodPatch, path, `"2"`, body), "name")
+	logisticsSitesFieldErrors(t, api.request(t, "fleet", http.MethodPatch, path, `"2"`, body), "name")
 	assert.Equal(t, before, api.storedRow(t, created.Code), "rejected rename changed the stored row")
 }
 
-func TestPlacesChangesUpdateAuditFieldsAndStateRepeatsPreserveTheRow(t *testing.T) {
-	api := newPlacesAPI(t, false)
+func TestLogisticsSitesChangesUpdateAuditFieldsAndStateRepeatsPreserveTheRow(t *testing.T) {
+	api := newLogisticsSitesAPI(t, false)
 	before := api.createWarehouse(t)
-	path := placesPath + "/" + before.Code
+	path := logisticsSitesPath + "/" + before.Code
 	admin, fleet := api.callers["admin"].id, api.callers["fleet"].id
 	for _, tc := range []struct {
 		method, suffix, caller, tag, body, nextTag string
@@ -217,7 +217,7 @@ func TestPlacesChangesUpdateAuditFieldsAndStateRepeatsPreserveTheRow(t *testing.
 	} {
 		t.Run(tc.method+tc.suffix, func(t *testing.T) {
 			reply := api.request(t, tc.caller, tc.method, path+tc.suffix, tc.tag, tc.body)
-			got := placesJSON[placeDocument](t, reply, 200, "application/json")
+			got := logisticsSitesJSON[logisticsSiteDocument](t, reply, 200, "application/json")
 			assert.Equal(t, tc.nextTag, reply.header.Get("ETag"))
 			want := before
 			want.Version++
@@ -240,18 +240,18 @@ func TestPlacesChangesUpdateAuditFieldsAndStateRepeatsPreserveTheRow(t *testing.
 			row := api.storedRow(t, got.Code)
 			otherAdmin := map[string]string{"fleet": "admin", "admin": "fleet"}[tc.caller]
 			repeated := api.request(t, otherAdmin, tc.method, path+tc.suffix, tc.nextTag, "")
-			assert.Equal(t, got, placesJSON[placeDocument](t, repeated, 200, "application/json"))
+			assert.Equal(t, got, logisticsSitesJSON[logisticsSiteDocument](t, repeated, 200, "application/json"))
 			assert.Equal(t, tc.nextTag, repeated.header.Get("ETag"))
 			assert.Equal(t, row, api.storedRow(t, got.Code))
 		})
 	}
 }
 
-func TestPlacesConditionalWritesRejectMissingStaleAndUnknownVersions(t *testing.T) {
-	api := newPlacesAPI(t, false)
-	place := api.createWarehouse(t)
-	path := placesPath + "/" + place.Code
-	before := api.storedRow(t, place.Code)
+func TestLogisticsSitesConditionalWritesRejectMissingStaleAndUnknownVersions(t *testing.T) {
+	api := newLogisticsSitesAPI(t, false)
+	site := api.createWarehouse(t)
+	path := logisticsSitesPath + "/" + site.Code
+	before := api.storedRow(t, site.Code)
 	for _, route := range []struct{ method, suffix, body string }{
 		{http.MethodPatch, "", `{"name":"Changed"}`},
 		{http.MethodPost, "/deactivate", ""},
@@ -269,51 +269,51 @@ func TestPlacesConditionalWritesRejectMissingStaleAndUnknownVersions(t *testing.
 				{path, `W/"1"`, 412, "precondition.failed"},
 				{path, `*`, 412, "precondition.failed"},
 				{path, `"1", "2"`, 412, "precondition.failed"},
-				{placesPath + "/MISSING", `"1"`, 404, "place.not_found"},
+				{logisticsSitesPath + "/MISSING", `"1"`, 404, "logistics_site.not_found"},
 			} {
 				t.Run(fmt.Sprintf("%d %q", tc.status, tc.tag), func(t *testing.T) {
 					reply := api.request(t, "fleet", route.method, tc.path+route.suffix, tc.tag, route.body)
-					placesProblem(t, reply, tc.status, tc.code)
-					assert.Equal(t, before, api.storedRow(t, place.Code))
+					logisticsSitesProblem(t, reply, tc.status, tc.code)
+					assert.Equal(t, before, api.storedRow(t, site.Code))
 				})
 			}
 		})
 	}
 }
 
-func TestPlacesWritesRecheckAuthenticationAfterDatabaseWaits(t *testing.T) {
+func TestLogisticsSitesWritesRecheckAuthenticationAfterDatabaseWaits(t *testing.T) {
 	for _, tt := range []struct {
 		name, method, path, body, lockSQL string
 		revoke                            bool
 	}{
 		{
-			name: "patch expires while waiting for the row", method: http.MethodPatch, path: placesPath + "/BRSSZ",
+			name: "patch expires while waiting for the row", method: http.MethodPatch, path: logisticsSitesPath + "/BRSSZ",
 			body:    `{"name":"Expired edit"}`,
-			lockSQL: "SELECT pg_backend_pid() FROM places WHERE code = 'BRSSZ' FOR UPDATE",
+			lockSQL: "SELECT pg_backend_pid() FROM logistics_sites WHERE code = 'BRSSZ' FOR UPDATE",
 		},
 		{
-			name: "patch is revoked while waiting for the row", method: http.MethodPatch, path: placesPath + "/BRSSZ",
+			name: "patch is revoked while waiting for the row", method: http.MethodPatch, path: logisticsSitesPath + "/BRSSZ",
 			body: `{"name":"Revoked edit"}`, revoke: true,
-			lockSQL: "SELECT pg_backend_pid() FROM places WHERE code = 'BRSSZ' FOR UPDATE",
+			lockSQL: "SELECT pg_backend_pid() FROM logistics_sites WHERE code = 'BRSSZ' FOR UPDATE",
 		},
 		{
-			name: "rename expires while waiting for an active name", method: http.MethodPatch, path: placesPath + "/BRSSZ",
+			name: "rename expires while waiting for an active name", method: http.MethodPatch, path: logisticsSitesPath + "/BRSSZ",
 			body:    `{"name":"Rotterdam"}`,
-			lockSQL: "UPDATE places SET name = 'Released name' WHERE code = 'NLRTM' RETURNING pg_backend_pid()",
+			lockSQL: "UPDATE logistics_sites SET name = 'Released name' WHERE code = 'NLRTM' RETURNING pg_backend_pid()",
 		},
 		{
-			name: "create expires during insert", method: http.MethodPost, path: placesPath,
+			name: "create expires during insert", method: http.MethodPost, path: logisticsSitesPath,
 			body:    `{"code":"ZZABC","name":"Expired create","kind":"terminal","latitude":5,"longitude":-10}`,
 			lockSQL: "SELECT pg_backend_pid() FROM api_clients WHERE name = 'catalog-admin' FOR UPDATE",
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			checkPlacesWriteAfterDatabaseWait(t, tt.method, tt.path, tt.body, tt.lockSQL, tt.revoke)
+			checkLogisticsSitesWriteAfterDatabaseWait(t, tt.method, tt.path, tt.body, tt.lockSQL, tt.revoke)
 		})
 	}
 }
 
-func checkPlacesWriteAfterDatabaseWait(t *testing.T, method, path, body, lockSQL string, revoke bool) {
+func checkLogisticsSitesWriteAfterDatabaseWait(t *testing.T, method, path, body, lockSQL string, revoke bool) {
 	t.Helper()
 	pool, _ := testdb.New(t)
 	ctx := t.Context()
@@ -329,16 +329,16 @@ func checkPlacesWriteAfterDatabaseWait(t *testing.T, method, path, body, lockSQL
 	now := func() time.Time { return time.Unix(0, clock.Load()) }
 	tx := database.NewTxManager(pool)
 	snapshot := dbAuthSnapshot(t, repo, dbAuthInterval, time.Minute)
-	places := service.NewPlaces(database.NewPlacesRepository(pool), tx, snapshot, now)
-	server := httptest.NewServer(webserver.New(dbAuthOptions(snapshot, now, webserver.PlacesRoutes(places))).Handler())
+	sites := service.NewLogisticsSites(database.NewLogisticsSitesRepository(pool), tx, snapshot, now)
+	server := httptest.NewServer(webserver.New(dbAuthOptions(snapshot, now, webserver.LogisticsSitesRoutes(sites))).Handler())
 	t.Cleanup(server.Close)
-	api := placesAPI{server: server, pool: pool, callers: map[string]placesCaller{
+	api := logisticsSitesAPI{server: server, pool: pool, callers: map[string]logisticsSitesCaller{
 		"expiring": {admin.ID, expiringKey},
 		"reader":   {admin.ID, readKey},
 	}}
 
 	const code = "BRSSZ"
-	detail := placesPath + "/" + code
+	detail := logisticsSitesPath + "/" + code
 	before := api.storedRow(t, code)
 	keysBefore := api.catalogKeys(t)
 	tag := ""
@@ -351,7 +351,7 @@ func checkPlacesWriteAfterDatabaseWait(t *testing.T, method, path, body, lockSQL
 	defer func() { _ = lock.Rollback(ctx) }()
 	var pid int
 	require.NoError(t, lock.QueryRow(ctx, lockSQL).Scan(&pid))
-	reply := make(chan placesReply, 1)
+	reply := make(chan logisticsSitesReply, 1)
 	go func() {
 		reply <- api.request(t, "expiring", method, path, tag, body)
 	}()
@@ -376,7 +376,7 @@ func checkPlacesWriteAfterDatabaseWait(t *testing.T, method, path, body, lockSQL
 	require.NoError(t, lock.Commit(ctx))
 	select {
 	case response := <-reply:
-		placesProblem(t, response, 401, "auth.unauthenticated")
+		logisticsSitesProblem(t, response, 401, "auth.unauthenticated")
 	case <-time.After(10 * time.Second):
 		t.Fatal("write did not finish after the lock was released")
 	}
@@ -387,12 +387,12 @@ func checkPlacesWriteAfterDatabaseWait(t *testing.T, method, path, body, lockSQL
 	assert.Equal(t, `"1"`, after.header.Get("ETag"))
 }
 
-func TestPlacesCompetingPatchesCommitOneChangeAndCanRetryWithTheNewTag(t *testing.T) {
-	api := newPlacesAPI(t, false)
-	place := api.createWarehouse(t)
-	path := placesPath + "/" + place.Code
+func TestLogisticsSitesCompetingPatchesCommitOneChangeAndCanRetryWithTheNewTag(t *testing.T) {
+	api := newLogisticsSitesAPI(t, false)
+	site := api.createWarehouse(t)
+	path := logisticsSitesPath + "/" + site.Code
 	names := []string{"First Edit", "Second Edit"}
-	replies := make([]placesReply, len(names))
+	replies := make([]logisticsSitesReply, len(names))
 	t.Run("competing requests", func(t *testing.T) {
 		for i, name := range names {
 			t.Run(name, func(t *testing.T) {
@@ -406,42 +406,42 @@ func TestPlacesCompetingPatchesCommitOneChangeAndCanRetryWithTheNewTag(t *testin
 	if replies[winner].status != 200 {
 		winner, loser = loser, winner
 	}
-	placesProblem(t, replies[loser], 412, "precondition.failed")
-	after := placesJSON[placeDocument](t, replies[winner], 200, "application/json")
+	logisticsSitesProblem(t, replies[loser], 412, "precondition.failed")
+	after := logisticsSitesJSON[logisticsSiteDocument](t, replies[winner], 200, "application/json")
 	assert.Equal(t, names[winner], after.Name)
 	assert.Equal(t, int32(2), after.Version)
 	read := api.request(t, "owner", http.MethodGet, path, "", "")
-	assert.Equal(t, after, placesJSON[placeDocument](t, read, 200, "application/json"))
+	assert.Equal(t, after, logisticsSitesJSON[logisticsSiteDocument](t, read, 200, "application/json"))
 	tag := read.header.Get("ETag")
 	require.Equal(t, `"2"`, tag)
 	retry := api.request(t, "fleet", http.MethodPatch, path, tag, fmt.Sprintf(`{"name":%q}`, names[loser]))
-	assert.Equal(t, names[loser], placesJSON[placeDocument](t, retry, 200, "application/json").Name)
+	assert.Equal(t, names[loser], logisticsSitesJSON[logisticsSiteDocument](t, retry, 200, "application/json").Name)
 	assert.Equal(t, `"3"`, retry.header.Get("ETag"))
 }
 
-type placesCaller struct {
+type logisticsSitesCaller struct {
 	id  uuid.UUID
 	key string
 }
 
-type placesAPI struct {
+type logisticsSitesAPI struct {
 	server  *httptest.Server
 	pool    *pgxpool.Pool
-	callers map[string]placesCaller
+	callers map[string]logisticsSitesCaller
 }
 
-func newPlacesAPI(t *testing.T, seedDemo bool) placesAPI {
+func newLogisticsSitesAPI(t *testing.T, seedDemo bool) logisticsSitesAPI {
 	t.Helper()
 	pool, _ := testdb.New(t)
 	repo := database.NewAPIAccessRepository(pool)
-	callers := make(map[string]placesCaller)
+	callers := make(map[string]logisticsSitesCaller)
 	for name, role := range map[string]entity.Role{
 		"owner": entity.RoleViewer, "other": entity.RoleViewer, "operator": entity.RoleOperator,
 		"tracker": entity.RoleTracker, "fleet": entity.RoleFleetAdmin, "admin": entity.RoleAdmin,
 	} {
 		client := dbAuthClient(t, repo, name, role)
 		key, _ := dbAuthKey(t, repo, client.ID)
-		callers[name] = placesCaller{client.ID, key}
+		callers[name] = logisticsSitesCaller{client.ID, key}
 	}
 	if seedDemo {
 		require.NoError(t, testdb.ApplyDemoSeed(t, pool))
@@ -449,23 +449,23 @@ func newPlacesAPI(t *testing.T, seedDemo bool) placesAPI {
 			client, err := repo.ClientByName(t.Context(), name)
 			require.NoError(t, err)
 			key, _ := dbAuthKey(t, repo, client.ID)
-			callers[name] = placesCaller{client.ID, key}
+			callers[name] = logisticsSitesCaller{client.ID, key}
 		}
 	}
 	snapshot := dbAuthSnapshot(t, repo, time.Minute, 2*time.Minute)
-	places := service.NewPlaces(database.NewPlacesRepository(pool), database.NewTxManager(pool), snapshot, time.Now)
-	server := httptest.NewServer(webserver.New(dbAuthOptions(snapshot, time.Now, webserver.PlacesRoutes(places))).Handler())
+	sites := service.NewLogisticsSites(database.NewLogisticsSitesRepository(pool), database.NewTxManager(pool), snapshot, time.Now)
+	server := httptest.NewServer(webserver.New(dbAuthOptions(snapshot, time.Now, webserver.LogisticsSitesRoutes(sites))).Handler())
 	t.Cleanup(server.Close)
-	return placesAPI{server: server, pool: pool, callers: callers}
+	return logisticsSitesAPI{server: server, pool: pool, callers: callers}
 }
 
-type placesReply struct {
+type logisticsSitesReply struct {
 	status int
 	header http.Header
 	body   []byte
 }
 
-func (api placesAPI) request(t *testing.T, caller, method, path, tag, body string) placesReply {
+func (api logisticsSitesAPI) request(t *testing.T, caller, method, path, tag, body string) logisticsSitesReply {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), method, api.server.URL+path, strings.NewReader(body))
 	require.NoError(t, err)
@@ -485,40 +485,40 @@ func (api placesAPI) request(t *testing.T, caller, method, path, tag, body strin
 	defer func() { assert.NoError(t, resp.Body.Close()) }()
 	data, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
-	return placesReply{resp.StatusCode, resp.Header, data}
+	return logisticsSitesReply{resp.StatusCode, resp.Header, data}
 }
 
-type placeDocument struct {
-	Code          string           `json:"code"`
-	Unlocode      *string          `json:"unlocode"`
-	Name          string           `json:"name"`
-	Kind          entity.PlaceKind `json:"kind"`
-	Latitude      float64          `json:"latitude"`
-	Longitude     float64          `json:"longitude"`
-	OwnerClientID *uuid.UUID       `json:"owner_client_id"`
-	Version       int32            `json:"version"`
-	CreatedAt     time.Time        `json:"created_at"`
-	UpdatedAt     time.Time        `json:"updated_at"`
-	CreatedBy     uuid.UUID        `json:"created_by"`
-	UpdatedBy     uuid.UUID        `json:"updated_by"`
-	DeactivatedAt *time.Time       `json:"deactivated_at"`
-	DeactivatedBy *uuid.UUID       `json:"deactivated_by"`
+type logisticsSiteDocument struct {
+	Code          string                   `json:"code"`
+	Unlocode      *string                  `json:"unlocode"`
+	Name          string                   `json:"name"`
+	Kind          entity.LogisticsSiteKind `json:"kind"`
+	Latitude      float64                  `json:"latitude"`
+	Longitude     float64                  `json:"longitude"`
+	OwnerClientID *uuid.UUID               `json:"owner_client_id"`
+	Version       int32                    `json:"version"`
+	CreatedAt     time.Time                `json:"created_at"`
+	UpdatedAt     time.Time                `json:"updated_at"`
+	CreatedBy     uuid.UUID                `json:"created_by"`
+	UpdatedBy     uuid.UUID                `json:"updated_by"`
+	DeactivatedAt *time.Time               `json:"deactivated_at"`
+	DeactivatedBy *uuid.UUID               `json:"deactivated_by"`
 }
 
-type placesPageDocument struct {
-	Data       []placeDocument `json:"data"`
-	NextCursor json.RawMessage `json:"next_cursor"`
+type logisticsSitesPageDocument struct {
+	Data       []logisticsSiteDocument `json:"data"`
+	NextCursor json.RawMessage         `json:"next_cursor"`
 }
 
-func (page placesPageDocument) codes() []string {
+func (page logisticsSitesPageDocument) codes() []string {
 	codes := make([]string, 0, len(page.Data))
-	for _, place := range page.Data {
-		codes = append(codes, place.Code)
+	for _, site := range page.Data {
+		codes = append(codes, site.Code)
 	}
 	return codes
 }
 
-func placesJSON[T any](t *testing.T, reply placesReply, status int, mediaType string) T {
+func logisticsSitesJSON[T any](t *testing.T, reply logisticsSitesReply, status int, mediaType string) T {
 	t.Helper()
 	require.Equal(t, status, reply.status, "%s", reply.body)
 	require.Equal(t, mediaType, reply.header.Get("Content-Type"))
@@ -528,9 +528,9 @@ func placesJSON[T any](t *testing.T, reply placesReply, status int, mediaType st
 }
 
 // Strip only the request ID after checking it against the response header.
-func placesProblem(t *testing.T, reply placesReply, status int, code string) map[string]json.RawMessage {
+func logisticsSitesProblem(t *testing.T, reply logisticsSitesReply, status int, code string) map[string]json.RawMessage {
 	t.Helper()
-	problem := placesJSON[map[string]json.RawMessage](t, reply, status, "application/problem+json")
+	problem := logisticsSitesJSON[map[string]json.RawMessage](t, reply, status, "application/problem+json")
 	assert.Equal(t, fmt.Sprintf("%q", code), string(problem["code"]))
 	assert.Equal(t, fmt.Sprint(status), string(problem["status"]))
 	requestID := reply.header.Get("X-Request-ID")
@@ -540,9 +540,9 @@ func placesProblem(t *testing.T, reply placesReply, status int, code string) map
 	return problem
 }
 
-func placesFieldErrors(t *testing.T, reply placesReply, wantFields ...string) {
+func logisticsSitesFieldErrors(t *testing.T, reply logisticsSitesReply, wantFields ...string) {
 	t.Helper()
-	problem := placesProblem(t, reply, 422, "validation.failed")
+	problem := logisticsSitesProblem(t, reply, 422, "validation.failed")
 	var fields []apperr.FieldError
 	require.NoError(t, json.Unmarshal(problem["errors"], &fields))
 	var names []string
@@ -553,21 +553,21 @@ func placesFieldErrors(t *testing.T, reply placesReply, wantFields ...string) {
 	assert.ElementsMatch(t, wantFields, names)
 }
 
-func (api placesAPI) catalogKeys(t *testing.T) []string {
+func (api logisticsSitesAPI) catalogKeys(t *testing.T) []string {
 	t.Helper()
 	var keys []string
-	require.NoError(t, api.pool.QueryRow(t.Context(), "SELECT array_agg(code ORDER BY code) FROM places").Scan(&keys))
+	require.NoError(t, api.pool.QueryRow(t.Context(), "SELECT array_agg(code ORDER BY code) FROM logistics_sites").Scan(&keys))
 	return keys
 }
 
-func (api placesAPI) storedRow(t *testing.T, code string) string {
+func (api logisticsSitesAPI) storedRow(t *testing.T, code string) string {
 	t.Helper()
 	var row string
-	require.NoError(t, api.pool.QueryRow(t.Context(), "SELECT to_jsonb(p)::text FROM places p WHERE code = $1", code).Scan(&row))
+	require.NoError(t, api.pool.QueryRow(t.Context(), "SELECT to_jsonb(p)::text FROM logistics_sites p WHERE code = $1", code).Scan(&row))
 	return row
 }
 
-func (api placesAPI) createBody(code, name, kind, owner string) string {
+func (api logisticsSitesAPI) createBody(code, name, kind, owner string) string {
 	if owner == "" {
 		return fmt.Sprintf(`{"code":%q,"name":%q,"kind":%q,"latitude":-23.930001,"longitude":-46.340001}`, code, name, kind)
 	}
@@ -575,14 +575,14 @@ func (api placesAPI) createBody(code, name, kind, owner string) string {
 		code, name, kind, api.callers[owner].id.String())
 }
 
-func (api placesAPI) createWarehouse(t *testing.T) placeDocument {
+func (api logisticsSitesAPI) createWarehouse(t *testing.T) logisticsSiteDocument {
 	t.Helper()
-	reply := api.request(t, "fleet", http.MethodPost, placesPath, "", api.createBody("ACME-WH01", "Acme Warehouse", "warehouse", "owner"))
-	return placesJSON[placeDocument](t, reply, 201, "application/json")
+	reply := api.request(t, "fleet", http.MethodPost, logisticsSitesPath, "", api.createBody("ACME-WH01", "Acme Warehouse", "warehouse", "owner"))
+	return logisticsSitesJSON[logisticsSiteDocument](t, reply, 201, "application/json")
 }
 
-func TestPlacesRoutesAuthorizeBeforeDecodingOrCheckingVersions(t *testing.T) {
-	api := newPlacesAPI(t, false)
+func TestLogisticsSitesRoutesAuthorizeBeforeDecodingOrCheckingVersions(t *testing.T) {
+	api := newLogisticsSitesAPI(t, false)
 	for _, route := range []struct {
 		method, suffix string
 	}{
@@ -590,25 +590,25 @@ func TestPlacesRoutesAuthorizeBeforeDecodingOrCheckingVersions(t *testing.T) {
 		{http.MethodPatch, "/BRSSZ"}, {http.MethodPost, "/BRSSZ/deactivate"}, {http.MethodPost, "/BRSSZ/reactivate"},
 	} {
 		t.Run(route.method+" "+route.suffix, func(t *testing.T) {
-			reply := api.request(t, "", route.method, placesPath+route.suffix, "", "null")
-			placesProblem(t, reply, 401, "auth.unauthenticated")
+			reply := api.request(t, "", route.method, logisticsSitesPath+route.suffix, "", "null")
+			logisticsSitesProblem(t, reply, 401, "auth.unauthenticated")
 			assert.Equal(t, `ApiKey realm="gofloat"`, reply.header.Get("WWW-Authenticate"))
 			if route.method == http.MethodGet {
 				return
 			}
 			for _, caller := range []string{"owner", "operator", "tracker"} {
 				t.Run(caller, func(t *testing.T) {
-					reply := api.request(t, caller, route.method, placesPath+route.suffix, "", "null")
-					placesProblem(t, reply, 403, "auth.forbidden")
+					reply := api.request(t, caller, route.method, logisticsSitesPath+route.suffix, "", "null")
+					logisticsSitesProblem(t, reply, 403, "auth.forbidden")
 				})
 			}
 		})
 	}
 }
 
-func TestPlacesPagesFilterBeforeApplyingTheLimitAndCursor(t *testing.T) {
-	api := newPlacesAPI(t, false)
-	for _, place := range []struct {
+func TestLogisticsSitesPagesFilterBeforeApplyingTheLimitAndCursor(t *testing.T) {
+	api := newLogisticsSitesAPI(t, false)
+	for _, site := range []struct {
 		code, kind, owner string
 		active            bool
 	}{
@@ -617,11 +617,11 @@ func TestPlacesPagesFilterBeforeApplyingTheLimitAndCursor(t *testing.T) {
 		{"XFAEE", "warehouse", "", true}, {"XFAFF", "warehouse", "other", false},
 		{"XFAGG", "warehouse", "owner", true},
 	} {
-		reply := api.request(t, "fleet", http.MethodPost, placesPath, "", api.createBody(place.code, "Page fixture "+place.code, place.kind, place.owner))
-		placesJSON[placeDocument](t, reply, 201, "application/json")
-		if !place.active {
-			deactivated := api.request(t, "fleet", http.MethodPost, placesPath+"/"+place.code+"/deactivate", reply.header.Get("ETag"), "")
-			placesJSON[placeDocument](t, deactivated, 200, "application/json")
+		reply := api.request(t, "fleet", http.MethodPost, logisticsSitesPath, "", api.createBody(site.code, "Page fixture "+site.code, site.kind, site.owner))
+		logisticsSitesJSON[logisticsSiteDocument](t, reply, 201, "application/json")
+		if !site.active {
+			deactivated := api.request(t, "fleet", http.MethodPost, logisticsSitesPath+"/"+site.code+"/deactivate", reply.header.Get("ETag"), "")
+			logisticsSitesJSON[logisticsSiteDocument](t, deactivated, 200, "application/json")
 		}
 	}
 	for _, tc := range []struct {
@@ -633,11 +633,11 @@ func TestPlacesPagesFilterBeforeApplyingTheLimitAndCursor(t *testing.T) {
 		{"tracker", [][]string{{"XFAAA", "XFABB"}, {"XFAEE", "XFAGG"}}},
 	} {
 		t.Run(tc.caller, func(t *testing.T) {
-			path := placesPath + "?kind=warehouse&limit=2"
+			path := logisticsSitesPath + "?kind=warehouse&limit=2"
 			next := path
 			for i, want := range tc.want {
 				reply := api.request(t, tc.caller, http.MethodGet, next, "", "")
-				page := placesJSON[placesPageDocument](t, reply, 200, "application/json")
+				page := logisticsSitesJSON[logisticsSitesPageDocument](t, reply, 200, "application/json")
 				assert.Equal(t, "no-store", reply.header.Get("Cache-Control"))
 				assert.Equal(t, want, page.codes())
 				if i == len(tc.want)-1 {
@@ -648,15 +648,15 @@ func TestPlacesPagesFilterBeforeApplyingTheLimitAndCursor(t *testing.T) {
 			}
 		})
 	}
-	first := placesJSON[placesPageDocument](t, api.request(t, "owner", http.MethodGet, placesPath+"?kind=warehouse&limit=1", "", ""), 200, "application/json")
+	first := logisticsSitesJSON[logisticsSitesPageDocument](t, api.request(t, "owner", http.MethodGet, logisticsSitesPath+"?kind=warehouse&limit=1", "", ""), 200, "application/json")
 	assert.Equal(t, []string{"XFAAA"}, first.codes())
-	path := placesPath + "?kind=warehouse&include_inactive=true&cursor=" + first.cursor(t)
-	reused := placesJSON[placesPageDocument](t, api.request(t, "other", http.MethodGet, path, "", ""), 200, "application/json")
+	path := logisticsSitesPath + "?kind=warehouse&include_inactive=true&cursor=" + first.cursor(t)
+	reused := logisticsSitesJSON[logisticsSitesPageDocument](t, api.request(t, "other", http.MethodGet, path, "", ""), 200, "application/json")
 	assert.Equal(t, []string{"XFABB", "XFACC", "XFAEE", "XFAFF"}, reused.codes())
 	assert.Equal(t, "null", string(reused.NextCursor))
 }
 
-func (page placesPageDocument) cursor(t *testing.T) string {
+func (page logisticsSitesPageDocument) cursor(t *testing.T) string {
 	t.Helper()
 	var cursor string
 	require.NoError(t, json.Unmarshal(page.NextCursor, &cursor))
@@ -664,20 +664,20 @@ func (page placesPageDocument) cursor(t *testing.T) string {
 	return url.QueryEscape(cursor)
 }
 
-func TestPlacesReadsValidateQueryValuesAndHonorPageSizeBounds(t *testing.T) {
-	api := newPlacesAPI(t, false)
-	created := api.request(t, "fleet", http.MethodPost, placesPath, "", api.createBody("ZZZZZ", "New Port", "seaport", ""))
-	placesJSON[placeDocument](t, created, 201, "application/json")
+func TestLogisticsSitesReadsValidateQueryValuesAndHonorPageSizeBounds(t *testing.T) {
+	api := newLogisticsSitesAPI(t, false)
+	created := api.request(t, "fleet", http.MethodPost, logisticsSitesPath, "", api.createBody("ZZZZZ", "New Port", "seaport", ""))
+	logisticsSitesJSON[logisticsSiteDocument](t, created, 201, "application/json")
 
 	want := strings.Fields("AUMEL BEANR BRSSZ CAVAN CNSHA CNYTN DEHAM ESVLC GBFXT HKHKG INNSA JPYOK KRPUS MAPTM MYTPP NLRTM SGSIN USLAX USNYC ZADUR")
-	first := placesJSON[placesPageDocument](t, api.request(t, "owner", http.MethodGet, placesPath, "", ""), 200, "application/json")
+	first := logisticsSitesJSON[logisticsSitesPageDocument](t, api.request(t, "owner", http.MethodGet, logisticsSitesPath, "", ""), 200, "application/json")
 	assert.Equal(t, want, first.codes())
-	last := placesJSON[placesPageDocument](t, api.request(t, "owner", http.MethodGet, placesPath+"?cursor="+first.cursor(t), "", ""), 200, "application/json")
+	last := logisticsSitesJSON[logisticsSitesPageDocument](t, api.request(t, "owner", http.MethodGet, logisticsSitesPath+"?cursor="+first.cursor(t), "", ""), 200, "application/json")
 	assert.Equal(t, []string{"ZZZZZ"}, last.codes())
 	assert.Equal(t, "null", string(last.NextCursor))
 	owner, actor := api.callers["owner"].id, api.callers["fleet"].id
 	_, err := api.pool.Exec(t.Context(), `
-		INSERT INTO places (code, name, kind, latitude, longitude, owner_client_id, created_by, updated_by)
+		INSERT INTO logistics_sites (code, name, kind, latitude, longitude, owner_client_id, created_by, updated_by)
 		SELECT 'ZZZ-WH' || lpad(n::text, 3, '0'), 'Page warehouse ' || n, 'warehouse', 0, 0, $1, $2, $2
 		FROM generate_series(1, 80) AS n
 	`, owner, actor)
@@ -685,10 +685,10 @@ func TestPlacesReadsValidateQueryValuesAndHonorPageSizeBounds(t *testing.T) {
 	for i := 1; i <= 80; i++ {
 		want = append(want, fmt.Sprintf("ZZZ-WH%03d", i))
 	}
-	maxPath := placesPath + "?limit=100"
-	maximum := placesJSON[placesPageDocument](t, api.request(t, "owner", http.MethodGet, maxPath, "", ""), 200, "application/json")
+	maxPath := logisticsSitesPath + "?limit=100"
+	maximum := logisticsSitesJSON[logisticsSitesPageDocument](t, api.request(t, "owner", http.MethodGet, maxPath, "", ""), 200, "application/json")
 	assert.Equal(t, want, maximum.codes())
-	last = placesJSON[placesPageDocument](t, api.request(t, "owner", http.MethodGet, maxPath+"&cursor="+maximum.cursor(t), "", ""), 200, "application/json")
+	last = logisticsSitesJSON[logisticsSitesPageDocument](t, api.request(t, "owner", http.MethodGet, maxPath+"&cursor="+maximum.cursor(t), "", ""), 200, "application/json")
 	assert.Equal(t, []string{"ZZZZZ"}, last.codes())
 	assert.Equal(t, "null", string(last.NextCursor))
 
@@ -699,31 +699,31 @@ func TestPlacesReadsValidateQueryValuesAndHonorPageSizeBounds(t *testing.T) {
 		{"?include_inactive=maybe", "include_inactive"}, {"/BRSSZ?include_inactive=1", "include_inactive"},
 	} {
 		t.Run(tc.suffix, func(t *testing.T) {
-			placesFieldErrors(t, api.request(t, "owner", http.MethodGet, placesPath+tc.suffix, "", ""), tc.field)
+			logisticsSitesFieldErrors(t, api.request(t, "owner", http.MethodGet, logisticsSitesPath+tc.suffix, "", ""), tc.field)
 		})
 	}
 }
 
-func TestPlacesCreateReturnsTheStoredPlaceAndAdministratorAttribution(t *testing.T) {
-	api := newPlacesAPI(t, false)
+func TestLogisticsSitesCreateReturnsTheStoredLogisticsSiteAndAdministratorAttribution(t *testing.T) {
+	api := newLogisticsSitesAPI(t, false)
 	body := api.createBody("ACME-WH01", "Acme Warehouse", "warehouse", "owner")
-	reply := api.request(t, "fleet", http.MethodPost, placesPath, "", body)
-	got := placesJSON[placeDocument](t, reply, 201, "application/json")
-	assert.Equal(t, placesPath+"/ACME-WH01", reply.header.Get("Location"))
+	reply := api.request(t, "fleet", http.MethodPost, logisticsSitesPath, "", body)
+	got := logisticsSitesJSON[logisticsSiteDocument](t, reply, 201, "application/json")
+	assert.Equal(t, logisticsSitesPath+"/ACME-WH01", reply.header.Get("Location"))
 	assert.Equal(t, `"1"`, reply.header.Get("ETag"))
 	owner, actor := api.callers["owner"].id, api.callers["fleet"].id
-	assert.Equal(t, placeDocument{
-		Code: "ACME-WH01", Name: "Acme Warehouse", Kind: entity.PlaceKindWarehouse,
+	assert.Equal(t, logisticsSiteDocument{
+		Code: "ACME-WH01", Name: "Acme Warehouse", Kind: entity.LogisticsSiteKindWarehouse,
 		Latitude: -23.930001, Longitude: -46.340001, OwnerClientID: &owner, Version: 1,
 		CreatedAt: got.CreatedAt, UpdatedAt: got.CreatedAt, CreatedBy: actor, UpdatedBy: actor,
 	}, got)
 	assert.False(t, got.CreatedAt.IsZero())
 	detail := api.request(t, "owner", http.MethodGet, reply.header.Get("Location"), "", "")
-	assert.Equal(t, got, placesJSON[placeDocument](t, detail, 200, "application/json"))
+	assert.Equal(t, got, logisticsSitesJSON[logisticsSiteDocument](t, detail, 200, "application/json"))
 }
 
-func TestPlacesCreateAcceptsIdentifierAndCoordinateBoundaries(t *testing.T) {
-	api := newPlacesAPI(t, false)
+func TestLogisticsSitesCreateAcceptsIdentifierAndCoordinateBoundaries(t *testing.T) {
+	api := newLogisticsSitesAPI(t, false)
 	for _, tc := range []struct {
 		code, kind, owner, extra string
 		lat, long                float64
@@ -741,10 +741,10 @@ func TestPlacesCreateAcceptsIdentifierAndCoordinateBoundaries(t *testing.T) {
 			if tc.owner != "" {
 				body = strings.TrimSuffix(body, "}") + fmt.Sprintf(`,"owner_client_id":%q}`, api.callers[tc.owner].id.String())
 			}
-			reply := api.request(t, "fleet", http.MethodPost, placesPath, "", body)
-			got := placesJSON[placeDocument](t, reply, 201, "application/json")
+			reply := api.request(t, "fleet", http.MethodPost, logisticsSitesPath, "", body)
+			got := logisticsSitesJSON[logisticsSiteDocument](t, reply, 201, "application/json")
 			assert.Equal(t, tc.code, got.Code)
-			assert.Equal(t, entity.PlaceKind(tc.kind), got.Kind)
+			assert.Equal(t, entity.LogisticsSiteKind(tc.kind), got.Kind)
 			assert.Equal(t, tc.lat, got.Latitude)
 			assert.Equal(t, tc.long, got.Longitude)
 			if tc.wantUnlocode == "" {
@@ -762,8 +762,8 @@ func TestPlacesCreateAcceptsIdentifierAndCoordinateBoundaries(t *testing.T) {
 	}
 }
 
-func TestPlacesReadsUseTheSeededDemoWarehouseOwner(t *testing.T) {
-	api := newPlacesAPI(t, true)
+func TestLogisticsSitesReadsUseTheSeededDemoWarehouseOwner(t *testing.T) {
+	api := newLogisticsSitesAPI(t, true)
 	ownerID := uuid.MustParse("019af0d0-0000-7000-8000-000000000003")
 	for _, tc := range []struct {
 		caller  string
@@ -772,20 +772,20 @@ func TestPlacesReadsUseTheSeededDemoWarehouseOwner(t *testing.T) {
 		{"demo-operator", true}, {"demo-tracker", true}, {"demo-viewer", false}, {"operator", false},
 	} {
 		t.Run(tc.caller, func(t *testing.T) {
-			page := placesJSON[placesPageDocument](t, api.request(t, tc.caller, http.MethodGet, placesPath+"?kind=warehouse", "", ""), 200, "application/json")
-			detail := api.request(t, tc.caller, http.MethodGet, placesPath+"/DEMO-WH01", "", "")
+			page := logisticsSitesJSON[logisticsSitesPageDocument](t, api.request(t, tc.caller, http.MethodGet, logisticsSitesPath+"?kind=warehouse", "", ""), 200, "application/json")
+			detail := api.request(t, tc.caller, http.MethodGet, logisticsSitesPath+"/DEMO-WH01", "", "")
 			if !tc.visible {
-				assert.Equal(t, []placeDocument{}, page.Data)
-				placesProblem(t, detail, 404, "place.not_found")
+				assert.Equal(t, []logisticsSiteDocument{}, page.Data)
+				logisticsSitesProblem(t, detail, 404, "logistics_site.not_found")
 				return
 			}
-			warehouse := placesJSON[placeDocument](t, detail, 200, "application/json")
-			assert.Equal(t, []placeDocument{warehouse}, page.Data)
+			warehouse := logisticsSitesJSON[logisticsSiteDocument](t, detail, 200, "application/json")
+			assert.Equal(t, []logisticsSiteDocument{warehouse}, page.Data)
 			assert.Equal(t, "DEMO-WH01", warehouse.Code)
 			assert.Equal(t, "Demo Warehouse", warehouse.Name)
 			assert.Equal(t, &ownerID, warehouse.OwnerClientID)
 			assert.Equal(t, ownerID, warehouse.CreatedBy)
-			assert.Equal(t, entity.PlaceKindWarehouse, warehouse.Kind)
+			assert.Equal(t, entity.LogisticsSiteKindWarehouse, warehouse.Kind)
 			assert.Equal(t, -23.930, warehouse.Latitude)
 			assert.Equal(t, -46.340, warehouse.Longitude)
 			assert.Equal(t, `"1"`, detail.header.Get("ETag"))
@@ -793,12 +793,12 @@ func TestPlacesReadsUseTheSeededDemoWarehouseOwner(t *testing.T) {
 	}
 }
 
-func TestPlacesDetailExposesCoordinatesAndVersionsOnlyForVisiblePlaces(t *testing.T) {
-	api := newPlacesAPI(t, false)
+func TestLogisticsSitesDetailExposesCoordinatesAndVersionsOnlyForVisibleLogisticsSites(t *testing.T) {
+	api := newLogisticsSitesAPI(t, false)
 	created := api.createWarehouse(t)
-	path := placesPath + "/" + created.Code
-	santos := api.request(t, "other", http.MethodGet, placesPath+"/BRSSZ", "", "")
-	port := placesJSON[placeDocument](t, santos, 200, "application/json")
+	path := logisticsSitesPath + "/" + created.Code
+	santos := api.request(t, "other", http.MethodGet, logisticsSitesPath+"/BRSSZ", "", "")
+	port := logisticsSitesJSON[logisticsSiteDocument](t, santos, 200, "application/json")
 	assert.Equal(t, "BRSSZ", port.Code)
 	assert.Equal(t, "Santos", port.Name)
 	assert.Equal(t, -23.959, port.Latitude)
@@ -810,7 +810,7 @@ func TestPlacesDetailExposesCoordinatesAndVersionsOnlyForVisiblePlaces(t *testin
 		want, tag := created, `"1"`
 		if !active {
 			reply := api.request(t, "fleet", http.MethodPost, path+"/deactivate", tag, "")
-			want = placesJSON[placeDocument](t, reply, 200, "application/json")
+			want = logisticsSitesJSON[logisticsSiteDocument](t, reply, 200, "application/json")
 			tag = `"2"`
 		}
 		for _, query := range []string{"", "?include_inactive=false", "?include_inactive=true"} {
@@ -818,12 +818,12 @@ func TestPlacesDetailExposesCoordinatesAndVersionsOnlyForVisiblePlaces(t *testin
 				t.Run(fmt.Sprintf("active=%t/%s/%s", active, caller, query), func(t *testing.T) {
 					reply := api.request(t, caller, http.MethodGet, path+query, "", "")
 					if caller != "other" && (active || query == "?include_inactive=true") {
-						assert.Equal(t, want, placesJSON[placeDocument](t, reply, 200, "application/json"))
+						assert.Equal(t, want, logisticsSitesJSON[logisticsSiteDocument](t, reply, 200, "application/json"))
 						assert.Equal(t, tag, reply.header.Get("ETag"))
 						return
 					}
-					unknown := api.request(t, caller, http.MethodGet, placesPath+"/UNKNOWN"+query, "", "")
-					assert.Equal(t, placesProblem(t, unknown, 404, "place.not_found"), placesProblem(t, reply, 404, "place.not_found"))
+					unknown := api.request(t, caller, http.MethodGet, logisticsSitesPath+"/UNKNOWN"+query, "", "")
+					assert.Equal(t, logisticsSitesProblem(t, unknown, 404, "logistics_site.not_found"), logisticsSitesProblem(t, reply, 404, "logistics_site.not_found"))
 					assert.Empty(t, reply.header.Get("ETag"))
 					assert.Equal(t, "no-store", reply.header.Get("Cache-Control"))
 				})

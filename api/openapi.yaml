@@ -7,112 +7,112 @@ servers:
 security:
   - ApiKey: []
 paths:
-  /places:
+  /logistics-sites:
     get:
-      operationId: listPlaces
-      summary: List visible places in ascending code order.
+      operationId: listLogisticsSites
+      summary: List visible logistics sites in ascending code order.
       description: >-
-        Requires places:read. Viewers and operators see public places and places owned by their
-        client. Callers with internal:read see places across owners.
+        Requires logistics-sites:read. Viewers and operators see public sites and sites they own.
+        Callers with internal:read can see sites across owners.
         Visibility, kind and activity filters apply before pagination, including on continuations.
       parameters:
-        - {$ref: "#/components/parameters/PlaceKind"}
+        - {$ref: "#/components/parameters/LogisticsSiteKind"}
         - {$ref: "#/components/parameters/IncludeInactive"}
-        - {$ref: "#/components/parameters/PlaceCursor"}
-        - {$ref: "#/components/parameters/PlaceLimit"}
+        - {$ref: "#/components/parameters/LogisticsSiteCursor"}
+        - {$ref: "#/components/parameters/LogisticsSiteLimit"}
       responses:
-        "200": {$ref: "#/components/responses/PlacePage"}
+        "200": {$ref: "#/components/responses/LogisticsSitePage"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
-        "422": {$ref: "#/components/responses/PlaceValidation"}
+        "422": {$ref: "#/components/responses/LogisticsSiteValidation"}
     post:
-      operationId: createPlace
-      summary: Create a public or private place.
-      description: Requires places:write. The authenticated client is recorded as creator and updater.
+      operationId: createLogisticsSite
+      summary: Create a public or private logistics site.
+      description: Requires logistics-sites:write. The authenticated client is recorded as creator and updater.
       requestBody:
         required: true
         content:
           application/json:
-            schema: {$ref: "#/components/schemas/CreatePlace"}
+            schema: {$ref: "#/components/schemas/CreateLogisticsSite"}
       responses:
-        "201": {$ref: "#/components/responses/PlaceCreated"}
-        "400": {$ref: "#/components/responses/MalformedPlaceBody"}
+        "201": {$ref: "#/components/responses/LogisticsSiteCreated"}
+        "400": {$ref: "#/components/responses/MalformedLogisticsSiteBody"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
-        "409": {$ref: "#/components/responses/PlaceCreateConflict"}
-        "413": {$ref: "#/components/responses/PlaceBodyTooLarge"}
-        "422": {$ref: "#/components/responses/PlaceCreateValidation"}
-  /places/{code}:
+        "409": {$ref: "#/components/responses/LogisticsSiteCreateConflict"}
+        "413": {$ref: "#/components/responses/LogisticsSiteBodyTooLarge"}
+        "422": {$ref: "#/components/responses/LogisticsSiteCreateValidation"}
+  /logistics-sites/{code}:
     get:
-      operationId: getPlace
-      summary: Get a visible place by code.
+      operationId: getLogisticsSite
+      summary: Get a visible logistics site by code.
       description: >-
-        Requires places:read. Viewers and operators see public places and places owned by their
-        client. Callers with internal:read see places across owners.
+        Requires logistics-sites:read. Viewers and operators see public sites and sites they own.
+        Callers with internal:read can see sites across owners.
         The ETag contains the current version. Coordinates describe the catalog site.
       parameters:
-        - {$ref: "#/components/parameters/PlaceCode"}
+        - {$ref: "#/components/parameters/LogisticsSiteCode"}
         - {$ref: "#/components/parameters/IncludeInactive"}
       responses:
-        "200": {$ref: "#/components/responses/PlaceVersioned"}
+        "200": {$ref: "#/components/responses/LogisticsSiteVersioned"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
-        "404": {$ref: "#/components/responses/PlaceNotFound"}
-        "422": {$ref: "#/components/responses/PlaceValidation"}
+        "404": {$ref: "#/components/responses/LogisticsSiteNotFound"}
+        "422": {$ref: "#/components/responses/LogisticsSiteValidation"}
     patch:
-      operationId: updatePlace
-      summary: Edit a place's name, kind or coordinates.
-      description: Requires places:write. Omitted fields retain their values.
+      operationId: updateLogisticsSite
+      summary: Edit a logistics site's name, kind or coordinates.
+      description: Requires logistics-sites:write. Omitted fields retain their values.
       parameters:
-        - {$ref: "#/components/parameters/PlaceCode"}
-        - {$ref: "#/components/parameters/PlaceIfMatch"}
+        - {$ref: "#/components/parameters/LogisticsSiteCode"}
+        - {$ref: "#/components/parameters/LogisticsSiteIfMatch"}
       requestBody:
         required: true
         content:
           application/json:
-            schema: {$ref: "#/components/schemas/PatchPlace"}
+            schema: {$ref: "#/components/schemas/PatchLogisticsSite"}
       responses:
-        "200": {$ref: "#/components/responses/PlaceVersioned"}
-        "400": {$ref: "#/components/responses/MalformedPlaceBody"}
+        "200": {$ref: "#/components/responses/LogisticsSiteVersioned"}
+        "400": {$ref: "#/components/responses/MalformedLogisticsSiteBody"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
-        "404": {$ref: "#/components/responses/PlaceNotFound"}
-        "409": {$ref: "#/components/responses/PlaceNameConflict"}
-        "412": {$ref: "#/components/responses/PlacePreconditionFailed"}
-        "413": {$ref: "#/components/responses/PlaceBodyTooLarge"}
-        "422": {$ref: "#/components/responses/PlaceValidation"}
-        "428": {$ref: "#/components/responses/PlacePreconditionRequired"}
-  /places/{code}/deactivate:
+        "404": {$ref: "#/components/responses/LogisticsSiteNotFound"}
+        "409": {$ref: "#/components/responses/LogisticsSiteNameConflict"}
+        "412": {$ref: "#/components/responses/LogisticsSitePreconditionFailed"}
+        "413": {$ref: "#/components/responses/LogisticsSiteBodyTooLarge"}
+        "422": {$ref: "#/components/responses/LogisticsSiteValidation"}
+        "428": {$ref: "#/components/responses/LogisticsSitePreconditionRequired"}
+  /logistics-sites/{code}/deactivate:
     post:
-      operationId: deactivatePlace
-      summary: Deactivate a place.
-      description: Requires places:write. A repeat with the current version returns the same place and ETag.
+      operationId: deactivateLogisticsSite
+      summary: Deactivate a logistics site.
+      description: Requires logistics-sites:write. A repeat with the current version returns the same logistics site and ETag.
       parameters:
-        - {$ref: "#/components/parameters/PlaceCode"}
-        - {$ref: "#/components/parameters/PlaceIfMatch"}
+        - {$ref: "#/components/parameters/LogisticsSiteCode"}
+        - {$ref: "#/components/parameters/LogisticsSiteIfMatch"}
       responses:
-        "200": {$ref: "#/components/responses/PlaceVersioned"}
+        "200": {$ref: "#/components/responses/LogisticsSiteVersioned"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
-        "404": {$ref: "#/components/responses/PlaceNotFound"}
-        "412": {$ref: "#/components/responses/PlacePreconditionFailed"}
-        "428": {$ref: "#/components/responses/PlacePreconditionRequired"}
-  /places/{code}/reactivate:
+        "404": {$ref: "#/components/responses/LogisticsSiteNotFound"}
+        "412": {$ref: "#/components/responses/LogisticsSitePreconditionFailed"}
+        "428": {$ref: "#/components/responses/LogisticsSitePreconditionRequired"}
+  /logistics-sites/{code}/reactivate:
     post:
-      operationId: reactivatePlace
-      summary: Reactivate a place.
-      description: Requires places:write. A repeat with the current version returns the same place and ETag.
+      operationId: reactivateLogisticsSite
+      summary: Reactivate a logistics site.
+      description: Requires logistics-sites:write. A repeat with the current version returns the same logistics site and ETag.
       parameters:
-        - {$ref: "#/components/parameters/PlaceCode"}
-        - {$ref: "#/components/parameters/PlaceIfMatch"}
+        - {$ref: "#/components/parameters/LogisticsSiteCode"}
+        - {$ref: "#/components/parameters/LogisticsSiteIfMatch"}
       responses:
-        "200": {$ref: "#/components/responses/PlaceVersioned"}
+        "200": {$ref: "#/components/responses/LogisticsSiteVersioned"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
-        "404": {$ref: "#/components/responses/PlaceNotFound"}
-        "409": {$ref: "#/components/responses/PlaceNameConflict"}
-        "412": {$ref: "#/components/responses/PlacePreconditionFailed"}
-        "428": {$ref: "#/components/responses/PlacePreconditionRequired"}
+        "404": {$ref: "#/components/responses/LogisticsSiteNotFound"}
+        "409": {$ref: "#/components/responses/LogisticsSiteNameConflict"}
+        "412": {$ref: "#/components/responses/LogisticsSitePreconditionFailed"}
+        "428": {$ref: "#/components/responses/LogisticsSitePreconditionRequired"}
 components:
   securitySchemes:
     ApiKey:
@@ -122,44 +122,44 @@ components:
       description: >-
         An API key in the format gf_<env>_<key_id>_<secret><checksum>. Every operation needs one.
   parameters:
-    PlaceCode:
+    LogisticsSiteCode:
       name: code
       in: path
       required: true
-      schema: {$ref: "#/components/schemas/PlaceCode"}
-    PlaceKind:
+      schema: {$ref: "#/components/schemas/LogisticsSiteCode"}
+    LogisticsSiteKind:
       name: kind
       in: query
-      schema: {$ref: "#/components/schemas/PlaceKind"}
+      schema: {$ref: "#/components/schemas/LogisticsSiteKind"}
     IncludeInactive:
       name: include_inactive
       in: query
-      description: Include inactive places the caller may see.
+      description: Include inactive logistics sites the caller may see.
       schema: {type: boolean, default: false}
-    PlaceCursor:
+    LogisticsSiteCursor:
       name: cursor
       in: query
       description: Pass the opaque next_cursor from a previous page.
       schema: {type: string, minLength: 1}
-    PlaceLimit:
+    LogisticsSiteLimit:
       name: limit
       in: query
       schema: {type: integer, minimum: 1, maximum: 100, default: 20}
-    PlaceIfMatch:
+    LogisticsSiteIfMatch:
       name: If-Match
       in: header
       required: true
       description: Send the current quoted ETag. Wildcards, weak tags and tag lists are rejected.
-      schema: {$ref: "#/components/schemas/PlaceETag"}
+      schema: {$ref: "#/components/schemas/LogisticsSiteETag"}
   headers:
-    PlaceETag:
-      description: The quoted place version.
+    LogisticsSiteETag:
+      description: The quoted logistics site version.
       required: true
-      schema: {$ref: "#/components/schemas/PlaceETag"}
-    PlaceLocation:
-      description: The path to the new place.
+      schema: {$ref: "#/components/schemas/LogisticsSiteETag"}
+    LogisticsSiteLocation:
+      description: The path to the new logistics site.
       required: true
-      schema: {type: string, format: uri-reference, example: /api/v1/places/ACME-WH01}
+      schema: {type: string, format: uri-reference, example: /api/v1/logistics-sites/ACME-WH01}
   responses:
     Unauthorized:
       description: >-
@@ -195,147 +195,147 @@ components:
             detail: You are not allowed to do this.
             code: auth.forbidden
             request_id: 0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b
-    PlacePage:
-      description: A page of places visible to the caller.
+    LogisticsSitePage:
+      description: A page of logistics sites visible to the caller.
       content:
         application/json:
-          schema: {$ref: "#/components/schemas/PlacePage"}
-    PlaceVersioned:
-      description: The current place.
+          schema: {$ref: "#/components/schemas/LogisticsSitePage"}
+    LogisticsSiteVersioned:
+      description: The current logistics site.
       headers:
-        ETag: {$ref: "#/components/headers/PlaceETag"}
+        ETag: {$ref: "#/components/headers/LogisticsSiteETag"}
       content:
         application/json:
-          schema: {$ref: "#/components/schemas/Place"}
-    PlaceCreated:
-      description: The stored active place at version 1.
+          schema: {$ref: "#/components/schemas/LogisticsSite"}
+    LogisticsSiteCreated:
+      description: The stored active logistics site at version 1.
       headers:
-        ETag: {$ref: "#/components/headers/PlaceETag"}
-        Location: {$ref: "#/components/headers/PlaceLocation"}
+        ETag: {$ref: "#/components/headers/LogisticsSiteETag"}
+        Location: {$ref: "#/components/headers/LogisticsSiteLocation"}
       content:
         application/json:
-          schema: {$ref: "#/components/schemas/Place"}
-    MalformedPlaceBody:
+          schema: {$ref: "#/components/schemas/LogisticsSite"}
+    MalformedLogisticsSiteBody:
       description: >-
         The body must contain exactly one JSON object. Literal null, other non-object values, malformed JSON, extra JSON values and unknown fields return request.malformed.
       content:
         application/problem+json:
           schema: {$ref: "#/components/schemas/Problem"}
-    PlaceNotFound:
+    LogisticsSiteNotFound:
       description: >-
-        place.not_found. The code is unknown, the place is hidden, or an inactive place was excluded.
+        logistics_site.not_found. The code is unknown, the logistics site is hidden, or an inactive logistics site was excluded.
       content:
         application/problem+json:
           schema: {$ref: "#/components/schemas/Problem"}
-    PlaceCreateConflict:
+    LogisticsSiteCreateConflict:
       description: >-
-        place.code_taken for an existing code, including inactive places and exact retries. place.name_taken for a case-insensitive active-name conflict across all owners.
+        logistics_site.code_taken for an existing code, including inactive logistics sites and exact retries. logistics_site.name_taken for a case-insensitive active-name conflict across all owners.
       content:
         application/problem+json:
           schema: {$ref: "#/components/schemas/Problem"}
-    PlaceNameConflict:
+    LogisticsSiteNameConflict:
       description: >-
-        place.name_taken. Another active place uses this name, ignoring case and across all owners.
+        logistics_site.name_taken. Another active logistics site uses this name, ignoring case and across all owners.
       content:
         application/problem+json:
           schema: {$ref: "#/components/schemas/Problem"}
-    PlacePreconditionFailed:
+    LogisticsSitePreconditionFailed:
       description: >-
         precondition.failed. If-Match is stale or does not contain a single quoted version.
       content:
         application/problem+json:
           schema: {$ref: "#/components/schemas/Problem"}
-    PlaceBodyTooLarge:
+    LogisticsSiteBodyTooLarge:
       description: >-
         request.too_large. The body exceeds the allowed size.
       content:
         application/problem+json:
           schema: {$ref: "#/components/schemas/Problem"}
-    PlaceValidation:
+    LogisticsSiteValidation:
       description: >-
         validation.failed. Invalid values or JSON field types are reported in errors with a field name and message.
       content:
         application/problem+json:
           schema: {$ref: "#/components/schemas/ValidationProblem"}
-    PlaceCreateValidation:
+    LogisticsSiteCreateValidation:
       description: >-
-        validation.failed for invalid fields or JSON field types, with field names and messages in errors. place.owner_not_found for an unknown owner, with an empty errors array.
+        validation.failed for invalid fields or JSON field types, with field names and messages in errors. logistics_site.owner_not_found for an unknown owner, with an empty errors array.
       content:
         application/problem+json:
           schema: {$ref: "#/components/schemas/ValidationProblem"}
-    PlacePreconditionRequired:
+    LogisticsSitePreconditionRequired:
       description: >-
         precondition.required. If-Match is missing.
       content:
         application/problem+json:
           schema: {$ref: "#/components/schemas/Problem"}
   schemas:
-    PlaceKind:
+    LogisticsSiteKind:
       type: string
       enum: [seaport, airport, terminal, warehouse, depot]
-    PlaceCode:
+    LogisticsSiteCode:
       type: string
       pattern: '^[A-Z0-9][A-Z0-9-]{2,15}$'
-    PlaceName:
+    LogisticsSiteName:
       type: string
       pattern: '\S'
       maxLength: 200
       description: A nonblank name. Active names are unique across owners, ignoring case.
-    PlaceLatitude:
+    LogisticsSiteLatitude:
       type: number
       minimum: -90
       maximum: 90
       multipleOf: 0.000001
-    PlaceLongitude:
+    LogisticsSiteLongitude:
       type: number
       minimum: -180
       maximum: 180
       multipleOf: 0.000001
-    PlaceETag:
+    LogisticsSiteETag:
       type: string
       pattern: '^"[1-9][0-9]*"$'
       example: '"1"'
-    CreatePlace:
+    CreateLogisticsSite:
       type: object
       additionalProperties: false
       required: [code, name, kind, latitude, longitude]
       description: >-
-        Omit owner_client_id or set it to null for a public place. Its code must be a valid
-        UN/LOCODE and a supplied unlocode must match it. A private place requires an existing owner.
+        Omit owner_client_id or set it to null for a public logistics site. Its code must be a valid
+        UN/LOCODE and a supplied unlocode must match it. A private logistics site requires an existing owner.
       properties:
-        code: {$ref: "#/components/schemas/PlaceCode"}
+        code: {$ref: "#/components/schemas/LogisticsSiteCode"}
         unlocode: {type: [string, "null"], pattern: '^[A-Z]{2}[A-Z2-9]{3}$'}
         owner_client_id: {type: [string, "null"], format: uuid}
-        name: {$ref: "#/components/schemas/PlaceName"}
-        kind: {$ref: "#/components/schemas/PlaceKind"}
-        latitude: {$ref: "#/components/schemas/PlaceLatitude"}
-        longitude: {$ref: "#/components/schemas/PlaceLongitude"}
+        name: {$ref: "#/components/schemas/LogisticsSiteName"}
+        kind: {$ref: "#/components/schemas/LogisticsSiteKind"}
+        latitude: {$ref: "#/components/schemas/LogisticsSiteLatitude"}
+        longitude: {$ref: "#/components/schemas/LogisticsSiteLongitude"}
       if:
         properties:
           owner_client_id: {type: "null"}
       then:
         properties:
           code: {pattern: '^[A-Z]{2}[A-Z2-9]{3}$'}
-    PatchPlace:
+    PatchLogisticsSite:
       type: object
       additionalProperties: false
       properties:
-        name: {$ref: "#/components/schemas/PlaceName"}
-        kind: {$ref: "#/components/schemas/PlaceKind"}
-        latitude: {$ref: "#/components/schemas/PlaceLatitude"}
-        longitude: {$ref: "#/components/schemas/PlaceLongitude"}
-    Place:
+        name: {$ref: "#/components/schemas/LogisticsSiteName"}
+        kind: {$ref: "#/components/schemas/LogisticsSiteKind"}
+        latitude: {$ref: "#/components/schemas/LogisticsSiteLatitude"}
+        longitude: {$ref: "#/components/schemas/LogisticsSiteLongitude"}
+    LogisticsSite:
       type: object
       description: The catalog site and its current audit state. Coordinates describe the catalog site.
       required: [code, unlocode, name, kind, latitude, longitude, owner_client_id, version, created_at, updated_at, created_by, updated_by, deactivated_at, deactivated_by]
       properties:
-        code: {$ref: "#/components/schemas/PlaceCode"}
+        code: {$ref: "#/components/schemas/LogisticsSiteCode"}
         unlocode: {type: [string, "null"], pattern: '^[A-Z]{2}[A-Z2-9]{3}$'}
         owner_client_id: {type: [string, "null"], format: uuid}
-        name: {$ref: "#/components/schemas/PlaceName"}
-        kind: {$ref: "#/components/schemas/PlaceKind"}
-        latitude: {$ref: "#/components/schemas/PlaceLatitude"}
-        longitude: {$ref: "#/components/schemas/PlaceLongitude"}
+        name: {$ref: "#/components/schemas/LogisticsSiteName"}
+        kind: {$ref: "#/components/schemas/LogisticsSiteKind"}
+        latitude: {$ref: "#/components/schemas/LogisticsSiteLatitude"}
+        longitude: {$ref: "#/components/schemas/LogisticsSiteLongitude"}
         version: {type: integer, minimum: 1}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
@@ -343,13 +343,13 @@ components:
         updated_by: {type: string, format: uuid}
         deactivated_at: {type: [string, "null"], format: date-time}
         deactivated_by: {type: [string, "null"], format: uuid}
-    PlacePage:
+    LogisticsSitePage:
       type: object
       required: [data, next_cursor]
       properties:
         data:
           type: array
-          items: {$ref: "#/components/schemas/Place"}
+          items: {$ref: "#/components/schemas/LogisticsSite"}
         next_cursor:
           type: [string, "null"]
           description: The opaque continuation cursor. Null marks the last page.

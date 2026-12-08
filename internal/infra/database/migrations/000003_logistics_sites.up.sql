@@ -2,21 +2,21 @@ BEGIN;
 
 LOCK TABLE api_clients IN ACCESS EXCLUSIVE MODE;
 
-CREATE TYPE place_kind AS ENUM ('seaport', 'airport', 'terminal', 'warehouse', 'depot');
+CREATE TYPE logistics_site_kind AS ENUM ('seaport', 'airport', 'terminal', 'warehouse', 'depot');
 
-CREATE TABLE places (
+CREATE TABLE logistics_sites (
     code varchar(16) PRIMARY KEY
-        CONSTRAINT places_code_format CHECK (code ~ '^[A-Z0-9][A-Z0-9-]{2,15}$'),
+        CONSTRAINT logistics_sites_code_format CHECK (code ~ '^[A-Z0-9][A-Z0-9-]{2,15}$'),
     unlocode char(5)
-        CONSTRAINT places_unlocode_format CHECK (unlocode ~ '^[A-Z]{2}[A-Z2-9]{3}$'),
+        CONSTRAINT logistics_sites_unlocode_format CHECK (unlocode ~ '^[A-Z]{2}[A-Z2-9]{3}$'),
     -- Bound the size of lower(name) in the active-name B-tree index.
     name text NOT NULL
-        CONSTRAINT places_name_length CHECK (char_length(name) <= 200),
-    kind place_kind NOT NULL,
+        CONSTRAINT logistics_sites_name_length CHECK (char_length(name) <= 200),
+    kind logistics_site_kind NOT NULL,
     latitude numeric(9,6) NOT NULL
-        CONSTRAINT places_latitude_range CHECK (latitude BETWEEN -90 AND 90),
+        CONSTRAINT logistics_sites_latitude_range CHECK (latitude BETWEEN -90 AND 90),
     longitude numeric(9,6) NOT NULL
-        CONSTRAINT places_longitude_range CHECK (longitude BETWEEN -180 AND 180),
+        CONSTRAINT logistics_sites_longitude_range CHECK (longitude BETWEEN -180 AND 180),
     owner_client_id uuid REFERENCES api_clients (id) ON DELETE RESTRICT,
     version integer NOT NULL DEFAULT 1,
     created_at timestamptz NOT NULL DEFAULT now(),
@@ -25,31 +25,31 @@ CREATE TABLE places (
     updated_by uuid NOT NULL REFERENCES api_clients (id) ON DELETE RESTRICT,
     deactivated_at timestamptz,
     deactivated_by uuid REFERENCES api_clients (id) ON DELETE RESTRICT,
-    CONSTRAINT places_public_code_matches_unlocode CHECK (
+    CONSTRAINT logistics_sites_public_code_matches_unlocode CHECK (
         owner_client_id IS NOT NULL OR (unlocode IS NOT NULL AND code = unlocode::text)
     ),
-    CONSTRAINT places_deactivated_both_or_neither CHECK ((deactivated_at IS NULL) = (deactivated_by IS NULL))
+    CONSTRAINT logistics_sites_deactivated_both_or_neither CHECK ((deactivated_at IS NULL) = (deactivated_by IS NULL))
 );
 
 DO $$
 DECLARE
     author_id CONSTANT uuid := '019af0d0-0000-7000-8000-000000000020';
-    author_name CONSTANT text := 'system-places-catalog';
+    author_name CONSTANT text := 'system-logistics-sites-catalog';
     author_role CONSTANT api_role := 'viewer';
-    author_disabled_by CONSTANT text := 'migration:000003_places';
+    author_disabled_by CONSTANT text := 'migration:000003_logistics_sites';
     inserted_ports bigint;
 BEGIN
     IF NOT EXISTS (
         SELECT FROM pg_constraint
         WHERE conrelid = 'api_clients'::regclass
-            AND conname = 'api_clients_places_catalog_author'
+            AND conname = 'api_clients_logistics_sites_catalog_author'
     ) THEN
         INSERT INTO api_clients (id, name, role, disabled_at, disabled_by)
         VALUES (author_id, author_name, author_role, now(), author_disabled_by);
 
-        -- Only this transaction installs the provenance constraint, which survives a Places downgrade.
+        -- Only this transaction installs the provenance constraint, which survives a logistics site downgrade.
         EXECUTE format($constraint$
-            ALTER TABLE api_clients ADD CONSTRAINT api_clients_places_catalog_author CHECK (
+            ALTER TABLE api_clients ADD CONSTRAINT api_clients_logistics_sites_catalog_author CHECK (
                 (id <> %1$L AND name <> %2$L)
                 OR (id = %1$L AND name = %2$L AND role = %3$L AND disabled_at IS NOT NULL
                     AND disabled_by IS NOT DISTINCT FROM %4$L)
@@ -62,10 +62,10 @@ BEGIN
     ) OR EXISTS (
         SELECT FROM api_keys WHERE client_id = author_id
     ) THEN
-        RAISE EXCEPTION 'retained Places catalog author is missing, mismatched or has keys';
+        RAISE EXCEPTION 'retained logistics site catalog author is missing, mismatched or has keys';
     END IF;
 
-    INSERT INTO places (code, unlocode, name, kind, latitude, longitude, created_by, updated_by)
+    INSERT INTO logistics_sites (code, unlocode, name, kind, latitude, longitude, created_by, updated_by)
     SELECT port.code, port.code, port.name, 'seaport', port.latitude, port.longitude, author_id, author_id
     FROM (VALUES
         ('AUMEL', 'Melbourne',       -37.841,  144.908),
@@ -92,24 +92,24 @@ BEGIN
 
     GET DIAGNOSTICS inserted_ports = ROW_COUNT;
     IF inserted_ports <> 20 THEN
-        RAISE EXCEPTION 'Places migration inserted % seaports, expected 20', inserted_ports;
+        RAISE EXCEPTION 'Logistics site migration inserted % seaports, expected 20', inserted_ports;
     END IF;
 END;
 $$;
 
-CREATE UNIQUE INDEX places_active_name_key ON places (lower(name)) WHERE deactivated_at IS NULL;
-CREATE INDEX places_owner_code_idx ON places (owner_client_id, code);
+CREATE UNIQUE INDEX logistics_sites_active_name_key ON logistics_sites (lower(name)) WHERE deactivated_at IS NULL;
+CREATE INDEX logistics_sites_owner_code_idx ON logistics_sites (owner_client_id, code);
 
-CREATE FUNCTION prevent_place_code_change() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION prevent_logistics_site_code_change() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    RAISE EXCEPTION 'place code is immutable'
-        USING ERRCODE = 'check_violation', CONSTRAINT = 'places_code_immutable';
+    RAISE EXCEPTION 'logistics site code is immutable'
+        USING ERRCODE = 'check_violation', CONSTRAINT = 'logistics_sites_code_immutable';
 END;
 $$;
 
-CREATE TRIGGER places_code_immutable
-    AFTER UPDATE ON places FOR EACH ROW
+CREATE TRIGGER logistics_sites_code_immutable
+    AFTER UPDATE ON logistics_sites FOR EACH ROW
     WHEN (OLD.code IS DISTINCT FROM NEW.code)
-    EXECUTE FUNCTION prevent_place_code_change();
+    EXECUTE FUNCTION prevent_logistics_site_code_change();
 
 COMMIT;

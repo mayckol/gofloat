@@ -116,8 +116,8 @@ jobs:
               smoke_status=${pipeline_status[0]}
             fi
             printf 'Smoke tests (%s) exit status: %s\n' "$volume" "$smoke_status"
-            if (( compose_status != 0 )) || ! grep -q '^   GET /api/v1/places/BRSSZ:' "$smoke_log"; then
-              echo "   GET /api/v1/places/BRSSZ: unreached"
+            if (( compose_status != 0 )) || ! grep -q '^   GET /api/v1/logistics-sites/BRSSZ:' "$smoke_log"; then
+              echo "   GET /api/v1/logistics-sites/BRSSZ: unreached"
             fi
             if (( compose_status != 0 )) || ! grep -q '^   demo admin key expires_at:' "$smoke_log"; then
               echo "   demo admin key expires_at: unreached (expired: unreached)"

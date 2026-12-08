@@ -480,14 +480,14 @@ tc11_smoke_key_served() {
   expect_problem 404 "Not Found" route.not_found
 }
 
-tc14_places_catalog() {
-  check "TC-14 (Places) the smoke admin key can read BRSSZ through nginx"
-  local place
-  req GET /api/v1/places/BRSSZ -H "X-API-Key: $smoke_key"
-  expect_eq "GET /api/v1/places/BRSSZ status" "$STATUS" 200
-  place=$(jq -ec 'select(has("deactivated_at")) | [.code, .name, .deactivated_at == null]' "$WORK/resp.b")
-  expect_eq "place code, name and active state" "$place" '["BRSSZ","Santos",true]'
-  echo "   GET /api/v1/places/BRSSZ: $STATUS $place"
+tc14_logistics_sites_catalog() {
+  check "TC-14 (Logistics sites) the smoke admin key can read BRSSZ through nginx"
+  local site
+  req GET /api/v1/logistics-sites/BRSSZ -H "X-API-Key: $smoke_key"
+  expect_eq "GET /api/v1/logistics-sites/BRSSZ status" "$STATUS" 200
+  site=$(jq -ec 'select(has("deactivated_at")) | [.code, .name, .deactivated_at == null]' "$WORK/resp.b")
+  expect_eq "logistics site code, name and active state" "$site" '["BRSSZ","Santos",true]'
+  echo "   GET /api/v1/logistics-sites/BRSSZ: $STATUS $site"
 }
 
 # access_identity REQUEST_ID prints [client, role, key_id] of the api access line ("request") with that request_id.
@@ -893,7 +893,7 @@ tc21_postgres_on_loopback_only
 tc16_telemetry_metrics_served
 tc20_readyz_follows_postgres
 tc11_smoke_key_served
-tc14_places_catalog
+tc14_logistics_sites_catalog
 
 refill
 tc6_request_ids

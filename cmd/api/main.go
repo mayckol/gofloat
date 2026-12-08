@@ -88,11 +88,11 @@ func runAPI() {
 	readiness := &webserver.Readiness{}
 	readiness.Register("postgres", database.PingCheck(pool))
 	readiness.Register("auth_keys", keys.ReadyCheck)
-	places := service.NewPlaces(database.NewPlacesRepository(pool), database.NewTxManager(pool), keys, time.Now)
+	sites := service.NewLogisticsSites(database.NewLogisticsSitesRepository(pool), database.NewTxManager(pool), keys, time.Now)
 	lc.AddServer(webserver.New(webserver.Options{
 		Listener:       listener,
 		Readiness:      readiness,
-		Routes:         webserver.PlacesRoutes(places),
+		Routes:         webserver.LogisticsSitesRoutes(sites),
 		Authenticator:  middleware.NewAPIKeyAuthenticator(keys, time.Now),
 		RequestTimeout: cfg.HTTPRequestTimeout,
 		MaxBodyBytes:   cfg.HTTPMaxBodyBytes,

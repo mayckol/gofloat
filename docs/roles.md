@@ -2,7 +2,7 @@
 
 Who acts on the system, why, and what each one is allowed to do. Requirements ([`requirements.md`](requirements.md)) and use cases ([`use-cases.md`](use-cases.md)) name these roles as their actors.
 
-The challenge names no roles. API callers get one of **five roles** (Q22 in [`decisions.md`](decisions.md)). The other roles describe system processes and the person who runs the system. Roles limit what a client can **do** and what it can **see**. Customer systems see their own cargo (Q28), vessel and cargo locations at place level, and the history meant for them (Q34).
+The challenge names no roles. API callers get one of **five roles** (Q22 in [`decisions.md`](decisions.md)). The other roles describe system processes and the person who runs the system. Roles limit what a client can **do** and what it can **see**. Customer systems see their own cargo (Q28), vessel and cargo locations at logistics site level, and the history meant for them (Q34).
 
 **Diagrams:**
 - [How a request gets in](assets/diagrams/auth-request-flow.html): four questions in order (within limits? who are you? may you do it? does the data pass?), what each one looks at, and what the client gets back when the answer is no.
@@ -14,10 +14,10 @@ The challenge names no roles. API callers get one of **five roles** (Q22 in [`de
 
 | Role | Kind | Purpose | Reaches the system through |
 |---|---|---|---|
-| `viewer` | API client | Reads vessels, cargoes, history and places | HTTP API via nginx, with an API key |
+| `viewer` | API client | Reads vessels, cargoes, history and logistics sites | HTTP API via nginx, with an API key |
 | `tracker` | API client | Reports movements: vessel locations, cargo status, tracking entries | HTTP API |
 | `operator` | API client | Books and manages cargo through its whole life | HTTP API |
-| `fleet_admin` | API client | Manages the fleet and the places: registers, edits, moves and removes vessels; adds, edits and deactivates places | HTTP API |
+| `fleet_admin` | API client | Manages the fleet and the logistics sites: registers, edits, moves and removes vessels; adds, edits and deactivates logistics sites | HTTP API |
 | `admin` | API client | Everything an API client can do (demo, support) | HTTP API |
 | Outbox relay | Internal process (worker) | Publishes cargo status events from the database to Kafka | Postgres + Kafka |
 | Event consumer | Internal process (worker) | Records published events in the audit table | Kafka + Postgres |
@@ -32,27 +32,27 @@ Every API client is a row in `api_clients` with exactly one role, and holds one 
 
 | Permission | viewer | tracker | operator | fleet_admin | admin |
 |---|---|---|---|---|---|
-| `vessels:read`, `cargoes:read`, `tracking:read`, `places:read` | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `vessels:read`, `cargoes:read`, `tracking:read`, `logistics-sites:read` | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `vessels:write` (create; edit name, capacity) | | | | ✓ | ✓ |
 | `vessels:location` (report or correct a vessel's position) | | ✓ | | ✓ | ✓ |
 | `vessels:delete` (soft delete: marks the ship out of service) | | | | ✓ | ✓ |
-| `places:write` (register, edit, deactivate and reactivate places) | | | | ✓ | ✓ |
+| `logistics-sites:write` (register, edit, deactivate and reactivate logistics sites) | | | | ✓ | ✓ |
 | `cargoes:write` (create; edit description, weight, vessel; cancel) | | | ✓ | | ✓ |
 | `cargoes:status` (pending → in transit → delivered) | | ✓ | ✓ | | ✓ |
 | `tracking:write` (add or correct a tracking entry) | | ✓ | ✓ | | ✓ |
 | `cargoes:all` (see every client's cargo, not only its own) | | ✓ | | ✓ | ✓ |
-| `internal:read` (private places across clients, exact vessel and cargo locations, raw vessel positions and full history) | | ✓ | | ✓ | ✓ |
+| `internal:read` (private logistics sites across clients, exact vessel and cargo locations, raw vessel positions and full history) | | ✓ | | ✓ | ✓ |
 
 **Whose cargo:** a cargo belongs to the client that created it. `viewer` and `operator` are customer systems: they see and change only their own cargo, and someone else's cargo answers `404` as if it didn't exist. `tracker`, `fleet_admin` and `admin` are the platform's own systems and see all. Vessels are shared by all five roles.
 
-**Place visibility.** Every role can read public places through `places:read`. A private place is visible to its owner and to callers with `internal:read` (Q21, Q28). The catalog includes the site's coordinates for every caller who can see that place.
+**Logistics site visibility.** Every role can read public logistics sites through `logistics-sites:read`. A private logistics site is visible to its owner and to callers with `internal:read` (Q21, Q28). The catalog includes the site's coordinates for every caller who can see that logistics site.
 
-**What they see (Q34).** Customer systems get the customer view. Vessel and cargo locations show only the place (or "at sea"). A cargo's history shows milestones such as creation, status changes, arrivals and departures. It also shows the customer's own tracking entries and platform entries marked `visibility = customer`, with corrections shown only in their latest version. Platform systems with `internal:read` see exact coordinates, raw vessel positions and every entry.
+**What they see (Q34).** Customer systems get the customer view. Vessel and cargo locations show only the logistics site (or "at sea"). A cargo's history shows milestones such as creation, status changes, arrivals and departures. It also shows the customer's own tracking entries and platform entries marked `visibility = customer`, with corrections shown only in their latest version. Platform systems with `internal:read` see exact coordinates, raw vessel positions and every entry.
 
 ### viewer
 - **Typical client:** a dashboard or a customer portal.
 - **Purpose:** look things up without any risk of changing them.
-- **Can:** read vessels, cargoes, tracking history, places.
+- **Can:** read vessels, cargoes, tracking history, logistics sites.
 - **Cannot:** any write (`403`).
 
 ### tracker
@@ -69,8 +69,8 @@ Every API client is a row in `api_clients` with exactly one role, and holds one 
 
 ### fleet_admin
 - **Typical client:** the fleet management system.
-- **Purpose:** keep the fleet register and the list of places correct.
-- **Can:** everything `viewer` can; create and edit vessels; report vessel locations; delete vessels (soft delete; refused while cargo on board is pending or in transit); add, edit, deactivate and reactivate places.
+- **Purpose:** keep the fleet register and the list of logistics sites correct.
+- **Can:** everything `viewer` can; create and edit vessels; report vessel locations; delete vessels (soft delete; refused while cargo on board is pending or in transit); add, edit, deactivate and reactivate logistics sites.
 - **Cannot:** create or edit cargo, change cargo status, add tracking entries.
 
 ### admin

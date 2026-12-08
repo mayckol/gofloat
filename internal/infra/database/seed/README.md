@@ -17,4 +17,4 @@ Demo data for local runs only. These files are never part of the migrations and 
 
 ## Demo warehouse
 
-`002_demo_places.sql` creates `DEMO-WH01` for the `demo-operator` client installed by `001_demo_api_clients.sql`. This is a private place. Later seed runs preserve edits, deactivation and audit history.
+`002_demo_logistics_sites.sql` creates `DEMO-WH01` for the `demo-operator` client installed by `001_demo_api_clients.sql`. This is a private logistics site. Later seed runs preserve edits, deactivation and audit history.

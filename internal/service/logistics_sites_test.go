@@ -11,8 +11,8 @@ import (
 	"github.com/mayckol/gofloat/pkg/apperr"
 )
 
-func TestListPlacesChecksReadPermissionBeforeValidatingOptions(t *testing.T) {
-	places := service.NewPlaces(nil, nil, nil, time.Now)
-	_, err := places.List(t.Context(), entity.Principal{}, service.PlaceListOptions{Limit: 101})
+func TestListLogisticsSitesChecksReadPermissionBeforeValidatingOptions(t *testing.T) {
+	sites := service.NewLogisticsSites(nil, nil, nil, time.Now)
+	_, err := sites.List(t.Context(), entity.Principal{}, service.LogisticsSiteListOptions{Limit: 101})
 	require.ErrorIs(t, err, apperr.ErrForbidden)
 }

@@ -56,49 +56,49 @@ func (ns NullApiRole) Value() (driver.Value, error) {
 	return string(ns.ApiRole), nil
 }
 
-type PlaceKind string
+type LogisticsSiteKind string
 
 const (
-	PlaceKindSeaport   PlaceKind = "seaport"
-	PlaceKindAirport   PlaceKind = "airport"
-	PlaceKindTerminal  PlaceKind = "terminal"
-	PlaceKindWarehouse PlaceKind = "warehouse"
-	PlaceKindDepot     PlaceKind = "depot"
+	LogisticsSiteKindSeaport   LogisticsSiteKind = "seaport"
+	LogisticsSiteKindAirport   LogisticsSiteKind = "airport"
+	LogisticsSiteKindTerminal  LogisticsSiteKind = "terminal"
+	LogisticsSiteKindWarehouse LogisticsSiteKind = "warehouse"
+	LogisticsSiteKindDepot     LogisticsSiteKind = "depot"
 )
 
-func (e *PlaceKind) Scan(src interface{}) error {
+func (e *LogisticsSiteKind) Scan(src interface{}) error {
 	switch s := src.(type) {
 	case []byte:
-		*e = PlaceKind(s)
+		*e = LogisticsSiteKind(s)
 	case string:
-		*e = PlaceKind(s)
+		*e = LogisticsSiteKind(s)
 	default:
-		return fmt.Errorf("unsupported scan type for PlaceKind: %T", src)
+		return fmt.Errorf("unsupported scan type for LogisticsSiteKind: %T", src)
 	}
 	return nil
 }
 
-type NullPlaceKind struct {
-	PlaceKind PlaceKind
-	Valid     bool // Valid is true if PlaceKind is not NULL
+type NullLogisticsSiteKind struct {
+	LogisticsSiteKind LogisticsSiteKind
+	Valid             bool // Valid is true if LogisticsSiteKind is not NULL
 }
 
 // Scan implements the Scanner interface.
-func (ns *NullPlaceKind) Scan(value interface{}) error {
+func (ns *NullLogisticsSiteKind) Scan(value interface{}) error {
 	if value == nil {
-		ns.PlaceKind, ns.Valid = "", false
+		ns.LogisticsSiteKind, ns.Valid = "", false
 		return nil
 	}
 	ns.Valid = true
-	return ns.PlaceKind.Scan(value)
+	return ns.LogisticsSiteKind.Scan(value)
 }
 
 // Value implements the driver Valuer interface.
-func (ns NullPlaceKind) Value() (driver.Value, error) {
+func (ns NullLogisticsSiteKind) Value() (driver.Value, error) {
 	if !ns.Valid {
 		return nil, nil
 	}
-	return string(ns.PlaceKind), nil
+	return string(ns.LogisticsSiteKind), nil
 }
 
 type ApiClient struct {
@@ -124,11 +124,11 @@ type ApiKey struct {
 	LastUsedAt pgtype.Timestamptz
 }
 
-type Place struct {
+type LogisticsSite struct {
 	Code          string
 	Unlocode      pgtype.Text
 	Name          string
-	Kind          PlaceKind
+	Kind          LogisticsSiteKind
 	Latitude      float64
 	Longitude     float64
 	OwnerClientID pgtype.UUID

@@ -85,7 +85,7 @@ func TestDemoSeedPreservesEditedWarehouseAndRevokedKeys(t *testing.T) {
 	err = pool.QueryRow(t.Context(), `
 		SELECT code, name, owner_client_id::text, created_by::text, updated_by::text,
 			latitude, longitude, version, deactivated_at IS NULL AND deactivated_by IS NULL
-		FROM places WHERE kind = 'warehouse'
+		FROM logistics_sites WHERE kind = 'warehouse'
 	`).Scan(&code, &name, &owner, &creator, &updater, &latitude, &longitude, &version, &active)
 	require.NoError(t, err)
 	assert.Equal(t, "DEMO-WH01", code)
@@ -109,13 +109,13 @@ func TestDemoSeedPreservesEditedWarehouseAndRevokedKeys(t *testing.T) {
 	first["DemoViewer01"] = revoked
 
 	exec(t, pool, `
-		UPDATE places SET name = 'Renamed Demo Warehouse', latitude = -23.934, longitude = -46.345, version = 3,
+		UPDATE logistics_sites SET name = 'Renamed Demo Warehouse', latitude = -23.934, longitude = -46.345, version = 3,
 			updated_at = now() + interval '1 day', deactivated_at = now() + interval '2 days',
 			updated_by = (SELECT id FROM api_clients WHERE name = 'demo-fleet-admin'),
 			deactivated_by = (SELECT id FROM api_clients WHERE name = 'demo-admin')
 		WHERE code = 'DEMO-WH01'
 	`)
-	const warehouses = "SELECT to_jsonb(p)::text FROM places p WHERE kind = 'warehouse' ORDER BY code"
+	const warehouses = "SELECT to_jsonb(p)::text FROM logistics_sites p WHERE kind = 'warehouse' ORDER BY code"
 	edited := jsonRows(t, pool, warehouses)
 	require.Len(t, edited, 1, "warehouses before reseed")
 
@@ -143,18 +143,18 @@ func TestDemoSeedRejectsConflictingWarehouseOwner(t *testing.T) {
 			require.NoError(t, err)
 			if tt.hasWarehouse {
 				_, err := pool.Exec(t.Context(), `
-					INSERT INTO places (code, name, kind, latitude, longitude, owner_client_id, created_by, updated_by)
+					INSERT INTO logistics_sites (code, name, kind, latitude, longitude, owner_client_id, created_by, updated_by)
 					VALUES ('DEMO-WH01', 'Existing Warehouse', 'warehouse', 10, 20, $1, $1, $1)`, tt.clientID)
 				require.NoError(t, err)
 			}
-			const warehouses = "SELECT to_jsonb(p)::text FROM places p WHERE kind = 'warehouse' ORDER BY code"
+			const warehouses = "SELECT to_jsonb(p)::text FROM logistics_sites p WHERE kind = 'warehouse' ORDER BY code"
 			beforeWarehouses := jsonRows(t, pool, warehouses)
 			repo := database.NewAPIAccessRepository(pool)
 			before, err := repo.ClientByName(t.Context(), tt.clientName)
 			require.NoError(t, err)
 
 			err = testdb.ApplyDemoSeed(t, pool)
-			require.ErrorContains(t, err, "002_demo_places.sql: ERROR: cannot seed warehouse DEMO-WH01: expected demo-operator client")
+			require.ErrorContains(t, err, "002_demo_logistics_sites.sql: ERROR: cannot seed warehouse DEMO-WH01: expected demo-operator client")
 
 			after, err := repo.ClientByName(t.Context(), tt.clientName)
 			require.NoError(t, err)
@@ -170,11 +170,11 @@ func TestDemoSeedRejectsWarehouseCodeOwnedByAnotherOperator(t *testing.T) {
 	exec(t, pool, `INSERT INTO api_clients (id, name, role)
 		VALUES ('019af0d0-0000-7000-8000-000000000022', 'another-operator', 'operator')`)
 	exec(t, pool, `
-		INSERT INTO places (code, name, kind, latitude, longitude, owner_client_id, created_by, updated_by)
+		INSERT INTO logistics_sites (code, name, kind, latitude, longitude, owner_client_id, created_by, updated_by)
 		SELECT 'DEMO-WH01', 'Existing Warehouse', 'warehouse', 10, 20, id, id, id
 		FROM api_clients WHERE name = 'another-operator'
 	`)
-	const warehouse = "SELECT to_jsonb(p)::text FROM places p WHERE code = 'DEMO-WH01'"
+	const warehouse = "SELECT to_jsonb(p)::text FROM logistics_sites p WHERE code = 'DEMO-WH01'"
 	before := jsonRows(t, pool, warehouse)
 	require.Len(t, before, 1)
 
