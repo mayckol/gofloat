@@ -56,6 +56,51 @@ func (ns NullApiRole) Value() (driver.Value, error) {
 	return string(ns.ApiRole), nil
 }
 
+type PlaceKind string
+
+const (
+	PlaceKindSeaport   PlaceKind = "seaport"
+	PlaceKindAirport   PlaceKind = "airport"
+	PlaceKindTerminal  PlaceKind = "terminal"
+	PlaceKindWarehouse PlaceKind = "warehouse"
+	PlaceKindDepot     PlaceKind = "depot"
+)
+
+func (e *PlaceKind) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = PlaceKind(s)
+	case string:
+		*e = PlaceKind(s)
+	default:
+		return fmt.Errorf("unsupported scan type for PlaceKind: %T", src)
+	}
+	return nil
+}
+
+type NullPlaceKind struct {
+	PlaceKind PlaceKind
+	Valid     bool // Valid is true if PlaceKind is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullPlaceKind) Scan(value interface{}) error {
+	if value == nil {
+		ns.PlaceKind, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.PlaceKind.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullPlaceKind) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.PlaceKind), nil
+}
+
 type ApiClient struct {
 	ID         pgtype.UUID
 	Name       string
@@ -77,4 +122,21 @@ type ApiKey struct {
 	RevokedBy  pgtype.Text
 	UpdatedAt  pgtype.Timestamptz
 	LastUsedAt pgtype.Timestamptz
+}
+
+type Place struct {
+	Code          string
+	Unlocode      pgtype.Text
+	Name          string
+	Kind          PlaceKind
+	Latitude      float64
+	Longitude     float64
+	OwnerClientID pgtype.UUID
+	Version       int32
+	CreatedAt     pgtype.Timestamptz
+	UpdatedAt     pgtype.Timestamptz
+	CreatedBy     pgtype.UUID
+	UpdatedBy     pgtype.UUID
+	DeactivatedAt pgtype.Timestamptz
+	DeactivatedBy pgtype.UUID
 }
