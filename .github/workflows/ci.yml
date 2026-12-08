@@ -86,23 +86,32 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - name: Build the image and start the stack
-        run: make docker-run
+      - name: Check smoke script expiry boundaries
+        run: bash test/e2e/smoke_test.sh
       - name: Smoke tests on fresh and retained PostgreSQL volumes
         shell: bash
         run: |
           smoke_log="$RUNNER_TEMP/compose-smoke.log"
+          compose_step() {
+            local label=$1 target=$2 status=0
+            make "$target" || status=$?
+            printf '%s exit status: %s\n' "$label" "$status"
+            return "$status"
+          }
           for volume in fresh-volume retained-volume; do
             echo "::group::Smoke tests ($volume)"
             if [[ $volume == retained-volume ]]; then
-              make docker-down
-              make docker-run
+              compose_step "Stop after fresh-volume smoke" docker-down
             fi
+            compose_step "Start stack ($volume)" docker-run
 
             pipeline_status=(0 0 0)
             bash test/e2e/smoke.sh 2>&1 | sed -E "$REDACT_API_KEYS" | tee "$smoke_log" \
               || pipeline_status=("${PIPESTATUS[@]}")
             printf 'Smoke tests (%s) exit status: %s\n' "$volume" "${pipeline_status[0]}"
+            if ! grep -q '^   GET /api/v1/places/BRSSZ:' "$smoke_log"; then
+              echo "   GET /api/v1/places/BRSSZ: unreached"
+            fi
             if ! grep -q '^   demo admin key expires_at:' "$smoke_log"; then
               echo "   demo admin key expires_at: unreached (expired: unreached)"
               echo "   demo admin key ping: unreached"
@@ -121,6 +130,7 @@ jobs:
                 echo "Retained demo key expiry: got $expiry, want $fresh_expiry"
                 exit 1
               }
+              printf 'Retained demo key expiry matches fresh-volume expiry: %s\n' "$expiry"
             fi
           done
       # TC-23: the database make targets work with no migrate or psql on the runner, and deps-up and
@@ -153,4 +163,8 @@ jobs:
         run: docker compose logs 2>&1 | sed -E "$REDACT_API_KEYS"
       - name: Stop the stack
         if: always()
-        run: make docker-down
+        run: |
+          status=0
+          make docker-down || status=$?
+          printf 'Final stack shutdown exit status: %s\n' "$status"
+          exit "$status"
