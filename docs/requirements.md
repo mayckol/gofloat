@@ -75,7 +75,7 @@ Functional (FR) and non-functional (NFR) requirements of the logistics API. Each
 | FR-24 | Input is validated against the rules below; malformed JSON or unknown fields → `400`, rule violations or a value of the wrong JSON type → `422` with a per-field error list. | Challenge | Bad data reaches the database |
 | FR-25 | Every response is JSON: resources as objects, lists as `{data, next_cursor}`, errors as `application/problem+json` with a stable `code`. Errors from nginx use the same format. | Challenge, A2 | Clients can't parse errors reliably |
 | FR-26 | Versioned resources (vessel, cargo) return an `ETag`; writes require `If-Match` (`428` if missing, `412` if stale), except `PUT /vessels/{id}/location`, where it is optional and checked only when sent (Q24). | Q13 | Lost updates between concurrent clients |
-| FR-27 | A POST with an `Idempotency-Key` is executed at most once per client, path and key for 24 h; retries get the stored response; the same key with a different body is `422`; a retry while the first is still running is `409`. | Q16 | Retries create duplicate cargo |
+| FR-27 | `POST /cargoes` and `POST /cargoes/{id}/tracking` with an `Idempotency-Key` run at most once per client, path and key for 24 h; retries get the stored response; the same key with a different body is `422`; a retry while the first is still running is `409`. The client generates one key per intended operation and reuses it, with the same body, on every retry. Other routes ignore the header: vessel and place creation rely on their unique fields (`409`), status changes and cancellation on `If-Match` and the transition checks (Q16). | Q16 | A retry after a lost response books a second cargo or adds a permanent duplicate tracking entry |
 | FR-28 | Lists use cursor pagination: `limit` 1–100 (default 20) and an opaque `cursor`. | Q11 | Unbounded responses; slow pages |
 | FR-29 | The API is documented in OpenAPI 3.1 and served with Swagger UI at `/docs`. | Q11, Challenge | Evaluators and clients can't discover the API |
 | FR-30 | `/livez` reports the process is up; `/readyz` reports whether its dependencies are reachable and turns `503` during shutdown. | Q14 | Traffic goes to an instance that can't serve it |
@@ -101,7 +101,7 @@ Functional (FR) and non-functional (NFR) requirements of the logistics API. Each
 | `tracking.visibility` | Optional, `internal` or `customer`. An entry written by the cargo's owner is always `customer`; one written by a platform system defaults to `internal` (Q34) |
 | `tracking.note` | Optional, ≤ 500 characters; required (1–500) on a correction |
 | `corrects_id` | UUID of a `manual` tracking entry of the same cargo (or a position of the same vessel) not already corrected; else `422` / `409` |
-| `Idempotency-Key` | Optional, 1–255 printable ASCII characters |
+| `Idempotency-Key` | Optional, 1–255 printable ASCII characters; read only on `POST /cargoes` and `POST /cargoes/{id}/tracking`, ignored elsewhere |
 | `If-Match` | A quoted version, e.g. `"3"` |
 | `X-API-Key` | `gf_` + `live` or `test` + `_` + 12 base62 `key_id` + `_` + 43 base62 secret + 6 base62 CRC32 checksum; anything else, or a wrong checksum, is `401` without any lookup |
 | `limit` | Integer 1–100 |

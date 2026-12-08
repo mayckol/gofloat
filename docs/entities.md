@@ -251,7 +251,7 @@ pending ──► in_transit ──► delivered
 
 ## IdempotencyKey
 
-**Purpose:** lets a client retry a POST without creating a duplicate (Q16).
+**Purpose:** lets a client retry `POST /cargoes` or `POST /cargoes/{id}/tracking` without creating a duplicate (Q16). No other route writes here.
 
 | Field | Type | Rules |
 |---|---|---|

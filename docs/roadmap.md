@@ -210,7 +210,7 @@ Each wave includes: migration (with `down`), sqlc queries, repository (integrati
 
 ### Wave 2.4: Idempotency (Postgres) + worker
 - [ ] Migration: `idempotency_keys` (client_id FK, method, path, key, request_hash, response_status, response_headers, response_body, created_at, expires_at); index `(expires_at)` for the cleanup job; UNIQUE `(client_id, method, path, key)`: the client, not the key, so retries survive a key rotation. `path` is the real request path (`/api/v1/cargoes/<id>/tracking`), never the route pattern. `request_hash` is SHA-256 of the raw body, so any byte change (whitespace included) counts as a different body
-- [ ] Applies to every POST (vessel, place, cargo, tracking). The header is optional; without it there is no idempotency. The **service** runs the flow inside its `WithTx`:
+- [ ] Applies only to `POST /cargoes` and `POST /cargoes/{id}/tracking` (Q16); every other route ignores the header (vessel and place creation rely on their unique fields, status changes and cancellation on `If-Match` and the transition checks). The client generates one key per intended operation and reuses it with the same body on every retry. The header is optional; without it there is no idempotency. The **service** runs the flow inside its `WithTx`:
   1. `SET LOCAL lock_timeout = '2s'` (below the request timeout)
   2. First statement: claim the key with `INSERT … ON CONFLICT … DO UPDATE … WHERE expires_at < now()`, so an expired row counts as absent and the request runs as new
   3. A concurrent duplicate waits on the unique index; past 2 s it gets `409 idempotency.in_progress` + `Retry-After`
@@ -220,7 +220,7 @@ Each wave includes: migration (with `down`), sqlc queries, repository (integrati
 - [ ] `worker` service added to compose with a job that deletes expired rows (space only; correctness does not depend on it)
 - [ ] Worker pool sized on its own: compose sets the worker's `DB_MAX_CONNS` to 5 (`HTTP_MAX_IN_FLIGHT` does not apply to it), so 2 api replicas × 20 + worker replicas × 5 stays under Postgres's `max_connections` of 100. A standby relay also holds one pinned connection; count it
 
-**Done when:** 10 parallel POSTs with the same key through nginx create exactly one cargo, and every response is either that cargo or a 409; killing the API mid-request leaves no key behind; a key used after expiry runs again, and its retry replays the new response.
+**Done when:** 10 parallel POSTs with the same key through nginx create exactly one cargo, and every response is either that cargo or a 409; two identical cargo bodies with different keys create two cargoes; a tracking POST retried with its key adds one entry; `POST /vessels` with an `Idempotency-Key` ignores it; killing the API mid-request leaves no key behind; a key used after expiry runs again, and its retry replays the new response.
 
 ### Wave 2.5: Events (relay → Kafka → consumer)
 - [ ] Kafka (KRaft) added to compose and `deps-up`; topic `cargo.status_changed` created at worker startup with 6 partitions (`KAFKA_TOPIC_PARTITIONS`, default 6), fixed from the start: adding partitions later moves cargo ids to other partitions and breaks per-cargo order during the move; consumer replicas beyond the partition count sit idle; `cargo_events` migration (event_id UNIQUE, cargo_id, old_status, new_status, occurred_at, received_at)

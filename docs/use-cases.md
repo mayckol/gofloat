@@ -24,17 +24,17 @@ All paths are under `/api/v1`.
 - **Actor:** `fleet_admin` or `admin`
 - **Permission:** `vessels:write`
 - **Goal:** add a ship that can carry cargo
-- **Requirements:** FR-01, FR-05, FR-24, FR-27
+- **Requirements:** FR-01, FR-05, FR-24
 - **Preconditions:** none
 
 **Main flow**
-1. Client sends `POST /vessels` with `name`, `capacity_tonnes` and optionally `location` (optionally `Idempotency-Key`).
+1. Client sends `POST /vessels` with `name`, `capacity_tonnes` and optionally `location`.
 2. The system validates the input.
 3. In one transaction, the system creates the vessel (version 1) and, if a location was given, its first position. A location sent with only a place code takes the place's coordinates.
 4. The system returns `201` with the vessel, `Location: /api/v1/vessels/{id}` and `ETag: "1"`.
 
 **Alternate flows**
-- 1a. Same `Idempotency-Key` and same body as an earlier success → the stored `201` response is returned; nothing new is created.
+- 1a. Retry after a lost response → the name is now taken, so the retry gets `409 vessel.name_taken` and nothing new is created; the client finds the vessel with `GET /vessels`. No `Idempotency-Key` here (Q16).
 
 **Errors**
 
@@ -43,8 +43,6 @@ All paths are under `/api/v1`.
 | A field breaks a validation rule (e.g. capacity ≤ 0, only latitude given) | `422` with per-field errors |
 | Unknown place code | `422` `location.place_not_found` |
 | Name already used, ignoring case | `409` `vessel.name_taken` |
-| Same `Idempotency-Key`, different body | `422` `idempotency.key_reused` |
-| Same `Idempotency-Key` while the first request is still running (over 2 s) | `409` `idempotency.in_progress` + `Retry-After` |
 
 **Postconditions:** the vessel exists; its position log has one row if a location was given.
 
@@ -150,7 +148,7 @@ All paths are under `/api/v1`.
 5. The system returns `201` with the cargo, `Location` and `ETag: "1"`.
 
 **Alternate flows**
-- 1a. Idempotent retry → as in UC-01 (alternate 1a and the idempotency errors).
+- 1a. Retry with the same `Idempotency-Key` → as in UC-09.
 - 3a. Two creates race for the last capacity of a vessel → the vessel lock serialises them; the second sees the first's weight and may fail with `422`.
 
 **Errors**
@@ -253,7 +251,7 @@ All paths are under `/api/v1`.
 | Missing location | `422` |
 | Unknown place code | `422` `location.place_not_found` |
 | Cargo is `delivered` or `cancelled` | `409` `tracking.cargo_closed` |
-| Idempotency errors | as in UC-01 |
+| Idempotency errors | as in UC-09 |
 
 **Postconditions:** the history has one more entry; no earlier entry changed.
 
@@ -289,12 +287,12 @@ All paths are under `/api/v1`.
 
 - **Actor:** any API role allowed to make the original POST
 - **Permission:** the original route's permission, checked again on every retry
-- **Goal:** retry a POST after a timeout or network error without creating a duplicate
+- **Goal:** retry `POST /cargoes` or `POST /cargoes/{id}/tracking` after a timeout or network error without creating a duplicate (other routes ignore the key, Q16)
 - **Requirements:** FR-27
-- **Preconditions:** the first attempt was sent with an `Idempotency-Key`
+- **Preconditions:** the first attempt was sent with an `Idempotency-Key` that the client generated for this one operation
 
 **Main flow**
-1. Client sends the same POST with the same key and the same body.
+1. Client sends the same POST with the same key and the same body. The key names the operation, not the content: a second, identical cargo is a new operation with a new key and is created normally.
 2. The system finds the key for this client and path, with the same body hash, not expired.
 3. The system returns the stored response (status, `Location`, `ETag`, body) without running the operation again.
 
@@ -406,7 +404,7 @@ All paths are under `/api/v1`.
 - **Preconditions:** none
 
 **Main flow**
-1. Client sends `POST /places` with `code`, `name`, `kind`, `latitude`, `longitude` and optionally `unlocode` and `owner_client_id` (optionally `Idempotency-Key`).
+1. Client sends `POST /places` with `code`, `name`, `kind`, `latitude`, `longitude` and optionally `unlocode` and `owner_client_id`. A retry after a lost response gets `409 place.code_taken` (no `Idempotency-Key`, Q16).
 2. The system validates the input and creates the place (version 1).
 3. The system returns `201` with the place, `Location: /api/v1/places/{code}` and `ETag: "1"`.
 
