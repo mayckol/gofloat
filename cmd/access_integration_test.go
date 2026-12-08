@@ -30,10 +30,13 @@ func TestClientCreateAndDisableOnTheBinary(t *testing.T) {
 	pool, databaseURL := testdb.New(t)
 	env := accessEnv(t, databaseURL)
 	repo := database.NewAPIAccessRepository(pool)
+	clientCountBeforeCreate := countRows(t, pool, "api_clients")
 
 	stdout, stderr, exitCode := runCLI(t, env, "client", "create", "--name", "acme", "--role", "fleet_admin")
 
 	require.Equal(t, 0, exitCode, "stderr: %s", stderr)
+	clientCountAfterCreate := countRows(t, pool, "api_clients")
+	require.Equal(t, clientCountBeforeCreate+1, clientCountAfterCreate, "creating acme must add exactly one client")
 	acme, err := repo.ClientByName(t.Context(), "acme")
 	require.NoError(t, err)
 	assert.Equal(t, "fleet_admin", acme.Role)
@@ -57,7 +60,7 @@ func TestClientCreateAndDisableOnTheBinary(t *testing.T) {
 			assert.Equal(t, 1, exitCode)
 			assert.Empty(t, stdout)
 			assert.Equal(t, "error", testbin.OneJSONLine(t, stderr)["level"])
-			assert.Equal(t, 1, countRows(t, pool, "api_clients"), "nothing may be written")
+			assert.Equal(t, clientCountAfterCreate, countRows(t, pool, "api_clients"), "a refused create must leave the client count unchanged")
 			stored, err := repo.ClientByName(t.Context(), "acme")
 			require.NoError(t, err)
 			assert.Equal(t, acme, stored, "the existing client must not change")
