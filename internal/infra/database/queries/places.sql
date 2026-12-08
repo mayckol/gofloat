@@ -4,6 +4,12 @@ WHERE code = sqlc.arg(code)
   AND (sqlc.arg(internal_read)::boolean OR owner_client_id IS NULL OR owner_client_id = sqlc.arg(client_id))
   AND (sqlc.arg(include_inactive)::boolean OR deactivated_at IS NULL);
 
+-- name: LockVisiblePlace :one
+SELECT * FROM places
+WHERE code = sqlc.arg(code)
+  AND (sqlc.arg(internal_read)::boolean OR owner_client_id IS NULL OR owner_client_id = sqlc.arg(client_id))
+FOR SHARE;
+
 -- name: ListAllPlaces :many
 SELECT * FROM places
 WHERE code > sqlc.arg(after_code)
