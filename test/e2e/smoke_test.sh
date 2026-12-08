@@ -3,9 +3,9 @@
 source "$(dirname "${BASH_SOURCE[0]}")/smoke.sh"
 
 psql_value() {
-  local flags=$before
+  local flags=$fixture_state_before
   if (( requests > 0 )); then
-    flags=$after
+    flags=$fixture_state_after
   fi
   printf '2027-03-01 12:30:00|%s\n' "$flags"
 }
@@ -28,7 +28,7 @@ req() {
     '{type: "about:blank", title: $title, status: $status, detail: $detail, code: $code, request_id: "smoke-test"}' > "$WORK/resp.b"
 }
 
-while IFS=' ' read -r name before after first retry expected; do
+while IFS=' ' read -r name fixture_state_before fixture_state_after first retry expected; do
   requests=0
   if [[ $expected == reject ]]; then
     if output=$(tc11_demo_admin_key 2>&1); then
