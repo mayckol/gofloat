@@ -39,6 +39,7 @@ func NewTxManager(pool *pgxpool.Pool) *PostgresTxManager {
 }
 
 // WithTx implements TxManager. A commit error, such as a deferred constraint, comes back translated.
+// A callback must return any error from a nested write so the outer transaction rolls back its changes.
 func (m *PostgresTxManager) WithTx(ctx context.Context, fn func(ctx context.Context) error) error {
 	if _, inTx := ctx.Value(txKey{}).(pgx.Tx); inTx {
 		return fn(ctx)
