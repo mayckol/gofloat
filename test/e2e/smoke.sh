@@ -2,7 +2,6 @@
 # End-to-end smoke test of the compose stack: nginx in front of api-1 and api-2.
 #
 # Start the stack first with `make docker-run`, then run `bash test/e2e/smoke.sh`.
-# Set SMOKE_VOLUME=retained-volume when rerunning with an existing PostgreSQL volume.
 # TC-22 checks the start order (migrate, then seed, then the APIs), so start from a stopped stack
 # (`make docker-down` first): a second `make docker-run` on a running stack re-runs the one-shots after the APIs.
 # It needs only curl, jq and docker compose, and takes about 3 minutes.
@@ -483,17 +482,11 @@ tc11_smoke_key_served() {
 
 tc14_places_catalog() {
   check "TC-14 (Places) the smoke admin key can read BRSSZ through nginx"
-  local place path=/api/v1/places/BRSSZ expected='["BRSSZ","Santos",true]'
-  if [[ ${SMOKE_VOLUME:-fresh-volume} == retained-volume ]]; then
-    path+='?include_inactive=true'
-    expected=$(psql_value "SELECT json_build_array(code, name, deactivated_at IS NULL)
-                           FROM places WHERE code = 'BRSSZ'" | jq -c .)
-    [[ -n $expected ]] || fail "persisted place BRSSZ" "no row" "one catalog row"
-  fi
-  req GET "$path" -H "X-API-Key: $smoke_key"
+  local place
+  req GET /api/v1/places/BRSSZ -H "X-API-Key: $smoke_key"
   expect_eq "GET /api/v1/places/BRSSZ status" "$STATUS" 200
   place=$(jq -ec 'select(has("deactivated_at")) | [.code, .name, .deactivated_at == null]' "$WORK/resp.b")
-  expect_eq "place code, name and active state" "$place" "$expected"
+  expect_eq "place code, name and active state" "$place" '["BRSSZ","Santos",true]'
   echo "   GET /api/v1/places/BRSSZ: $STATUS $place"
 }
 
