@@ -267,7 +267,40 @@ func TestPlacesConditionalWritesRejectMissingStaleAndUnknownVersions(t *testing.
 	}
 }
 
-func TestPlacesPatchRejectsAKeyThatExpiresWhileWaitingForTheRow(t *testing.T) {
+func TestPlacesWritesRecheckAuthenticationAfterDatabaseWaits(t *testing.T) {
+	for _, tt := range []struct {
+		name, method, path, body, lockSQL string
+		revoke                            bool
+	}{
+		{
+			name: "patch expires while waiting for the row", method: http.MethodPatch, path: placesPath + "/BRSSZ",
+			body:    `{"name":"Expired edit"}`,
+			lockSQL: "SELECT pg_backend_pid() FROM places WHERE code = 'BRSSZ' FOR UPDATE",
+		},
+		{
+			name: "patch is revoked while waiting for the row", method: http.MethodPatch, path: placesPath + "/BRSSZ",
+			body: `{"name":"Revoked edit"}`, revoke: true,
+			lockSQL: "SELECT pg_backend_pid() FROM places WHERE code = 'BRSSZ' FOR UPDATE",
+		},
+		{
+			name: "rename expires while waiting for an active name", method: http.MethodPatch, path: placesPath + "/BRSSZ",
+			body:    `{"name":"Rotterdam"}`,
+			lockSQL: "UPDATE places SET name = 'Released name' WHERE code = 'NLRTM' RETURNING pg_backend_pid()",
+		},
+		{
+			name: "create expires during insert", method: http.MethodPost, path: placesPath,
+			body:    `{"code":"ZZABC","name":"Expired create","kind":"terminal","latitude":5,"longitude":-10}`,
+			lockSQL: "SELECT pg_backend_pid() FROM api_clients WHERE name = 'catalog-admin' FOR UPDATE",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			checkPlacesWriteAfterDatabaseWait(t, tt.method, tt.path, tt.body, tt.lockSQL, tt.revoke)
+		})
+	}
+}
+
+func checkPlacesWriteAfterDatabaseWait(t *testing.T, method, path, body, lockSQL string, revoke bool) {
+	t.Helper()
 	pool, _ := testdb.New(t)
 	ctx := t.Context()
 	repo := database.NewAPIAccessRepository(pool)
@@ -281,8 +314,8 @@ func TestPlacesPatchRejectsAKeyThatExpiresWhileWaitingForTheRow(t *testing.T) {
 	clock.Store(expiry.Add(-time.Nanosecond).UnixNano())
 	now := func() time.Time { return time.Unix(0, clock.Load()) }
 	tx := database.NewTxManager(pool)
-	places := service.NewPlaces(database.NewPlacesRepository(pool), tx, now)
-	snapshot := dbAuthSnapshot(t, repo, time.Minute, 2*time.Minute)
+	snapshot := dbAuthSnapshot(t, repo, dbAuthInterval, time.Minute)
+	places := service.NewPlaces(database.NewPlacesRepository(pool), tx, snapshot, now)
 	server := httptest.NewServer(webserver.New(dbAuthOptions(snapshot, now, webserver.PlacesRoutes(places))).Handler())
 	t.Cleanup(server.Close)
 	api := placesAPI{server: server, pool: pool, callers: map[string]placesCaller{
@@ -291,41 +324,53 @@ func TestPlacesPatchRejectsAKeyThatExpiresWhileWaitingForTheRow(t *testing.T) {
 	}}
 
 	const code = "BRSSZ"
-	path := placesPath + "/" + code
+	detail := placesPath + "/" + code
 	before := api.storedRow(t, code)
-	get := api.request(t, "reader", http.MethodGet, path, "", "")
-	require.Equal(t, 200, get.status)
-	tag := get.header.Get("ETag")
-	require.Equal(t, `"1"`, tag)
+	keysBefore := api.catalogKeys(t)
+	tag := ""
+	if method == http.MethodPatch {
+		tag = `"1"`
+	}
 
 	lock, err := pool.Begin(ctx)
 	require.NoError(t, err)
 	defer func() { _ = lock.Rollback(ctx) }()
 	var pid int
-	require.NoError(t, lock.QueryRow(ctx, "SELECT pg_backend_pid() FROM places WHERE code = $1 FOR UPDATE", code).Scan(&pid))
+	require.NoError(t, lock.QueryRow(ctx, lockSQL).Scan(&pid))
 	reply := make(chan placesReply, 1)
 	go func() {
-		reply <- api.request(t, "expiring", http.MethodPatch, path, tag, `{"name":"Expired edit"}`)
+		reply <- api.request(t, "expiring", method, path, tag, body)
 	}()
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		var blocked bool
 		err := pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1::int = ANY (pg_blocking_pids(pid)))", pid).Scan(&blocked)
 		if assert.NoError(c, err) {
-			assert.True(c, blocked, "PATCH has acquired authentication but is waiting for the place row")
+			assert.True(c, blocked, "the admitted write is waiting for the database lock")
 		}
 	}, 5*time.Second, 10*time.Millisecond)
-	clock.Store(expiry.UnixNano())
+	if revoke {
+		_, _, err := repo.RevokeKey(ctx, row.KeyID, "test")
+		require.NoError(t, err)
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			_, found, err := snapshot.Lookup(row.KeyID)
+			assert.NoError(c, err)
+			assert.False(c, found, "the serving snapshot still has the revoked key")
+		}, 5*time.Second, 10*time.Millisecond)
+	} else {
+		clock.Store(expiry.UnixNano())
+	}
 	require.NoError(t, lock.Commit(ctx))
 	select {
 	case response := <-reply:
 		placesProblem(t, response, 401, "auth.unauthenticated")
 	case <-time.After(10 * time.Second):
-		t.Fatal("PATCH did not finish after the row lock was released")
+		t.Fatal("write did not finish after the lock was released")
 	}
 	assert.Equal(t, before, api.storedRow(t, code))
-	after := api.request(t, "reader", http.MethodGet, path, "", "")
+	assert.Equal(t, keysBefore, api.catalogKeys(t))
+	after := api.request(t, "reader", http.MethodGet, detail, "", "")
 	require.Equal(t, 200, after.status)
-	assert.Equal(t, tag, after.header.Get("ETag"))
+	assert.Equal(t, `"1"`, after.header.Get("ETag"))
 }
 
 func TestPlacesCompetingPatchesCommitOneChangeAndCanRetryWithTheNewTag(t *testing.T) {
@@ -394,7 +439,7 @@ func newPlacesAPI(t *testing.T, seedDemo bool) placesAPI {
 		}
 	}
 	snapshot := dbAuthSnapshot(t, repo, time.Minute, 2*time.Minute)
-	places := service.NewPlaces(database.NewPlacesRepository(pool), database.NewTxManager(pool), time.Now)
+	places := service.NewPlaces(database.NewPlacesRepository(pool), database.NewTxManager(pool), snapshot, time.Now)
 	server := httptest.NewServer(webserver.New(dbAuthOptions(snapshot, time.Now, webserver.PlacesRoutes(places))).Handler())
 	t.Cleanup(server.Close)
 	return placesAPI{server: server, pool: pool, callers: callers}

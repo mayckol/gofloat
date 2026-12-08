@@ -88,7 +88,7 @@ func runAPI() {
 	readiness := &webserver.Readiness{}
 	readiness.Register("postgres", database.PingCheck(pool))
 	readiness.Register("auth_keys", keys.ReadyCheck)
-	places := service.NewPlaces(database.NewPlacesRepository(pool), database.NewTxManager(pool), time.Now)
+	places := service.NewPlaces(database.NewPlacesRepository(pool), database.NewTxManager(pool), keys, time.Now)
 	lc.AddServer(webserver.New(webserver.Options{
 		Listener:       listener,
 		Readiness:      readiness,

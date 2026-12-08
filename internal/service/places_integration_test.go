@@ -5,6 +5,7 @@ package service_test
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,7 +21,7 @@ import (
 func TestCatalogReadsRejectPrincipalsWithoutPlacesRead(t *testing.T) {
 	pool, _ := testdb.New(t)
 	ctx := t.Context()
-	places := service.NewPlaces(database.NewPlacesRepository(pool), database.NewTxManager(pool), time.Now)
+	places := service.NewPlaces(database.NewPlacesRepository(pool), database.NewTxManager(pool), nil, time.Now)
 	access := service.NewAPIAccess(database.NewAPIAccessRepository(pool))
 	viewer := placePrincipal(t, access, "catalog-viewer", entity.RoleViewer)
 	admin := placePrincipal(t, access, "catalog-admin", entity.RoleAdmin)
@@ -68,7 +69,7 @@ func TestLookupActivePlaceUsesVisibilityBeforeActivity(t *testing.T) {
 	pool, _ := testdb.New(t)
 	ctx := t.Context()
 	tx := database.NewTxManager(pool)
-	places := service.NewPlaces(database.NewPlacesRepository(pool), tx, time.Now)
+	places := service.NewPlaces(database.NewPlacesRepository(pool), tx, nil, time.Now)
 	access := service.NewAPIAccess(database.NewAPIAccessRepository(pool))
 	admin := placePrincipal(t, access, "catalog-admin", entity.RoleFleetAdmin)
 	owner := placePrincipal(t, access, "warehouse-owner", entity.RoleViewer)
@@ -145,7 +146,7 @@ func TestLookupActivePlaceUsesVisibilityBeforeActivity(t *testing.T) {
 func TestLookupActiveForWriteSerializesWithDeactivation(t *testing.T) {
 	pool, _ := testdb.New(t)
 	tx := database.NewTxManager(pool)
-	places := service.NewPlaces(database.NewPlacesRepository(pool), tx, time.Now)
+	places := service.NewPlaces(database.NewPlacesRepository(pool), tx, nil, time.Now)
 	access := service.NewAPIAccess(database.NewAPIAccessRepository(pool))
 	admin := placePrincipal(t, access, "catalog-admin", entity.RoleAdmin)
 	viewer := placePrincipal(t, access, "catalog-viewer", entity.RoleViewer)
@@ -215,10 +216,80 @@ func TestLookupActiveForWriteSerializesWithDeactivation(t *testing.T) {
 	}
 }
 
+func TestLookupActiveForWriteReturnsNoCoordinatesWhenTheKeyExpiresDuringAnEdit(t *testing.T) {
+	pool, _ := testdb.New(t)
+	ctx := t.Context()
+	tx := database.NewTxManager(pool)
+	var clock atomic.Int64
+	expiry := time.Date(2027, time.March, 1, 12, 0, 0, 0, time.UTC)
+	clock.Store(expiry.Add(-time.Nanosecond).UnixNano())
+	places := service.NewPlaces(database.NewPlacesRepository(pool), tx, nil, func() time.Time {
+		return time.Unix(0, clock.Load())
+	})
+	access := service.NewAPIAccess(database.NewAPIAccessRepository(pool))
+	admin := placePrincipal(t, access, "catalog-admin", entity.RoleAdmin)
+	owner := placePrincipal(t, access, "warehouse-owner", entity.RoleViewer)
+	owner.CredentialExpiresAt = expiry
+	place, err := places.Create(ctx, admin, entity.NewPlace{
+		Code: "WH-OWN", Name: "Owner warehouse", Kind: entity.PlaceKindWarehouse,
+		Latitude: -12.345678, Longitude: 78.123456, OwnerClientID: &owner.ID,
+	})
+	require.NoError(t, err)
+
+	pending := make(chan error, 1)
+	var resolved entity.Place
+	err = tx.WithTx(ctx, func(ctx context.Context) error {
+		var pid int
+		require.NoError(t, database.QuerierFrom(ctx, pool).QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pid))
+		latitude := 22.25
+		_, err := places.Patch(ctx, admin, place.Code, place.Version, entity.PlacePatch{Latitude: &latitude})
+		require.NoError(t, err)
+		go func() {
+			pending <- tx.WithTx(t.Context(), func(ctx context.Context) error {
+				var err error
+				resolved, err = places.LookupActiveForWrite(ctx, owner, place.Code)
+				return err
+			})
+		}()
+		waitUntilBlockedBy(t, pool, pid, pending)
+		clock.Store(expiry.UnixNano())
+		return nil
+	})
+	require.NoError(t, err)
+	select {
+	case err = <-pending:
+		require.ErrorIs(t, err, apperr.ErrUnauthenticated)
+		require.Equal(t, entity.Place{}, resolved)
+	case <-time.After(10 * time.Second):
+		t.Fatal("lookup did not finish after the edit committed")
+	}
+	stored, err := places.Get(ctx, admin, place.Code, false)
+	require.NoError(t, err)
+	require.Equal(t, 22.25, stored.Latitude)
+}
+
+func TestCreatePlaceChecksExpiryBeforeAttemptingTheInsert(t *testing.T) {
+	pool, _ := testdb.New(t)
+	ctx := t.Context()
+	expiry := time.Date(2027, time.March, 1, 12, 0, 0, 0, time.UTC)
+	places := service.NewPlaces(database.NewPlacesRepository(pool), database.NewTxManager(pool), nil, func() time.Time {
+		return expiry
+	})
+	access := service.NewAPIAccess(database.NewAPIAccessRepository(pool))
+	admin := placePrincipal(t, access, "catalog-admin", entity.RoleAdmin)
+	admin.CredentialExpiresAt = expiry
+	// BRSSZ already exists. The expired credential should receive 401 before the insert can detect a conflict.
+	place, err := places.Create(ctx, admin, entity.NewPlace{
+		Code: "BRSSZ", Name: "Duplicate code", Kind: entity.PlaceKindSeaport,
+	})
+	require.ErrorIs(t, err, apperr.ErrUnauthenticated)
+	require.Equal(t, entity.Place{}, place)
+}
+
 func TestListPlacesFiltersEveryPageForTheCurrentReader(t *testing.T) {
 	pool, _ := testdb.New(t)
 	ctx := t.Context()
-	places := service.NewPlaces(database.NewPlacesRepository(pool), database.NewTxManager(pool), time.Now)
+	places := service.NewPlaces(database.NewPlacesRepository(pool), database.NewTxManager(pool), nil, time.Now)
 	access := service.NewAPIAccess(database.NewAPIAccessRepository(pool))
 	admin := placePrincipal(t, access, "places-admin", entity.RoleAdmin)
 	a := placePrincipal(t, access, "places-a", entity.RoleViewer)
@@ -284,7 +355,7 @@ func TestPlaceConditionalWritesUseTheCurrentVersion(t *testing.T) {
 	pool, _ := testdb.New(t)
 	ctx := t.Context()
 	tx := database.NewTxManager(pool)
-	places := service.NewPlaces(database.NewPlacesRepository(pool), tx, time.Now)
+	places := service.NewPlaces(database.NewPlacesRepository(pool), tx, nil, time.Now)
 	access := service.NewAPIAccess(database.NewAPIAccessRepository(pool))
 	a := placePrincipal(t, access, "first-catalog-editor", entity.RoleAdmin)
 	b := placePrincipal(t, access, "second-catalog-editor", entity.RoleFleetAdmin)

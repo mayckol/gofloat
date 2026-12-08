@@ -129,16 +129,26 @@ func TestDemoSeedPreservesEditedWarehouseAndRevokedKeys(t *testing.T) {
 func TestDemoSeedRejectsConflictingWarehouseOwner(t *testing.T) {
 	for _, tt := range []struct {
 		name, clientID, clientName, role string
+		hasWarehouse                     bool
 	}{
-		{"reserved ID only", demoOperatorID, "another-operator", "operator"},
-		{"reserved name only", "019af0d0-0000-7000-8000-000000000022", "demo-operator", "operator"},
-		{"reserved ID and name with wrong role", demoOperatorID, "demo-operator", "viewer"},
+		{"reserved ID only", demoOperatorID, "another-operator", "operator", false},
+		{"reserved ID owns existing warehouse", demoOperatorID, "another-operator", "operator", true},
+		{"reserved name only", "019af0d0-0000-7000-8000-000000000022", "demo-operator", "operator", false},
+		{"reserved ID and name with wrong role", demoOperatorID, "demo-operator", "viewer", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			pool, _ := testdb.New(t)
 			_, err := pool.Exec(t.Context(), "INSERT INTO api_clients (id, name, role) VALUES ($1, $2, $3)",
 				tt.clientID, tt.clientName, tt.role)
 			require.NoError(t, err)
+			if tt.hasWarehouse {
+				_, err := pool.Exec(t.Context(), `
+					INSERT INTO places (code, name, kind, latitude, longitude, owner_client_id, created_by, updated_by)
+					VALUES ('DEMO-WH01', 'Existing Warehouse', 'warehouse', 10, 20, $1, $1, $1)`, tt.clientID)
+				require.NoError(t, err)
+			}
+			const warehouses = "SELECT to_jsonb(p)::text FROM places p WHERE kind = 'warehouse' ORDER BY code"
+			beforeWarehouses := jsonRows(t, pool, warehouses)
 			repo := database.NewAPIAccessRepository(pool)
 			before, err := repo.ClientByName(t.Context(), tt.clientName)
 			require.NoError(t, err)
@@ -149,7 +159,7 @@ func TestDemoSeedRejectsConflictingWarehouseOwner(t *testing.T) {
 			after, err := repo.ClientByName(t.Context(), tt.clientName)
 			require.NoError(t, err)
 			assert.Equal(t, before, after, "seed changed the conflicting client")
-			assert.Empty(t, jsonRows(t, pool, "SELECT code FROM places WHERE kind = 'warehouse'"))
+			assert.Equal(t, beforeWarehouses, jsonRows(t, pool, warehouses), "seed changed the warehouses")
 			assert.Empty(t, jsonRows(t, pool, "SELECT key_id FROM api_keys WHERE key_id = 'DemoOperator'"))
 		})
 	}

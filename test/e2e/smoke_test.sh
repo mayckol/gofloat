@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Exercise the demo-key check with a controlled database clock and ping responses.
+# Exercise the demo-key and catalog checks with controlled database and HTTP responses.
 source "$(dirname "${BASH_SOURCE[0]}")/smoke.sh"
 
 psql_value() {
@@ -11,12 +11,9 @@ psql_value() {
 }
 
 req() {
-  requests=$(( requests + 1 ))
   expect_eq "request method and path" "$1 $2" "GET /api/v1/ping"
-  STATUS=$retry
-  if (( requests == 1 )); then
-    STATUS=$first
-  fi
+  STATUS=${responses[requests]:-unexpected}
+  requests=$(( requests + 1 ))
   local title=Unauthorized code=auth.unauthenticated detail='Authentication is required.'
   if [[ $STATUS == 404 ]]; then
     title='Not Found'
@@ -28,25 +25,109 @@ req() {
     '{type: "about:blank", title: $title, status: $status, detail: $detail, code: $code, request_id: "smoke-test"}' > "$WORK/resp.b"
 }
 
-while IFS=' ' read -r name fixture_state_before fixture_state_after first retry expected; do
+# Let poll retry immediately when a replica still has the old snapshot.
+sleep() { :; }
+now_ms() { echo "$(( requests * 500 ))"; }
+
+while IFS=' ' read -r name fixture_state_before fixture_state_after statuses expected; do
   requests=0
-  if [[ $expected == reject ]]; then
+  IFS=',' read -ra responses <<< "$statuses"
+  if [[ $expected == reject:* ]]; then
     if output=$(tc11_demo_admin_key 2>&1); then
       fail "$name" "check passed" "check failed"
     fi
-    [[ $output == *'response status:'* ]] || fail "$name" "$output" "an unexpected response status"
+    [[ $output == *"${expected#reject:}"* ]] || fail "$name" "$output" "the expected failure"
     continue
   fi
   tc11_demo_admin_key
   expect_eq "$name request count" "$requests" "$expected"
 done <<'CASES'
-usable f|f|f f|f|f 404 401 1
-expired t|f|f t|f|f 401 401 2
-revoked f|t|f f|t|f 401 401 2
-disabled f|f|t f|f|t 401 401 2
-crossing_404 f|f|f t|f|f 404 401 2
-crossing_401 f|f|f t|f|f 401 401 2
-crossing_bad_retry f|f|f t|f|f 404 404 reject
-usable_401 f|f|f f|f|f 401 401 reject
-expired_404 t|f|f t|f|f 404 401 reject
+usable f|f|f f|f|f 404 1
+expired t|f|f t|f|f 401,401 2
+revoked f|t|f f|t|f 404,401,404,401,401,401,401 7
+disabled_during_ping f|f|f f|f|t 404,404,401,401,401,401 6
+crossing_404 f|f|f t|f|f 404,401 2
+crossing_401 f|f|f t|f|f 401,401 2
+crossing_bad_retry f|f|f t|f|f 404,404 reject:response status:
+usable_401 f|f|f f|f|f 401 reject:response status:
+expired_404 t|t|f t|t|f 404,401 reject:response status:
+revoked_bad_retry f|t|f f|t|f 401,401,401,401,404 reject:demo admin key retry on both replicas:
+CASES
+
+psql_value() {
+  expect_eq "volume using the persisted catalog" "$SMOKE_VOLUME" retained-volume
+  printf '%s\n' '["BRSSZ","Renamed Santos",false]'
+}
+
+req() {
+  expect_eq "catalog request method and path" "$1 $2" "GET $expected_path"
+  STATUS=200
+  printf '%s\n' "$place_body" > "$WORK/resp.b"
+}
+
+SMOKE_VOLUME=fresh-volume
+expected_path=/api/v1/places/BRSSZ
+place_body='{"code":"BRSSZ","name":"Santos","deactivated_at":null}'
+tc14_places_catalog
+
+SMOKE_VOLUME=retained-volume
+expected_path='/api/v1/places/BRSSZ?include_inactive=true'
+place_body='{"code":"BRSSZ","name":"Renamed Santos","deactivated_at":"2027-03-01T12:00:00Z"}'
+tc14_places_catalog
+
+place_body='{"code":"BRSSZ","name":"Renamed Santos","deactivated_at":null}'
+if output=$(tc14_places_catalog 2>&1); then
+  fail "retained catalog with mismatched active state" "check passed" "check failed"
+fi
+[[ $output == *'place code, name and active state:'* ]] \
+  || fail "retained catalog with mismatched active state" "$output" "a catalog comparison failure"
+
+check "CI reports which observations a Compose failure prevented"
+ci_smoke_step=$(awk '
+  /^      - name: Smoke tests on fresh and retained PostgreSQL volumes$/ { step=1 }
+  step && /^        run: \|$/ { body=1; next }
+  body && /^      [^ ]/ { exit }
+  body { print substr($0, 11) }
+' .github/workflows/ci.yml)
+
+fixture_make() {
+  echo "fixture output containing test-secret"
+  case "$scenario:$volume:$1" in
+    startup:fresh-volume:docker-run) return 27 ;;
+    shutdown:retained-volume:docker-down) return 43 ;;
+    restart:retained-volume:docker-run) return 39 ;;
+  esac
+}
+
+fixture_smoke() {
+  printf '%s\n' "fixture ran smoke for $SMOKE_VOLUME" \
+    '   GET /api/v1/places/BRSSZ: 200 ["BRSSZ","Santos",true]' \
+    '   demo admin key expires_at: 2027-03-01 12:30:00 UTC (expired: f)' \
+    '   demo admin key ping: 404 route.not_found'
+}
+
+while IFS='|' read -r scenario affected_volume want_status make_report; do
+  status=0
+  output=$(RUNNER_TEMP="$WORK" REDACT_API_KEYS='s/test-secret/[redacted API key]/g' \
+    bash -eo pipefail -c "$(declare -f fixture_make fixture_smoke)
+      scenario=$scenario
+      make() { fixture_make \"\$@\"; }
+      bash() { fixture_smoke; }
+      $ci_smoke_step" 2>&1) || status=$?
+  expect_eq "$scenario $affected_volume exit status" "$status" "$want_status"
+  [[ $output != *test-secret* && $output != *"fixture ran smoke for $affected_volume"* ]] \
+    || fail "$scenario $affected_volume" "an unredacted diagnostic or a smoke invocation" "a redacted failure report and skipped smoke"
+  for line in "$make_report" \
+    "Smoke tests ($affected_volume) exit status: unreached" \
+    "   GET /api/v1/places/BRSSZ: unreached" \
+    "   demo admin key expires_at: unreached (expired: unreached)" \
+    "   demo admin key ping: unreached" \
+    "   demo admin key ping retry: unreached"; do
+    grep -Fxq -- "$line" <<< "$output" || fail "CI failure report" "$output" "a line with '$line'"
+  done
+  expect_eq "last CI report line" "${output##*$'\n'}" "::endgroup::"
+done <<'CASES'
+startup|fresh-volume|27|Start stack (fresh-volume) exit status: 27
+shutdown|retained-volume|43|Stop after fresh-volume smoke exit status: 43
+restart|retained-volume|39|Start stack (retained-volume) exit status: 39
 CASES
