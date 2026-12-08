@@ -259,7 +259,7 @@ pending ──► in_transit ──► delivered
 | `method`, `path` | text | Real request path, not the route pattern |
 | `key` | text | The `Idempotency-Key` header, 1–255 printable ASCII characters |
 | `request_hash` | bytea | SHA-256 of the raw body |
-| `response_status`, `response_headers`, `response_body` | int, jsonb, jsonb | The stored successful response |
+| `response_status`, `response_headers`, `response_body` | int, jsonb, jsonb | The original successful status, replayable headers (including `Location` and `ETag` when present) and body |
 | `created_at`, `expires_at` | timestamptz | Expires 24 h after creation |
 
 **Rules:** unique on `(client_id, method, path, key)`; written in the same transaction as the resource it created; only 2xx responses are stored; an expired row counts as absent.
@@ -414,6 +414,8 @@ These are estimates, not known volumes (see "What we did not know" in `decisions
 These checks also become integration tests (NFR-13), so a dropped or unused index fails CI.
 
 **3. Load.** Run the k6 scenarios against the seeded stack and record p50, p95, p99 per endpoint, with `pg_stat_statements` enabled: top queries by total time, mean time and rows.
+
+For cargo bookings, also compare write p95 and vessel-lock wait at the same offered rate with traffic spread across vessels and concentrated on one vessel. Record the burst size and time for outstanding requests to finish.
 
 **4. Index usefulness.** After the load run, read `pg_stat_user_indexes`:
 - `idx_scan = 0` → the index is unused: remove it, or find out why the planner skips it;

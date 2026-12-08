@@ -90,7 +90,7 @@ Every API client is a row in `api_clients` with exactly one role, and holds one 
 
 **Purpose:** make sure every cargo status change reaches Kafka at least once and in order per cargo, even if Kafka was down when the change happened.
 
-**Can:** read unpublished `outbox` rows, publish them to `cargo.status_changed`, mark them published.
+**Can:** read committed, unpublished `outbox` rows, publish them to `cargo.status_changed` keyed by `cargo_id`, and mark them published after broker acknowledgement. The API can confirm cargo writes while the relay waits for Kafka.
 
 **Cannot:** change business data (cargoes, vessels, tracking).
 

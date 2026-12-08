@@ -32,7 +32,7 @@ Functional (FR) and non-functional (NFR) requirements of the logistics API. Each
 
 | ID | Requirement | Source | Worst case if it breaks |
 |---|---|---|---|
-| FR-07 | An API client can create a cargo with description, weight in tonnes, an existing vessel, an origin and a destination (each a place, coordinates, or both; Q35). It starts as `pending`. The response is `201` with `Location` and `ETag`. | Challenge, Q4 | Cargo can't be registered |
+| FR-07 | An API client can create a cargo with description, weight in tonnes, an existing vessel, an origin and a destination (each a place, coordinates, or both; Q35). It starts as `pending`. Once the booking and capacity reservation commit, the API returns `201` with `Location` and `ETag`. | Challenge, Q4 | Cargo can't be registered |
 | FR-08 | Creating a cargo writes a `created` tracking entry at the cargo's origin, in the same transaction. | Q2 | History has no starting point |
 | FR-09 | An API client can list cargoes, filtered by status and/or vessel, paginated by cursor. | Challenge, Q11 | Clients can't see what is pending or on a ship |
 | FR-10 | An API client can get one cargo, including its status and vessel. | Challenge | The core "retrieve cargo" requirement fails |
@@ -58,7 +58,7 @@ Functional (FR) and non-functional (NFR) requirements of the logistics API. Each
 | ID | Requirement | Source | Worst case if it breaks |
 |---|---|---|---|
 | FR-19 | Every cargo status change produces one event `{event_id, cargo_id, old_status, new_status, occurred_at}` published to Kafka topic `cargo.status_changed`, keyed by cargo. | Challenge, Q7 | Downstream systems never learn about changes |
-| FR-20 | No event is lost when Kafka is down: it is published once Kafka is back. Events of one cargo are published in the order they happened. | Q8 | Missing or out-of-order events |
+| FR-20 | Cargo writes can commit while Kafka is down. The relay publishes their pending status events after recovery. Events of one cargo are published in the order they happened. | Q8 | Missing or out-of-order events |
 | FR-21 | A background consumer logs each event and stores it in `cargo_events` exactly once, even if Kafka delivers it twice. | Challenge | Duplicate or missing audit rows |
 | FR-22 | A message the consumer can never process goes to a dead-letter topic; a database error is retried without losing the message. | Q8 | One bad message blocks all events, or a DB outage loses events |
 | FR-37 | Published outbox rows older than 7 days (`OUTBOX_RETENTION`) are deleted by the worker in small batches; unpublished rows are never deleted. | Q26 | The outbox table grows forever |
@@ -75,7 +75,7 @@ Functional (FR) and non-functional (NFR) requirements of the logistics API. Each
 | FR-24 | Input is validated against the rules below; malformed JSON or unknown fields → `400`, rule violations or a value of the wrong JSON type → `422` with a per-field error list. | Challenge | Bad data reaches the database |
 | FR-25 | Every response is JSON: resources as objects, lists as `{data, next_cursor}`, errors as `application/problem+json` with a stable `code`. Errors from nginx use the same format. | Challenge, A2 | Clients can't parse errors reliably |
 | FR-26 | Versioned resources (vessel, cargo) return an `ETag`; writes require `If-Match` (`428` if missing, `412` if stale), except `PUT /vessels/{id}/location`, where it is optional and checked only when sent (Q24). | Q13 | Lost updates between concurrent clients |
-| FR-27 | `POST /cargoes` and `POST /cargoes/{id}/tracking` with an `Idempotency-Key` run at most once per client, path and key for 24 h; retries get the stored response; the same key with a different body is `422`; a retry while the first is still running is `409`. The client generates one key per intended operation and reuses it, with the same body, on every retry. Other routes ignore the header: vessel and place creation rely on their unique fields (`409`), status changes and cancellation on `If-Match` and the transition checks (Q16). | Q16 | A retry after a lost response books a second cargo or adds a permanent duplicate tracking entry |
+| FR-27 | `POST /cargoes` and `POST /cargoes/{id}/tracking` with an `Idempotency-Key` run at most once per client, path and key for 24 h; a matching retry replays the original successful status, headers and body. A different body returns `422`. A duplicate waiting more than 2 s for the same key claim gets `409 idempotency.in_progress` with `Retry-After`. The client generates one key per intended operation and reuses it, with the same body, on every retry. Other routes ignore the header: vessel and place creation rely on their unique fields (`409`), status changes and cancellation on `If-Match` and the transition checks (Q16). | Q16 | A retry after a lost response books a second cargo or adds a permanent duplicate tracking entry |
 | FR-28 | Lists use cursor pagination: `limit` 1–100 (default 20) and an opaque `cursor`. | Q11 | Unbounded responses; slow pages |
 | FR-29 | The API is documented in OpenAPI 3.1 and served with Swagger UI at `/docs`. | Q11, Challenge | Evaluators and clients can't discover the API |
 | FR-30 | `/livez` reports the process is up; `/readyz` reports whether its dependencies are reachable and turns `503` during shutdown. | Q14 | Traffic goes to an instance that can't serve it |
@@ -137,7 +137,7 @@ Each NFR names how it is checked; the wave that delivers it is in [`roadmap.md`]
 | NFR-08 | Graceful shutdown: on SIGTERM an instance stops taking new requests and finishes in-flight ones within 15 s. | Shutdown test; stopping a replica under load (Wave 1.3, 3.2) |
 | NFR-09 | One API replica going down causes no client errors beyond the requests it was serving. | Wave 1.3 and 3.2 checks |
 | NFR-10 | Overload protection: per-key and per-IP rate limits (`429`) and a per-instance in-flight limit (`503` + `Retry-After`). | k6 scenarios (Wave 3.2) |
-| NFR-11 | Events are delivered at least once to Kafka and stored exactly once in `cargo_events`, in order per cargo. | Kafka-down test (Wave 2.5) |
+| NFR-11 | Events are delivered at least once to Kafka and stored exactly once in `cargo_events`, in order per cargo. | Kafka outage and relay restart after broker acknowledgement (Wave 2.5) |
 
 ### Performance (sized on the assumptions in `decisions.md`)
 

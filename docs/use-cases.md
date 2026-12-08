@@ -145,7 +145,7 @@ All paths are under `/api/v1`.
 2. The system validates the input.
 3. In one transaction, the system locks the vessel row and checks that the vessel's `pending` and `in_transit` load plus this weight stays within capacity, and that the vessel is not deleted (`422 vessel.deleted`).
 4. The system creates the cargo as `pending` (version 1), owned by the calling client (`owner_client_id`, Q28), and a `created` tracking entry at the cargo's origin.
-5. The system returns `201` with the cargo, `Location` and `ETag: "1"`.
+5. After the transaction commits, the system returns `201` with the cargo, `Location` and `ETag: "1"`.
 
 **Alternate flows**
 - 1a. Retry with the same `Idempotency-Key` → as in UC-09.
@@ -298,8 +298,9 @@ All paths are under `/api/v1`.
 
 **Alternate flows**
 - 2a. The first attempt failed (4xx/5xx) or never committed → no key is stored; the retry runs as a new request.
-- 2b. The first attempt is still running → the retry waits up to 2 s; if the first finishes, the stored response is returned; otherwise `409` `idempotency.in_progress` + `Retry-After`.
-- 2c. The key expired (over 24 h) → the retry runs as a new request.
+- 2b. The first attempt is still running → the retry waits up to 2 s for the key claim. If the first commits, the retry replays its response. If it rolls back, the retry can claim the key. If the claim times out, the retry receives `409` `idempotency.in_progress` + `Retry-After`.
+- 2c. A fresh key is claimed and the booking waits on a busy vessel → the booking uses the normal business lock timeout.
+- 2d. The key expired (over 24 h) → the retry runs as a new request.
 
 **Errors**
 
@@ -317,7 +318,7 @@ All paths are under `/api/v1`.
 - **Actors:** outbox relay, event consumer
 - **Goal:** publish each status change and record it in the audit table
 - **Requirements:** FR-19, FR-20, FR-21, FR-22
-- **Preconditions:** UC-05 wrote an outbox event
+- **Preconditions:** UC-05 (status change) or UC-13 (cancellation) committed an outbox event
 
 **Main flow**
 1. The relay (holding the advisory lock) reads unpublished outbox rows in order.
@@ -350,7 +351,7 @@ All paths are under `/api/v1`.
 1. Client sends `POST /cargoes/{id}/cancel` with `If-Match` and an optional `note` (the reason).
 2. In one transaction, the system locks the cargo, checks the version and that the status is `pending`.
 3. The system sets the status to `cancelled` (version + 1, `updated_by`), writes a `status_change` tracking entry and an outbox event (`old_status: pending`, `new_status: cancelled`).
-4. The system returns `200` with the cargo and the new `ETag`.
+4. After commit, the system returns `200` with the cargo and the new `ETag`. An immediate replacement booking can use the freed capacity while the cancellation event awaits publication.
 
 **Errors**
 
