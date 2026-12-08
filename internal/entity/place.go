@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -104,8 +105,8 @@ func (p PlacePatch) Validate() error {
 
 func (p PlacePatch) invalidFields() []apperr.FieldError {
 	var fields []apperr.FieldError
-	if p.Name != nil && (strings.TrimSpace(*p.Name) == "" || strings.ContainsRune(*p.Name, 0)) {
-		fields = append(fields, apperr.FieldError{Field: "name", Message: "must be nonblank text"})
+	if p.Name != nil && !validPlaceName(*p.Name) {
+		fields = append(fields, apperr.FieldError{Field: "name", Message: "must be nonblank text of at most 200 characters"})
 	}
 	if p.Kind != nil && !p.Kind.Valid() {
 		fields = append(fields, apperr.FieldError{Field: "kind", Message: "must be seaport, airport, terminal, warehouse or depot"})
@@ -117,6 +118,10 @@ func (p PlacePatch) invalidFields() []apperr.FieldError {
 		fields = append(fields, apperr.FieldError{Field: "longitude", Message: "must be between -180 and 180 with at most six decimal places"})
 	}
 	return fields
+}
+
+func validPlaceName(name string) bool {
+	return utf8.RuneCountInString(name) <= 200 && strings.TrimSpace(name) != "" && !strings.ContainsRune(name, 0)
 }
 
 func validCoordinate(value, bound float64) bool {
