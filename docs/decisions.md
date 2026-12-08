@@ -269,3 +269,31 @@ chi plugs into this through `r.NotFound` and `r.MethodNotAllowed` (both set to p
 - A9. `recorded_at` on tracking entries and vessel positions is set by the server (`now()`), never by the client. History order is the order the system received the facts. Clients that need the time a device took a reading can put it in `note`.
 - A10. A cargo's `description` can change until it is `delivered`; `weight_tonnes` and `vessel_id` only while `pending`.
 - A11. Vessel names are unique ignoring case (`"Aurora"` and `"aurora"` clash, `409`).
+
+## Further points (not planned in any wave)
+
+Notes for running gofloat beyond Docker Compose. Nothing here is built; each point is a direction to take when the need appears.
+
+### Scaling ingestion and consumption apart
+
+- One repo, one Go module, one image, two binaries: `cmd/api` takes the writes (cargo, tracking entry and outbox row in one transaction), `cmd/worker` runs the outbox relay, the Kafka consumer and the cleanup jobs. They share entities, repositories, migrations and the event format, so a change to the event lands in one pull request with the producer, the consumer and their tests.
+- Each binary scales on its own signal:
+
+| What you observe | What to do |
+|---|---|
+| HTTP latency rises, the API is saturated, Postgres has headroom | Add API replicas |
+| Consumer lag grows, outbox lag stays low | Add consumer replicas, up to the topic's partition count (more sit idle), if Postgres has write capacity |
+| The oldest unpublished outbox row gets older | Look at the relay and Kafka: only one relay publishes (advisory lock), so more relay replicas give failover, not throughput |
+
+- Every replica takes from the same Postgres connection budget (see "Overload on one instance" under "Running several instances"); check it before adding replicas of either kind.
+- If the consumer later needs its own resource limits or rollout schedule, run the relay and the consumer as separate deployments of the same `worker` binary (for example with env toggles), not as a separate repo. A separate repo makes sense only if another team owns the consumer with its own database; the Kafka topic is then the contract between them.
+
+### Kubernetes deployment
+
+- CI builds one image tagged with the commit SHA. A migration Job runs `migrate up` before the rollout.
+- Two Deployments run that image with different commands: `api` (behind a Service and Ingress, HPA on CPU or p95 latency) and `worker` (no Service, scaled on consumer lag, for example with a KEDA Kafka scaler, `maxReplicas` at most the partition count). Either can roll out alone by bumping its image tag.
+- During a rollout old and new versions run side by side, so:
+  - Migrations are backward compatible (expand, then contract in a later release: add a column, use it, drop the old one later).
+  - The consumer accepts both the old and the new event payload, because Kafka keeps old messages for its retention (7 days). Add fields; do not rename or remove them; bump the event `type` for a real shape change.
+- Shutdown: `terminationGracePeriodSeconds: 20` matches the 19 s budget (Drain + Grace + Closers). Kubernetes Services do not fail over on `ECONNREFUSED` the way nginx does, so the API needs a `preStop` sleep of about 3 s, which takes over the job of `DrainDelay`.
+- The relay's advisory lock already covers several worker pods: one publishes, the others stand by.

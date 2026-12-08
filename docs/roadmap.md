@@ -207,11 +207,12 @@ Each wave includes: migration (with `down`), sqlc queries, repository (integrati
   5. Fresh claim → do the work; last statement stores the serialised result; commit; only then does the handler write to the client
 - [ ] Only successful (2xx) results are stored: on 4xx/5xx the transaction rolls back and the key can be reused
 - [ ] `worker` service added to compose with a job that deletes expired rows (space only; correctness does not depend on it)
+- [ ] Worker pool sized on its own: compose sets the worker's `DB_MAX_CONNS` to 5 (`HTTP_MAX_IN_FLIGHT` does not apply to it), so 2 api replicas × 20 + worker replicas × 5 stays under Postgres's `max_connections` of 100. A standby relay also holds one pinned connection; count it
 
 **Done when:** 10 parallel POSTs with the same key through nginx create exactly one cargo, and every response is either that cargo or a 409; killing the API mid-request leaves no key behind; a key used after expiry runs again, and its retry replays the new response.
 
 ### Wave 2.5: Events (relay → Kafka → consumer)
-- [ ] Kafka (KRaft) added to compose and `deps-up`; topic `cargo.status_changed` created at worker startup; `cargo_events` migration (event_id UNIQUE, cargo_id, old_status, new_status, occurred_at, received_at)
+- [ ] Kafka (KRaft) added to compose and `deps-up`; topic `cargo.status_changed` created at worker startup with 6 partitions (`KAFKA_TOPIC_PARTITIONS`, default 6), fixed from the start: adding partitions later moves cargo ids to other partitions and breaks per-cargo order during the move; consumer replicas beyond the partition count sit idle; `cargo_events` migration (event_id UNIQUE, cargo_id, old_status, new_status, occurred_at, received_at)
 - [ ] Relay in `cmd/worker`: holds the advisory lock on a pinned connection (re-acquired after a reconnect), reads in id order, produces with `franz-go` (key = cargo_id, idempotent producer), marks `published_at` after the ack
 - [ ] Consumer: consumer group; logs + inserts into `cargo_events` with `ON CONFLICT DO NOTHING`; commits the offset after the DB commit
   - A message that can never be processed (bad payload) → dead-letter topic
