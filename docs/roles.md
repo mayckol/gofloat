@@ -2,7 +2,7 @@
 
 Who acts on the system, why, and what each one is allowed to do. Requirements ([`requirements.md`](requirements.md)) and use cases ([`use-cases.md`](use-cases.md)) name these roles as their actors.
 
-The challenge names no roles. API callers get one of **five roles** (Q22 in [`decisions.md`](decisions.md)); the other roles below are system processes and the person who runs the system, not API permissions. Roles limit what a client can **do**, and, for customer systems, what it can **see**: only its own cargo (Q28), no exact coordinates, and only the history meant for it (Q34).
+The challenge names no roles. API callers get one of **five roles** (Q22 in [`decisions.md`](decisions.md)). The other roles describe system processes and the person who runs the system. Roles limit what a client can **do** and what it can **see**. Customer systems see their own cargo (Q28), vessel and cargo locations at place level, and the history meant for them (Q34).
 
 **Diagrams:**
 - [How a request gets in](assets/diagrams/auth-request-flow.html): four questions in order (within limits? who are you? may you do it? does the data pass?), what each one looks at, and what the client gets back when the answer is no.
@@ -36,16 +36,18 @@ Every API client is a row in `api_clients` with exactly one role, and holds one 
 | `vessels:write` (create; edit name, capacity) | | | | ✓ | ✓ |
 | `vessels:location` (report or correct a vessel's position) | | ✓ | | ✓ | ✓ |
 | `vessels:delete` (soft delete: marks the ship out of service) | | | | ✓ | ✓ |
-| `places:write` (add, edit, deactivate and reactivate places: ports, terminals, warehouses, depots) | | | | ✓ | ✓ |
+| `places:write` (register, edit, deactivate and reactivate places) | | | | ✓ | ✓ |
 | `cargoes:write` (create; edit description, weight, vessel; cancel) | | | ✓ | | ✓ |
 | `cargoes:status` (pending → in transit → delivered) | | ✓ | ✓ | | ✓ |
 | `tracking:write` (add or correct a tracking entry) | | ✓ | ✓ | | ✓ |
 | `cargoes:all` (see every client's cargo, not only its own) | | ✓ | | ✓ | ✓ |
-| `internal:read` (exact coordinates, raw vessel positions, full history; without it: place only, milestones, customer entries) | | ✓ | | ✓ | ✓ |
+| `internal:read` (private places across clients, exact vessel and cargo locations, raw vessel positions and full history) | | ✓ | | ✓ | ✓ |
 
-**Whose cargo:** a cargo belongs to the client that created it. `viewer` and `operator` are customer systems: they see and change only their own cargo, and someone else's cargo answers `404` as if it didn't exist. `tracker`, `fleet_admin` and `admin` are the platform's own systems and see all. Vessels and public places are shared by everyone; a client's private place (a warehouse, a depot) is seen only by that client and the platform (Q21, Q28).
+**Whose cargo:** a cargo belongs to the client that created it. `viewer` and `operator` are customer systems: they see and change only their own cargo, and someone else's cargo answers `404` as if it didn't exist. `tracker`, `fleet_admin` and `admin` are the platform's own systems and see all. Vessels are shared by all five roles.
 
-**What they see (Q34):** customer systems get the customer view. A location shows only the place (or "at sea"), never coordinates. A cargo's history shows milestones: created, status changes, arrivals at and departures from places, and the tracking entries meant for the customer (its own, or platform entries marked `visibility = customer`), with corrections shown only in their latest version. The platform's systems (`internal:read`) see the internal view: exact coordinates, raw vessel positions and every entry.
+**Place visibility.** Every role can read public places through `places:read`. A private place is visible to its owner and to callers with `internal:read` (Q21, Q28). The catalog includes the site's coordinates for every caller who can see that place.
+
+**What they see (Q34).** Customer systems get the customer view. Vessel and cargo locations show only the place (or "at sea"). A cargo's history shows milestones such as creation, status changes, arrivals and departures. It also shows the customer's own tracking entries and platform entries marked `visibility = customer`, with corrections shown only in their latest version. Platform systems with `internal:read` see exact coordinates, raw vessel positions and every entry.
 
 ### viewer
 - **Typical client:** a dashboard or a customer portal.

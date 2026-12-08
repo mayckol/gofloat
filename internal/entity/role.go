@@ -15,7 +15,8 @@ const (
 	PermVesselsRead     Permission = "vessels:read"
 	PermCargoesRead     Permission = "cargoes:read"
 	PermTrackingRead    Permission = "tracking:read"
-	PermPortsRead       Permission = "ports:read"
+	PermPlacesRead      Permission = "places:read"
+	PermPlacesWrite     Permission = "places:write"
 	PermVesselsWrite    Permission = "vessels:write"
 	PermVesselsLocation Permission = "vessels:location"
 	PermVesselsDelete   Permission = "vessels:delete"
@@ -23,6 +24,7 @@ const (
 	PermCargoesStatus   Permission = "cargoes:status"
 	PermTrackingWrite   Permission = "tracking:write"
 	PermCargoesAll      Permission = "cargoes:all"
+	PermInternalRead    Permission = "internal:read"
 )
 
 // Role is the one role an API client holds. Its values match the api_role database enum.
@@ -37,23 +39,25 @@ const (
 	RoleAdmin      Role = "admin"
 )
 
-var readPermissions = []Permission{PermVesselsRead, PermCargoesRead, PermTrackingRead, PermPortsRead}
+var readPermissions = []Permission{PermVesselsRead, PermCargoesRead, PermTrackingRead, PermPlacesRead}
 
-// rolePermissions is the table of docs/decisions.md, "Roles and permissions".
+// rolePermissions is the permission matrix in docs/roles.md.
 var rolePermissions = map[Role]map[Permission]bool{
 	RoleViewer: permissionSet(),
 	RoleTracker: permissionSet(
-		PermVesselsLocation, PermCargoesStatus, PermTrackingWrite, PermCargoesAll,
+		PermVesselsLocation, PermCargoesStatus, PermTrackingWrite, PermCargoesAll, PermInternalRead,
 	),
 	RoleOperator: permissionSet(
 		PermCargoesWrite, PermCargoesStatus, PermTrackingWrite,
 	),
 	RoleFleetAdmin: permissionSet(
 		PermVesselsWrite, PermVesselsLocation, PermVesselsDelete, PermCargoesAll,
+		PermPlacesWrite, PermInternalRead,
 	),
 	RoleAdmin: permissionSet(
 		PermVesselsWrite, PermVesselsLocation, PermVesselsDelete,
 		PermCargoesWrite, PermCargoesStatus, PermTrackingWrite, PermCargoesAll,
+		PermPlacesWrite, PermInternalRead,
 	),
 }
 
