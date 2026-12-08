@@ -2,6 +2,7 @@
 # End-to-end smoke test of the compose stack: nginx in front of api-1 and api-2.
 #
 # Start the stack first with `make docker-run`, then run `bash test/e2e/smoke.sh`.
+# Set SMOKE_VOLUME=retained-volume when rerunning with an existing PostgreSQL volume.
 # TC-22 checks the start order (migrate, then seed, then the APIs), so start from a stopped stack
 # (`make docker-down` first): a second `make docker-run` on a running stack re-runs the one-shots after the APIs.
 # It needs only curl, jq and docker compose, and takes about 3 minutes.
@@ -449,11 +450,12 @@ smoke_key=""
 smoke_key_id=""
 
 # key_answers STATUS KEY sends two pings with KEY in a row, one to each replica under round robin,
-# and succeeds when both answer STATUS.
+# and succeeds when both answer STATUS and, if supplied, the expected problem code.
 key_answers() {
   for _ in 1 2; do
     req GET /api/v1/ping --max-time 3 -H "X-API-Key: $2"
     [[ $STATUS == "$1" ]] || return 1
+    [[ -z ${3-} ]] || [[ $(demo_ping_result) == "$1 $3" ]] || return 1
   done
 }
 
@@ -480,12 +482,18 @@ tc11_smoke_key_served() {
 }
 
 tc14_places_catalog() {
-  check "TC-14 (Places) the smoke admin key can read Santos through nginx"
-  local place
-  req GET /api/v1/places/BRSSZ -H "X-API-Key: $smoke_key"
+  check "TC-14 (Places) the smoke admin key can read BRSSZ through nginx"
+  local place path=/api/v1/places/BRSSZ expected='["BRSSZ","Santos",true]'
+  if [[ ${SMOKE_VOLUME:-fresh-volume} == retained-volume ]]; then
+    path+='?include_inactive=true'
+    expected=$(psql_value "SELECT json_build_array(code, name, deactivated_at IS NULL)
+                           FROM places WHERE code = 'BRSSZ'" | jq -c .)
+    [[ -n $expected ]] || fail "persisted place BRSSZ" "no row" "one catalog row"
+  fi
+  req GET "$path" -H "X-API-Key: $smoke_key"
   expect_eq "GET /api/v1/places/BRSSZ status" "$STATUS" 200
-  place=$(jq -c '[.code, .name]' "$WORK/resp.b")
-  expect_eq "place code and name" "$place" '["BRSSZ","Santos"]'
+  place=$(jq -ec 'select(has("deactivated_at")) | [.code, .name, .deactivated_at == null]' "$WORK/resp.b")
+  expect_eq "place code, name and active state" "$place" "$expected"
   echo "   GET /api/v1/places/BRSSZ: $STATUS $place"
 }
 
@@ -513,7 +521,8 @@ demo_key_observation() {
 }
 
 # Observe key usability on both sides of the request so expiry during ping is
-# compatible with either first response. Once unusable, a retry must be refused.
+# compatible with either first response. Revocation and disablement propagate
+# through the replicas' snapshots, while expiry is enforced at the deadline.
 tc11_demo_admin_key() {
   check "TC-11 (keys) the demo admin key of .env.example gets 404 while usable and 401 once unusable"
   local key key_id before after expires_at observed_expiry state_pattern='^[ft]\|[ft]\|[ft]$'
@@ -543,10 +552,20 @@ tc11_demo_admin_key() {
     expect_problem 404 "Not Found" route.not_found
     return
   fi
-  if [[ $demo_state_before == 'f|f|f' && $STATUS == 404 ]]; then
+  if [[ $demo_expired == f && $STATUS == 404 ]]; then
     expect_problem 404 "Not Found" route.not_found
   else
     expect_problem 401 "Unauthorized" auth.unauthenticated "Authentication is required."
+  fi
+  if [[ ${demo_state_after:0:1} == f ]]; then
+    poll 15 0.5 key_answers 401 "$key" auth.unauthenticated \
+      || fail "demo admin key on both replicas within 15 s" "$(demo_ping_result)" "401 auth.unauthenticated"
+    local retry_status=0
+    key_answers 401 "$key" auth.unauthenticated || retry_status=$?
+    demo_ping_retry=$(demo_ping_result)
+    (( retry_status == 0 )) \
+      || fail "demo admin key retry on both replicas" "$demo_ping_retry" "401 auth.unauthenticated"
+    return
   fi
   req GET /api/v1/ping -H "X-API-Key: $key"
   demo_ping_retry=$(demo_ping_result)
