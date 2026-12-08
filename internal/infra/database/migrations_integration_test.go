@@ -251,6 +251,8 @@ func TestPlacesConstraintsRejectInvalidDirectWrites(t *testing.T) {
 		{"invalid kind", "UPDATE places SET kind = 'station' WHERE code = 'TST-01'", "22P02", ""},
 		{"missing kind", "UPDATE places SET kind = NULL WHERE code = 'TST-01'", "23502", ""},
 		{"missing name", "UPDATE places SET name = NULL WHERE code = 'TST-01'", "23502", ""},
+		{"oversized active name", "UPDATE places SET name = repeat('港', 201) WHERE code = 'TST-01'", "23514", "places_name_length"},
+		{"oversized inactive name", "UPDATE places SET name = repeat('港', 201), deactivated_at = now(), deactivated_by = created_by WHERE code = 'TST-01'", "23514", "places_name_length"},
 		{"null latitude", "UPDATE places SET latitude = NULL WHERE code = 'TST-01'", "23502", ""},
 		{"null longitude", "UPDATE places SET longitude = NULL WHERE code = 'TST-01'", "23502", ""},
 		{"latitude out of range", "UPDATE places SET latitude = 90.000001 WHERE code = 'TST-01'", "23514", "places_latitude_range"},

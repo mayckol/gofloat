@@ -55,32 +55,32 @@ revoked_bad_retry f|t|f f|t|f 401,401,401,401,404 reject:demo admin key retry on
 CASES
 
 psql_value() {
-  expect_eq "volume using the persisted catalog" "$SMOKE_VOLUME" retained-volume
-  printf '%s\n' '["BRSSZ","Renamed Santos",false]'
+  fail "catalog database lookup" "a query" "only an HTTP request"
 }
 
 req() {
-  expect_eq "catalog request method and path" "$1 $2" "GET $expected_path"
-  STATUS=200
+  expect_eq "catalog request method and path" "$1 $2" "GET /api/v1/places/BRSSZ"
+  STATUS=$place_status
   printf '%s\n' "$place_body" > "$WORK/resp.b"
 }
 
-SMOKE_VOLUME=fresh-volume
-expected_path=/api/v1/places/BRSSZ
-place_body='{"code":"BRSSZ","name":"Santos","deactivated_at":null}'
-tc14_places_catalog
-
-SMOKE_VOLUME=retained-volume
-expected_path='/api/v1/places/BRSSZ?include_inactive=true'
-place_body='{"code":"BRSSZ","name":"Renamed Santos","deactivated_at":"2027-03-01T12:00:00Z"}'
-tc14_places_catalog
-
-place_body='{"code":"BRSSZ","name":"Renamed Santos","deactivated_at":null}'
-if output=$(tc14_places_catalog 2>&1); then
-  fail "retained catalog with mismatched active state" "check passed" "check failed"
-fi
-[[ $output == *'place code, name and active state:'* ]] \
-  || fail "retained catalog with mismatched active state" "$output" "a catalog comparison failure"
+for SMOKE_VOLUME in fresh-volume retained-volume; do
+  while IFS='|' read -r name place_status place_body failure; do
+    if [[ -z $failure ]]; then
+      tc14_places_catalog
+      continue
+    fi
+    if output=$(tc14_places_catalog 2>&1); then
+      fail "$SMOKE_VOLUME $name" "check passed" "check failed"
+    fi
+    [[ $output == *"$failure"* ]] || fail "$SMOKE_VOLUME $name" "$output" "the expected failure"
+  done <<'CASES'
+seeded|200|{"code":"BRSSZ","name":"Santos","deactivated_at":null}|
+renamed|200|{"code":"BRSSZ","name":"Renamed Santos","deactivated_at":null}|place code, name and active state:
+deactivated|404|{"code":"place.not_found"}|GET /api/v1/places/BRSSZ status:
+inactive response|200|{"code":"BRSSZ","name":"Santos","deactivated_at":"2027-03-01T12:00:00Z"}|place code, name and active state:
+CASES
+done
 
 check "CI reports which observations a Compose failure prevented"
 ci_smoke_step=$(awk '

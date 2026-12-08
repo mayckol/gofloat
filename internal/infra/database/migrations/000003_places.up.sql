@@ -9,7 +9,9 @@ CREATE TABLE places (
         CONSTRAINT places_code_format CHECK (code ~ '^[A-Z0-9][A-Z0-9-]{2,15}$'),
     unlocode char(5)
         CONSTRAINT places_unlocode_format CHECK (unlocode ~ '^[A-Z]{2}[A-Z2-9]{3}$'),
-    name text NOT NULL,
+    -- Bound the size of lower(name) in the active-name B-tree index.
+    name text NOT NULL
+        CONSTRAINT places_name_length CHECK (char_length(name) <= 200),
     kind place_kind NOT NULL,
     latitude numeric(9,6) NOT NULL
         CONSTRAINT places_latitude_range CHECK (latitude BETWEEN -90 AND 90),

@@ -346,6 +346,11 @@ Notes for running gofloat beyond Docker Compose. Nothing here is built; each poi
 - Shutdown: `terminationGracePeriodSeconds: 20` matches the 19 s budget (Drain + Grace + Closers). Kubernetes Services do not fail over on `ECONNREFUSED` the way nginx does, so the API needs a `preStop` sleep of about 3 s, which takes over the job of `DrainDelay`.
 - The relay's advisory lock already covers several worker pods: one publishes, the others stand by.
 
+### Known limits
+
+- Each replica refreshes its API-key snapshot independently, and an in-flight Places read may complete after its serving replica observes the key's revocation.
+- A `WithTx` callback must return any error from a nested write so the outer transaction rolls back its changes, since joined writes share the transaction without a savepoint.
+
 ### Cases the model does not handle yet
 
 The domain covers the normal path: booked, on board, delivered, or cancelled before departure. These cases are known and left out on purpose; each would need its own status, event or entity when it is needed.

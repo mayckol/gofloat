@@ -279,6 +279,7 @@ components:
     PlaceName:
       type: string
       pattern: '\S'
+      maxLength: 200
       description: A nonblank name. Active names are unique across owners, ignoring case.
     PlaceLatitude:
       type: number

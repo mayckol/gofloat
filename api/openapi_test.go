@@ -83,6 +83,7 @@ type schema struct {
 	Default              any               `yaml:"default"`
 	Min                  any               `yaml:"minimum"`
 	Max                  any               `yaml:"maximum"`
+	MaxLength            int               `yaml:"maxLength"`
 	MultipleOf           float64           `yaml:"multipleOf"`
 	Items                *schema           `yaml:"items"`
 	AllOf                []schema          `yaml:"allOf"`
@@ -311,6 +312,7 @@ func TestPlacesSchemasMatchObjectPayloadsAndCatalogResponses(t *testing.T) {
 	}
 	assert.ElementsMatch(t, []string{"code", "name", "kind", "latitude", "longitude"}, schemas["CreatePlace"].Required)
 	assert.Empty(t, schemas["PatchPlace"].Required)
+	assert.Equal(t, 200, schemas["PlaceName"].MaxLength)
 
 	place := schemas["Place"]
 	assert.Equal(t, "object", place.Type)

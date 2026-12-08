@@ -1,6 +1,7 @@
 package entity_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -57,6 +58,30 @@ func TestNewPlaceValidatesCatalogFields(t *testing.T) {
 			require.Len(t, problem.Fields, 1)
 			require.Equal(t, tt.wantField, problem.Fields[0].Field)
 			require.NotEmpty(t, problem.Fields[0].Message)
+		})
+	}
+}
+
+func TestPlacePatchValidatesNameByCharacterCount(t *testing.T) {
+	for _, tt := range []struct {
+		name, value string
+		valid       bool
+	}{
+		{name: "200 multibyte characters", value: strings.Repeat("港", 200), valid: true},
+		{name: "201 multibyte characters", value: strings.Repeat("港", 201)},
+		{name: "blank text", value: " \t"},
+		{name: "embedded NUL", value: "Port\x00Name"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := (entity.PlacePatch{Name: &tt.value}).Validate()
+			if tt.valid {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, apperr.ErrValidation)
+			var problem *apperr.Error
+			require.ErrorAs(t, err, &problem)
+			require.Equal(t, []apperr.FieldError{{Field: "name", Message: "must be nonblank text of at most 200 characters"}}, problem.Fields)
 		})
 	}
 }

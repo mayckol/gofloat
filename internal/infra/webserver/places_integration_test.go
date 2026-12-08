@@ -71,6 +71,7 @@ func TestPlacesCreateRejectsMalformedAndInvalidObjectsWithoutInsertingRows(t *te
 		{"public code excludes zero", strings.Replace(public, "USZZ9", "USZZ0", 1), []string{"code"}},
 		{"UN/LOCODE excludes one", strings.TrimSuffix(private, "}") + `,"unlocode":"USZZ1"}`, []string{"unlocode"}},
 		{"public UN/LOCODE differs", strings.TrimSuffix(public, "}") + `,"unlocode":"USZZ8"}`, []string{"unlocode"}},
+		{"oversized name", api.createBody("USZZ9", strings.Repeat("港", 201), "warehouse", ""), []string{"name"}},
 		{"invalid kind", strings.Replace(private, "warehouse", "port", 1), []string{"kind"}},
 		{"latitude outside range", strings.Replace(private, "-23.930001", "-90.000001", 1), []string{"latitude"}},
 		{"longitude outside range", strings.Replace(private, "-46.340001", "180.000001", 1), []string{"longitude"}},
@@ -186,6 +187,19 @@ func TestPlacesPatchRejectionsPreserveTheEntireRowAndItsETag(t *testing.T) {
 			assertUnchanged(t)
 		})
 	}
+}
+
+func TestPlacesRejectsOversizedRenameOfAnInactivePlace(t *testing.T) {
+	api := newPlacesAPI(t, false)
+	created := api.createWarehouse(t)
+	path := placesPath + "/" + created.Code
+	deactivated := api.request(t, "fleet", http.MethodPost, path+"/deactivate", `"1"`, "")
+	require.NotNil(t, placesJSON[placeDocument](t, deactivated, 200, "application/json").DeactivatedAt)
+	before := api.storedRow(t, created.Code)
+
+	body := fmt.Sprintf(`{"name":%q}`, strings.Repeat("港", 201))
+	placesFieldErrors(t, api.request(t, "fleet", http.MethodPatch, path, `"2"`, body), "name")
+	assert.Equal(t, before, api.storedRow(t, created.Code), "rejected rename changed the stored row")
 }
 
 func TestPlacesChangesUpdateAuditFieldsAndStateRepeatsPreserveTheRow(t *testing.T) {
