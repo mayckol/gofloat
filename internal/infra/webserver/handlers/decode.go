@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"encoding"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -42,7 +43,7 @@ func Decode(r *http.Request, dst RequestBody) error {
 }
 
 // DecodeObject applies Decode's body and field rules and requires a top-level JSON object.
-// A literal null body gives a 400 before field validation.
+// A literal null body or a field whose name does not match exactly gives a 400 before field validation.
 func DecodeObject(r *http.Request, dst RequestBody) error {
 	return decode(r.Body, dst, true)
 }
@@ -82,9 +83,8 @@ func readJSONObject(dec *json.Decoder, dst any) error {
 		return errExpectedObject
 	}
 
-	object := json.NewDecoder(bytes.NewReader(value))
-	object.DisallowUnknownFields()
-	if err := object.Decode(dst); err != nil {
+	// Keep the existing field decoding and error semantics while matching names exactly.
+	if err := jsonv2.Unmarshal(value, dst, json.DefaultOptionsV1(), jsonv2.MatchCaseInsensitiveNames(false), jsonv2.RejectUnknownMembers(true)); err != nil {
 		return err
 	}
 	return readJSONEnd(dec)

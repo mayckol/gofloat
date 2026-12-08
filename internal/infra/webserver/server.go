@@ -21,6 +21,7 @@ import (
 	"github.com/mayckol/gofloat/internal/infra/lifecycle"
 	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
 	"github.com/mayckol/gofloat/internal/infra/webserver/middleware"
+	"github.com/mayckol/gofloat/internal/service"
 )
 
 // Server is what lifecycle runs and stops.
@@ -119,6 +120,22 @@ func newRouter(opts Options, readiness *Readiness) http.Handler {
 		}
 	})
 	return r
+}
+
+// PlacesRoutes registers the Places operations under the production API prefix.
+func PlacesRoutes(places *service.Places) func(chi.Router) {
+	h := handlers.Places{Service: places}
+	return func(r chi.Router) {
+		read := r.With(middleware.Require(entity.PermPlacesRead))
+		read.Get("/places", handlers.Handle(h.List))
+		read.Get("/places/{code}", handlers.Handle(h.Get))
+
+		write := r.With(middleware.Require(entity.PermPlacesWrite))
+		write.Post("/places", handlers.Handle(h.Create))
+		write.Patch("/places/{code}", handlers.Handle(h.Patch))
+		write.Post("/places/{code}/deactivate", handlers.Handle(h.Deactivate))
+		write.Post("/places/{code}/reactivate", handlers.Handle(h.Reactivate))
+	}
 }
 
 func meterProvider(opts Options) metric.MeterProvider {

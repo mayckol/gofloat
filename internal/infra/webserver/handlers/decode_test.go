@@ -124,6 +124,18 @@ func TestDecodeNullRequiresObjectOnlyWhenOptedIn(t *testing.T) {
 	}
 }
 
+func TestDecodeObjectRequiresExactNamesInNestedObjects(t *testing.T) {
+	body := `{"name":"Aurora","location":{"Latitude":10}}`
+
+	rec, dst := decodeVessel(t, handlers.Decode, strings.NewReader(body), bigLimit)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, &location{Latitude: 10}, dst.Location)
+
+	rec, _ = decodeVessel(t, handlers.DecodeObject, strings.NewReader(body), bigLimit)
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Equal(t, wantProblem(400, "Bad Request", "request.malformed", `Unknown field "Latitude".`), problemBody(t, rec))
+}
+
 func TestDecodeAnswers422WithTheFieldsTheClientSent(t *testing.T) {
 	tests := []struct {
 		name     string

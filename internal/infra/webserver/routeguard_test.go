@@ -40,11 +40,26 @@ func unguardedRoutes(t *testing.T, routes chi.Routes) []string {
 
 // productionRouter is the router built the way cmd/api builds it.
 func productionRouter() chi.Routes {
-	return newRouter(Options{}, &Readiness{}).(chi.Routes)
+	return newRouter(Options{Routes: PlacesRoutes(nil)}, &Readiness{}).(chi.Routes)
 }
 
 func TestEveryRouteRequiresAPermission(t *testing.T) {
 	assert.Empty(t, unguardedRoutes(t, productionRouter()), "routes without middleware.Require")
+}
+
+func TestProductionRouterRegistersPlacesOperations(t *testing.T) {
+	var routes []string
+	err := chi.Walk(productionRouter(), func(method, path string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		routes = append(routes, method+" "+path)
+		return nil
+	})
+	require.NoError(t, err)
+	for _, route := range []string{
+		"GET /api/v1/places", "GET /api/v1/places/{code}", "POST /api/v1/places",
+		"PATCH /api/v1/places/{code}", "POST /api/v1/places/{code}/deactivate", "POST /api/v1/places/{code}/reactivate",
+	} {
+		assert.Contains(t, routes, route)
+	}
 }
 
 func TestTheRouteGuardNamesEveryUnguardedRouteButTheExactExemptPaths(t *testing.T) {

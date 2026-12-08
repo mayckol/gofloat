@@ -160,13 +160,13 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
 Each wave includes: migration (with `down`), sqlc queries, repository (integration tests), service (unit tests with mocks), handler (unit tests with `httptest`), its section of `api/openapi.yaml`, and e2e happy + error paths. sqlc's generated types (for example `db.CargoStatus`) are mapped to domain types inside the repository; they never leave it. Services own transactions (`WithTx`); handlers never open one. Every new route declares its permission with `Require` (Q22); the route guard test from 1.6 enforces it.
 
 ### Wave 2.0: Places (first feature of Phase 2)
-- [ ] Migration with down: `place_kind` enum and `places` as in [`entities.md`](entities.md#place) (Q21), plus about 20 real seaports inserted by the same migration
-- [ ] Permissions: `ports:read` renamed `places:read`; new `places:write` for `fleet_admin` and `admin` in the role map; the route guard test still passes
-- [ ] `GET /api/v1/places` (sorted by code, cursor pagination, filter `kind`, `?include_inactive=true`) and `GET /api/v1/places/{code}`; a client sees public places and its own private ones, `internal:read` sees all, another client's private place is `404`
-- [ ] `POST /api/v1/places`, `PATCH /api/v1/places/{code}` (name, kind, coordinates; `If-Match` required), `POST /api/v1/places/{code}/deactivate` and `/reactivate` (`If-Match`, no-op when already in that state) (UC-15); `created_by` / `updated_by` / `deactivated_by` from the `Principal`
+- [ ] Migration with down for the `place_kind` enum and `places` as in [`entities.md`](entities.md#place) (Q21). The up migration installs exactly 20 real seaports with a disabled, keyless system client as their author.
+- [ ] All five roles get `places:read` in place of `ports:read`. `fleet_admin` and `admin` get `places:write`. They and `tracker` get `internal:read`. The production route walk checks all six operations for permission guards.
+- [ ] `GET /api/v1/places` lists places ordered by code with cursor pagination and an optional `kind` filter. Both it and `GET /api/v1/places/{code}` accept `include_inactive=true`. Clients see public and owned places. `internal:read` allows cross-owner reads. Hidden places return the same `404` as unknown places. Detail includes an ETag and catalog coordinates.
+- [ ] `POST /api/v1/places`, `PATCH /api/v1/places/{code}` and the `POST` deactivate and reactivate routes (UC-15). Create and PATCH require a JSON object and reject literal `null` with `400 request.malformed`. PATCH and lifecycle transitions require a current quoted `If-Match`. Current-version lifecycle repeats preserve the row and ETag. Audit fields record the acting client.
 - [ ] A place lookup the later waves reuse for `location.place_code`: unknown or not visible → `422 location.place_not_found`, deactivated → `422 location.place_inactive`
 - [ ] Demo private places in `internal/infra/database/seed` (one warehouse owned by a demo `operator` client), safe to run again
-- [ ] OpenAPI: the places schemas and routes with `401`, `403`, `404`, `409`, `412`, `422`, `428`
+- [ ] OpenAPI covers the six Places operations, API-key security, schemas, version headers and applicable `400`, `401`, `403`, `404`, `409`, `412`, `413`, `422` and `428` problems.
 
 **Done when:** a `fleet_admin` key adds a warehouse owned by client A, edits it and deactivates it; client A's `viewer` sees it and client B's gets `404`; a `viewer` key gets `403` on `POST /places`; a second place with the same code gets `409`; the lookup returns `place_not_found` for client B and `place_inactive` after deactivation. Tests run as integration tests (testcontainers Postgres + `httptest.Server`), as in Wave 1.6.
 

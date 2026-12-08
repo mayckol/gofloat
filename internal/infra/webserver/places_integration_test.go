@@ -1,0 +1,705 @@
+//go:build integration
+
+package webserver_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/mayckol/gofloat/internal/entity"
+	"github.com/mayckol/gofloat/internal/infra/database"
+	"github.com/mayckol/gofloat/internal/infra/webserver"
+	"github.com/mayckol/gofloat/internal/service"
+	"github.com/mayckol/gofloat/internal/testdb"
+	"github.com/mayckol/gofloat/pkg/apperr"
+)
+
+const placesPath = "/api/v1/places"
+
+var malformedPlaceBodies = []struct{ name, body string }{
+	{"literal null", "null"},
+	{"empty", ""},
+	{"malformed", `{"name":`},
+	{"trailing value", "{} {}"},
+	{"array", "[]"},
+	{"string", `"warehouse"`},
+	{"number", "1"},
+	{"boolean", "true"},
+	{"extra field", `{"extra":true}`},
+	{"case-variant field", `{"NAME":"Changed"}`},
+}
+
+func TestPlacesCreateRejectsMalformedAndInvalidObjectsWithoutInsertingRows(t *testing.T) {
+	api := newPlacesAPI(t, false)
+	before := api.catalogKeys(t)
+	for _, tc := range malformedPlaceBodies {
+		t.Run(tc.name, func(t *testing.T) {
+			reply := api.request(t, "fleet", http.MethodPost, placesPath, "", tc.body)
+			placesProblem(t, reply, 400, "request.malformed")
+			assert.Equal(t, before, api.catalogKeys(t))
+		})
+	}
+
+	public := api.createBody("USZZ9", "Rejected place", "warehouse", "")
+	private := api.createBody("ACME-WH01", "Rejected place", "warehouse", "owner")
+	for _, tc := range []struct {
+		name, body string
+		fields     []string
+	}{
+		{"missing fields", "{}", []string{"code", "name", "kind", "latitude", "longitude"}},
+		{"private code too short", strings.Replace(private, "ACME-WH01", "AB", 1), []string{"code"}},
+		{"private code too long", strings.Replace(private, "ACME-WH01", "ABCDEFGHIJKLMNOPQ", 1), []string{"code"}},
+		{"private code starts with hyphen", strings.Replace(private, "ACME-WH01", "-ACME", 1), []string{"code"}},
+		{"private code is lowercase", strings.Replace(private, "ACME-WH01", "acme", 1), []string{"code"}},
+		{"public code is not UN/LOCODE", strings.Replace(public, "USZZ9", "ACME-WH01", 1), []string{"code"}},
+		{"public code excludes zero", strings.Replace(public, "USZZ9", "USZZ0", 1), []string{"code"}},
+		{"UN/LOCODE excludes one", strings.TrimSuffix(private, "}") + `,"unlocode":"USZZ1"}`, []string{"unlocode"}},
+		{"public UN/LOCODE differs", strings.TrimSuffix(public, "}") + `,"unlocode":"USZZ8"}`, []string{"unlocode"}},
+		{"invalid kind", strings.Replace(private, "warehouse", "port", 1), []string{"kind"}},
+		{"latitude outside range", strings.Replace(private, "-23.930001", "-90.000001", 1), []string{"latitude"}},
+		{"longitude outside range", strings.Replace(private, "-46.340001", "180.000001", 1), []string{"longitude"}},
+		{"excess precision", strings.Replace(private, "-23.930001", "1.2345678", 1), []string{"latitude"}},
+		{"precision would round in float64", strings.Replace(private, "-23.930001", "90.00000000000000001", 1), []string{"latitude"}},
+		{"JSON string coordinate", strings.Replace(private, "-46.340001", `"-46.34"`, 1), []string{"longitude"}},
+		{"null coordinate in an object", strings.Replace(private, "-46.340001", "null", 1), []string{"longitude"}},
+		{"owner is not a UUID", strings.Replace(private, api.callers["owner"].id.String(), "not-a-uuid", 1), []string{"owner_client_id"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			placesFieldErrors(t, api.request(t, "fleet", http.MethodPost, placesPath, "", tc.body), tc.fields...)
+			assert.Equal(t, before, api.catalogKeys(t))
+		})
+	}
+	unknownOwner := strings.Replace(private, api.callers["owner"].id.String(), "00000000-0000-0000-0000-000000000001", 1)
+	placesProblem(t, api.request(t, "fleet", http.MethodPost, placesPath, "", unknownOwner), 422, "place.owner_not_found")
+	assert.Equal(t, before, api.catalogKeys(t))
+}
+
+func TestPlacesConflictsPreserveCodesAndReserveActiveNamesAcrossOwners(t *testing.T) {
+	api := newPlacesAPI(t, false)
+	original := api.createWarehouse(t)
+	path := placesPath + "/" + original.Code
+	retry := api.createBody(original.Code, original.Name, string(original.Kind), "owner")
+	replacement := api.createBody("OTHER-WH01", "ACME WAREHOUSE", "warehouse", "other")
+	for _, tc := range []struct{ body, code string }{
+		{retry, "place.code_taken"}, {replacement, "place.name_taken"},
+	} {
+		before := api.catalogKeys(t)
+		placesProblem(t, api.request(t, "fleet", http.MethodPost, placesPath, "", tc.body), 409, tc.code)
+		assert.Equal(t, before, api.catalogKeys(t))
+	}
+	deactivated := api.request(t, "admin", http.MethodPost, path+"/deactivate", `"1"`, "")
+	placesJSON[placeDocument](t, deactivated, 200, "application/json")
+	before := api.catalogKeys(t)
+	placesProblem(t, api.request(t, "fleet", http.MethodPost, placesPath, "", retry), 409, "place.code_taken")
+	assert.Equal(t, before, api.catalogKeys(t))
+	placesJSON[placeDocument](t, api.request(t, "fleet", http.MethodPost, placesPath, "", replacement), 201, "application/json")
+	third := api.createBody("THIRD-WH01", "Third Warehouse", "warehouse", "owner")
+	placesJSON[placeDocument](t, api.request(t, "fleet", http.MethodPost, placesPath, "", third), 201, "application/json")
+
+	for _, tc := range []struct{ code, method, suffix, tag, body string }{
+		{"THIRD-WH01", http.MethodPatch, "", `"1"`, `{"name":"Acme warehouse"}`},
+		{original.Code, http.MethodPost, "/reactivate", `"2"`, ""},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			row := api.storedRow(t, tc.code)
+			detail := placesPath + "/" + tc.code
+			reply := api.request(t, "fleet", tc.method, detail+tc.suffix, tc.tag, tc.body)
+			placesProblem(t, reply, 409, "place.name_taken")
+			assert.Equal(t, row, api.storedRow(t, tc.code))
+			get := api.request(t, "fleet", http.MethodGet, detail+"?include_inactive=true", "", "")
+			require.Equal(t, 200, get.status)
+			assert.Equal(t, tc.tag, get.header.Get("ETag"))
+		})
+	}
+
+	renamed := api.request(t, "fleet", http.MethodPatch, path, `"2"`, `{"name":"Acme Annex"}`)
+	assert.Equal(t, "Acme Annex", placesJSON[placeDocument](t, renamed, 200, "application/json").Name)
+	active := api.request(t, "fleet", http.MethodPost, path+"/reactivate", `"3"`, "")
+	place := placesJSON[placeDocument](t, active, 200, "application/json")
+	assert.Equal(t, original.Code, place.Code)
+	assert.Equal(t, "Acme Annex", place.Name)
+	assert.Nil(t, place.DeactivatedAt)
+	assert.Equal(t, `"4"`, active.header.Get("ETag"))
+}
+
+func TestPlacesPatchRejectionsPreserveTheEntireRowAndItsETag(t *testing.T) {
+	api := newPlacesAPI(t, false)
+	created := api.createWarehouse(t)
+	path := placesPath + "/" + created.Code
+	before := api.storedRow(t, created.Code)
+	get := api.request(t, "owner", http.MethodGet, path, "", "")
+	require.Equal(t, 200, get.status)
+	tag := get.header.Get("ETag")
+	require.Equal(t, `"1"`, tag)
+
+	assertUnchanged := func(t *testing.T) {
+		t.Helper()
+		assert.Equal(t, before, api.storedRow(t, created.Code), "complete stored row")
+		reply := api.request(t, "owner", http.MethodGet, path, "", "")
+		require.Equal(t, 200, reply.status)
+		assert.Equal(t, tag, reply.header.Get("ETag"))
+	}
+
+	for _, tc := range malformedPlaceBodies {
+		t.Run(tc.name, func(t *testing.T) {
+			reply := api.request(t, "fleet", http.MethodPatch, path, tag, tc.body)
+			placesProblem(t, reply, 400, "request.malformed")
+			assertUnchanged(t)
+		})
+	}
+	for _, field := range []string{
+		"code", "unlocode", "owner_client_id", "version", "created_at", "created_by", "updated_at", "updated_by", "deactivated_at", "deactivated_by",
+	} {
+		t.Run(field, func(t *testing.T) {
+			reply := api.request(t, "fleet", http.MethodPatch, path, tag, fmt.Sprintf(`{%q:null}`, field))
+			placesProblem(t, reply, 400, "request.malformed")
+			assertUnchanged(t)
+		})
+	}
+	for _, tc := range []struct{ name, body, field string }{
+		{"string latitude", `{"latitude":"34"}`, "latitude"},
+		{"null name", `{"name":null}`, "name"},
+		{"invalid kind", `{"kind":"port"}`, "kind"},
+		{"latitude out of range", `{"latitude":90.000001}`, "latitude"},
+		{"longitude out of range", `{"longitude":-180.000001}`, "longitude"},
+		{"excess precision", `{"latitude":1.2345678}`, "latitude"},
+		{"excess precision with exponent", `{"longitude":12345678e-7}`, "longitude"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			placesFieldErrors(t, api.request(t, "fleet", http.MethodPatch, path, tag, tc.body), tc.field)
+			assertUnchanged(t)
+		})
+	}
+}
+
+func TestPlacesChangesUpdateAuditFieldsAndStateRepeatsPreserveTheRow(t *testing.T) {
+	api := newPlacesAPI(t, false)
+	before := api.createWarehouse(t)
+	path := placesPath + "/" + before.Code
+	admin, fleet := api.callers["admin"].id, api.callers["fleet"].id
+	for _, tc := range []struct {
+		method, suffix, caller, tag, body, nextTag string
+		actor                                      uuid.UUID
+	}{
+		{http.MethodPatch, "", "admin", `"1"`, `{"name":"Acme Annex","latitude":1234567e-6}`, `"2"`, admin},
+		{http.MethodPost, "/deactivate", "fleet", `"2"`, "", `"3"`, fleet},
+		{http.MethodPost, "/reactivate", "admin", `"3"`, "", `"4"`, admin},
+	} {
+		t.Run(tc.method+tc.suffix, func(t *testing.T) {
+			reply := api.request(t, tc.caller, tc.method, path+tc.suffix, tc.tag, tc.body)
+			got := placesJSON[placeDocument](t, reply, 200, "application/json")
+			assert.Equal(t, tc.nextTag, reply.header.Get("ETag"))
+			want := before
+			want.Version++
+			want.UpdatedBy = tc.actor
+			want.UpdatedAt = got.UpdatedAt
+			switch tc.suffix {
+			case "":
+				want.Name, want.Latitude = "Acme Annex", 1.234567
+			case "/deactivate":
+				want.DeactivatedAt, want.DeactivatedBy = &got.UpdatedAt, &tc.actor
+			case "/reactivate":
+				want.DeactivatedAt, want.DeactivatedBy = nil, nil
+			}
+			assert.Equal(t, want, got)
+			assert.True(t, got.UpdatedAt.After(before.UpdatedAt), "updated_at did not advance")
+			before = got
+			if tc.method == http.MethodPatch {
+				return
+			}
+			row := api.storedRow(t, got.Code)
+			otherAdmin := map[string]string{"fleet": "admin", "admin": "fleet"}[tc.caller]
+			repeated := api.request(t, otherAdmin, tc.method, path+tc.suffix, tc.nextTag, "")
+			assert.Equal(t, got, placesJSON[placeDocument](t, repeated, 200, "application/json"))
+			assert.Equal(t, tc.nextTag, repeated.header.Get("ETag"))
+			assert.Equal(t, row, api.storedRow(t, got.Code))
+		})
+	}
+}
+
+func TestPlacesConditionalWritesRejectMissingStaleAndUnknownVersions(t *testing.T) {
+	api := newPlacesAPI(t, false)
+	place := api.createWarehouse(t)
+	path := placesPath + "/" + place.Code
+	before := api.storedRow(t, place.Code)
+	for _, route := range []struct{ method, suffix, body string }{
+		{http.MethodPatch, "", `{"name":"Changed"}`},
+		{http.MethodPost, "/deactivate", ""},
+		{http.MethodPost, "/reactivate", ""},
+	} {
+		t.Run(route.method+route.suffix, func(t *testing.T) {
+			for _, tc := range []struct {
+				path, tag string
+				status    int
+				code      string
+			}{
+				{path, "", 428, "precondition.required"},
+				{path, `"2"`, 412, "precondition.failed"},
+				{path, `1`, 412, "precondition.failed"},
+				{path, `W/"1"`, 412, "precondition.failed"},
+				{path, `*`, 412, "precondition.failed"},
+				{path, `"1", "2"`, 412, "precondition.failed"},
+				{placesPath + "/MISSING", `"1"`, 404, "place.not_found"},
+			} {
+				t.Run(fmt.Sprintf("%d %q", tc.status, tc.tag), func(t *testing.T) {
+					reply := api.request(t, "fleet", route.method, tc.path+route.suffix, tc.tag, route.body)
+					placesProblem(t, reply, tc.status, tc.code)
+					assert.Equal(t, before, api.storedRow(t, place.Code))
+				})
+			}
+		})
+	}
+}
+
+func TestPlacesCompetingPatchesCommitOneChangeAndCanRetryWithTheNewTag(t *testing.T) {
+	api := newPlacesAPI(t, false)
+	place := api.createWarehouse(t)
+	path := placesPath + "/" + place.Code
+	names := []string{"First Edit", "Second Edit"}
+	replies := make([]placesReply, len(names))
+	t.Run("competing requests", func(t *testing.T) {
+		for i, name := range names {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				replies[i] = api.request(t, "fleet", http.MethodPatch, path, `"1"`, fmt.Sprintf(`{"name":%q}`, name))
+			})
+		}
+	})
+	require.ElementsMatch(t, []int{200, 412}, []int{replies[0].status, replies[1].status})
+	winner, loser := 0, 1
+	if replies[winner].status != 200 {
+		winner, loser = loser, winner
+	}
+	placesProblem(t, replies[loser], 412, "precondition.failed")
+	after := placesJSON[placeDocument](t, replies[winner], 200, "application/json")
+	assert.Equal(t, names[winner], after.Name)
+	assert.Equal(t, int32(2), after.Version)
+	read := api.request(t, "owner", http.MethodGet, path, "", "")
+	assert.Equal(t, after, placesJSON[placeDocument](t, read, 200, "application/json"))
+	tag := read.header.Get("ETag")
+	require.Equal(t, `"2"`, tag)
+	retry := api.request(t, "fleet", http.MethodPatch, path, tag, fmt.Sprintf(`{"name":%q}`, names[loser]))
+	assert.Equal(t, names[loser], placesJSON[placeDocument](t, retry, 200, "application/json").Name)
+	assert.Equal(t, `"3"`, retry.header.Get("ETag"))
+}
+
+type placesCaller struct {
+	id  uuid.UUID
+	key string
+}
+
+type placesAPI struct {
+	server  *httptest.Server
+	pool    *pgxpool.Pool
+	callers map[string]placesCaller
+}
+
+func newPlacesAPI(t *testing.T, seedDemo bool) placesAPI {
+	t.Helper()
+	pool, _ := testdb.New(t)
+	repo := database.NewAPIAccessRepository(pool)
+	callers := make(map[string]placesCaller)
+	for name, role := range map[string]entity.Role{
+		"owner": entity.RoleViewer, "other": entity.RoleViewer, "operator": entity.RoleOperator,
+		"tracker": entity.RoleTracker, "fleet": entity.RoleFleetAdmin, "admin": entity.RoleAdmin,
+	} {
+		client := dbAuthClient(t, repo, name, role)
+		key, _ := dbAuthKey(t, repo, client.ID)
+		callers[name] = placesCaller{client.ID, key}
+	}
+	if seedDemo {
+		require.NoError(t, testdb.ApplyDemoSeed(t, pool))
+		for _, name := range []string{"demo-operator", "demo-viewer", "demo-tracker"} {
+			client, err := repo.ClientByName(t.Context(), name)
+			require.NoError(t, err)
+			key, _ := dbAuthKey(t, repo, client.ID)
+			callers[name] = placesCaller{client.ID, key}
+		}
+	}
+	snapshot := dbAuthSnapshot(t, repo, time.Minute, 2*time.Minute)
+	places := service.NewPlaces(database.NewPlacesRepository(pool), database.NewTxManager(pool))
+	server := httptest.NewServer(webserver.New(dbAuthOptions(snapshot, time.Now, webserver.PlacesRoutes(places))).Handler())
+	t.Cleanup(server.Close)
+	return placesAPI{server: server, pool: pool, callers: callers}
+}
+
+type placesReply struct {
+	status int
+	header http.Header
+	body   []byte
+}
+
+func (api placesAPI) request(t *testing.T, caller, method, path, tag, body string) placesReply {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), method, api.server.URL+path, strings.NewReader(body))
+	require.NoError(t, err)
+	if caller != "" {
+		identity, known := api.callers[caller]
+		require.True(t, known, "unknown test caller %q", caller)
+		req.Header.Set("X-API-Key", identity.key)
+	}
+	if tag != "" {
+		req.Header.Set("If-Match", tag)
+	}
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := api.server.Client().Do(req)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, resp.Body.Close()) }()
+	data, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return placesReply{resp.StatusCode, resp.Header, data}
+}
+
+type placeDocument struct {
+	Code          string           `json:"code"`
+	Unlocode      *string          `json:"unlocode"`
+	Name          string           `json:"name"`
+	Kind          entity.PlaceKind `json:"kind"`
+	Latitude      float64          `json:"latitude"`
+	Longitude     float64          `json:"longitude"`
+	OwnerClientID *uuid.UUID       `json:"owner_client_id"`
+	Version       int32            `json:"version"`
+	CreatedAt     time.Time        `json:"created_at"`
+	UpdatedAt     time.Time        `json:"updated_at"`
+	CreatedBy     uuid.UUID        `json:"created_by"`
+	UpdatedBy     uuid.UUID        `json:"updated_by"`
+	DeactivatedAt *time.Time       `json:"deactivated_at"`
+	DeactivatedBy *uuid.UUID       `json:"deactivated_by"`
+}
+
+type placesPageDocument struct {
+	Data       []placeDocument `json:"data"`
+	NextCursor json.RawMessage `json:"next_cursor"`
+}
+
+func (page placesPageDocument) codes() []string {
+	codes := make([]string, 0, len(page.Data))
+	for _, place := range page.Data {
+		codes = append(codes, place.Code)
+	}
+	return codes
+}
+
+func placesJSON[T any](t *testing.T, reply placesReply, status int, mediaType string) T {
+	t.Helper()
+	require.Equal(t, status, reply.status, "%s", reply.body)
+	require.Equal(t, mediaType, reply.header.Get("Content-Type"))
+	var result T
+	require.NoError(t, json.Unmarshal(reply.body, &result))
+	return result
+}
+
+// Strip only the request ID after checking it against the response header.
+func placesProblem(t *testing.T, reply placesReply, status int, code string) map[string]json.RawMessage {
+	t.Helper()
+	problem := placesJSON[map[string]json.RawMessage](t, reply, status, "application/problem+json")
+	assert.Equal(t, fmt.Sprintf("%q", code), string(problem["code"]))
+	assert.Equal(t, fmt.Sprint(status), string(problem["status"]))
+	requestID := reply.header.Get("X-Request-ID")
+	require.NotEmpty(t, requestID)
+	assert.Equal(t, fmt.Sprintf("%q", requestID), string(problem["request_id"]))
+	delete(problem, "request_id")
+	return problem
+}
+
+func placesFieldErrors(t *testing.T, reply placesReply, wantFields ...string) {
+	t.Helper()
+	problem := placesProblem(t, reply, 422, "validation.failed")
+	var fields []apperr.FieldError
+	require.NoError(t, json.Unmarshal(problem["errors"], &fields))
+	var names []string
+	for _, field := range fields {
+		assert.NotEmpty(t, field.Message, "%s", field.Field)
+		names = append(names, field.Field)
+	}
+	assert.ElementsMatch(t, wantFields, names)
+}
+
+func (api placesAPI) catalogKeys(t *testing.T) []string {
+	t.Helper()
+	var keys []string
+	require.NoError(t, api.pool.QueryRow(t.Context(), "SELECT array_agg(code ORDER BY code) FROM places").Scan(&keys))
+	return keys
+}
+
+func (api placesAPI) storedRow(t *testing.T, code string) string {
+	t.Helper()
+	var row string
+	require.NoError(t, api.pool.QueryRow(t.Context(), "SELECT to_jsonb(p)::text FROM places p WHERE code = $1", code).Scan(&row))
+	return row
+}
+
+func (api placesAPI) createBody(code, name, kind, owner string) string {
+	if owner == "" {
+		return fmt.Sprintf(`{"code":%q,"name":%q,"kind":%q,"latitude":-23.930001,"longitude":-46.340001}`, code, name, kind)
+	}
+	return fmt.Sprintf(`{"code":%q,"name":%q,"kind":%q,"latitude":-23.930001,"longitude":-46.340001,"owner_client_id":%q}`,
+		code, name, kind, api.callers[owner].id.String())
+}
+
+func (api placesAPI) createWarehouse(t *testing.T) placeDocument {
+	t.Helper()
+	reply := api.request(t, "fleet", http.MethodPost, placesPath, "", api.createBody("ACME-WH01", "Acme Warehouse", "warehouse", "owner"))
+	return placesJSON[placeDocument](t, reply, 201, "application/json")
+}
+
+func TestPlacesRoutesAuthorizeBeforeDecodingOrCheckingVersions(t *testing.T) {
+	api := newPlacesAPI(t, false)
+	for _, route := range []struct {
+		method, suffix string
+	}{
+		{http.MethodGet, ""}, {http.MethodGet, "/BRSSZ"}, {http.MethodPost, ""},
+		{http.MethodPatch, "/BRSSZ"}, {http.MethodPost, "/BRSSZ/deactivate"}, {http.MethodPost, "/BRSSZ/reactivate"},
+	} {
+		t.Run(route.method+" "+route.suffix, func(t *testing.T) {
+			reply := api.request(t, "", route.method, placesPath+route.suffix, "", "null")
+			placesProblem(t, reply, 401, "auth.unauthenticated")
+			assert.Equal(t, `ApiKey realm="gofloat"`, reply.header.Get("WWW-Authenticate"))
+			if route.method == http.MethodGet {
+				return
+			}
+			for _, caller := range []string{"owner", "operator", "tracker"} {
+				t.Run(caller, func(t *testing.T) {
+					reply := api.request(t, caller, route.method, placesPath+route.suffix, "", "null")
+					placesProblem(t, reply, 403, "auth.forbidden")
+				})
+			}
+		})
+	}
+}
+
+func TestPlacesPagesFilterBeforeApplyingTheLimitAndCursor(t *testing.T) {
+	api := newPlacesAPI(t, false)
+	for _, place := range []struct {
+		code, kind, owner string
+		active            bool
+	}{
+		{"XFAAA", "warehouse", "owner", true}, {"XFABB", "warehouse", "other", true},
+		{"XFACC", "warehouse", "", false}, {"XFADD", "airport", "owner", true},
+		{"XFAEE", "warehouse", "", true}, {"XFAFF", "warehouse", "other", false},
+		{"XFAGG", "warehouse", "owner", true},
+	} {
+		reply := api.request(t, "fleet", http.MethodPost, placesPath, "", api.createBody(place.code, "Page fixture "+place.code, place.kind, place.owner))
+		placesJSON[placeDocument](t, reply, 201, "application/json")
+		if !place.active {
+			deactivated := api.request(t, "fleet", http.MethodPost, placesPath+"/"+place.code+"/deactivate", reply.header.Get("ETag"), "")
+			placesJSON[placeDocument](t, deactivated, 200, "application/json")
+		}
+	}
+	for _, tc := range []struct {
+		caller string
+		want   [][]string
+	}{
+		{"owner", [][]string{{"XFAAA", "XFAEE"}, {"XFAGG"}}},
+		{"other", [][]string{{"XFABB", "XFAEE"}}},
+		{"tracker", [][]string{{"XFAAA", "XFABB"}, {"XFAEE", "XFAGG"}}},
+	} {
+		t.Run(tc.caller, func(t *testing.T) {
+			path := placesPath + "?kind=warehouse&limit=2"
+			next := path
+			for i, want := range tc.want {
+				page := placesJSON[placesPageDocument](t, api.request(t, tc.caller, http.MethodGet, next, "", ""), 200, "application/json")
+				assert.Equal(t, want, page.codes())
+				if i == len(tc.want)-1 {
+					assert.Equal(t, "null", string(page.NextCursor))
+					break
+				}
+				next = path + "&cursor=" + page.cursor(t)
+			}
+		})
+	}
+	first := placesJSON[placesPageDocument](t, api.request(t, "owner", http.MethodGet, placesPath+"?kind=warehouse&limit=1", "", ""), 200, "application/json")
+	assert.Equal(t, []string{"XFAAA"}, first.codes())
+	path := placesPath + "?kind=warehouse&include_inactive=true&cursor=" + first.cursor(t)
+	reused := placesJSON[placesPageDocument](t, api.request(t, "other", http.MethodGet, path, "", ""), 200, "application/json")
+	assert.Equal(t, []string{"XFABB", "XFACC", "XFAEE", "XFAFF"}, reused.codes())
+	assert.Equal(t, "null", string(reused.NextCursor))
+}
+
+func (page placesPageDocument) cursor(t *testing.T) string {
+	t.Helper()
+	var cursor string
+	require.NoError(t, json.Unmarshal(page.NextCursor, &cursor))
+	require.NotEmpty(t, cursor, "expected a continuation")
+	return url.QueryEscape(cursor)
+}
+
+func TestPlacesReadsValidateQueryValuesAndHonorPageSizeBounds(t *testing.T) {
+	api := newPlacesAPI(t, false)
+	created := api.request(t, "fleet", http.MethodPost, placesPath, "", api.createBody("ZZZZZ", "New Port", "seaport", ""))
+	placesJSON[placeDocument](t, created, 201, "application/json")
+
+	want := strings.Fields("AUMEL BEANR BRSSZ CAVAN CNSHA CNYTN DEHAM ESVLC GBFXT HKHKG INNSA JPYOK KRPUS MAPTM MYTPP NLRTM SGSIN USLAX USNYC ZADUR")
+	first := placesJSON[placesPageDocument](t, api.request(t, "owner", http.MethodGet, placesPath, "", ""), 200, "application/json")
+	assert.Equal(t, want, first.codes())
+	last := placesJSON[placesPageDocument](t, api.request(t, "owner", http.MethodGet, placesPath+"?cursor="+first.cursor(t), "", ""), 200, "application/json")
+	assert.Equal(t, []string{"ZZZZZ"}, last.codes())
+	assert.Equal(t, "null", string(last.NextCursor))
+	owner, actor := api.callers["owner"].id, api.callers["fleet"].id
+	_, err := api.pool.Exec(t.Context(), `
+		INSERT INTO places (code, name, kind, latitude, longitude, owner_client_id, created_by, updated_by)
+		SELECT 'ZZZ-WH' || lpad(n::text, 3, '0'), 'Page warehouse ' || n, 'warehouse', 0, 0, $1, $2, $2
+		FROM generate_series(1, 80) AS n
+	`, owner, actor)
+	require.NoError(t, err)
+	for i := 1; i <= 80; i++ {
+		want = append(want, fmt.Sprintf("ZZZ-WH%03d", i))
+	}
+	maxPath := placesPath + "?limit=100"
+	maximum := placesJSON[placesPageDocument](t, api.request(t, "owner", http.MethodGet, maxPath, "", ""), 200, "application/json")
+	assert.Equal(t, want, maximum.codes())
+	last = placesJSON[placesPageDocument](t, api.request(t, "owner", http.MethodGet, maxPath+"&cursor="+maximum.cursor(t), "", ""), 200, "application/json")
+	assert.Equal(t, []string{"ZZZZZ"}, last.codes())
+	assert.Equal(t, "null", string(last.NextCursor))
+
+	for _, tc := range []struct{ suffix, field string }{
+		{"?limit=0", "limit"}, {"?limit=101", "limit"}, {"?limit=1.5", "limit"}, {"?limit=", "limit"},
+		{"?limit=1&limit=2", "limit"}, {"?kind=port", "kind"}, {"?kind=", "kind"},
+		{"?cursor=%21", "cursor"}, {"?cursor=", "cursor"},
+		{"?include_inactive=maybe", "include_inactive"}, {"/BRSSZ?include_inactive=1", "include_inactive"},
+	} {
+		t.Run(tc.suffix, func(t *testing.T) {
+			placesFieldErrors(t, api.request(t, "owner", http.MethodGet, placesPath+tc.suffix, "", ""), tc.field)
+		})
+	}
+}
+
+func TestPlacesCreateReturnsTheStoredPlaceAndAdministratorAttribution(t *testing.T) {
+	api := newPlacesAPI(t, false)
+	body := api.createBody("ACME-WH01", "Acme Warehouse", "warehouse", "owner")
+	reply := api.request(t, "fleet", http.MethodPost, placesPath, "", body)
+	got := placesJSON[placeDocument](t, reply, 201, "application/json")
+	assert.Equal(t, placesPath+"/ACME-WH01", reply.header.Get("Location"))
+	assert.Equal(t, `"1"`, reply.header.Get("ETag"))
+	owner, actor := api.callers["owner"].id, api.callers["fleet"].id
+	assert.Equal(t, placeDocument{
+		Code: "ACME-WH01", Name: "Acme Warehouse", Kind: entity.PlaceKindWarehouse,
+		Latitude: -23.930001, Longitude: -46.340001, OwnerClientID: &owner, Version: 1,
+		CreatedAt: got.CreatedAt, UpdatedAt: got.CreatedAt, CreatedBy: actor, UpdatedBy: actor,
+	}, got)
+	assert.False(t, got.CreatedAt.IsZero())
+	detail := api.request(t, "owner", http.MethodGet, reply.header.Get("Location"), "", "")
+	assert.Equal(t, got, placesJSON[placeDocument](t, detail, 200, "application/json"))
+}
+
+func TestPlacesCreateAcceptsIdentifierAndCoordinateBoundaries(t *testing.T) {
+	api := newPlacesAPI(t, false)
+	for _, tc := range []struct {
+		code, kind, owner, extra string
+		lat, long                float64
+		wantUnlocode             string
+	}{
+		{"ABC", "warehouse", "owner", "", -90, -180, ""},
+		{"ABCDEFGHIJKLMNOP", "depot", "owner", `,"unlocode":"USZZ2"`, 90, 180, "USZZ2"},
+		{"USZZ3", "airport", "", "", 0, 0, "USZZ3"},
+		{"USZZ4", "terminal", "", `,"owner_client_id":null,"unlocode":"USZZ4"`, 1.234567, -1.234567, "USZZ4"},
+		{"USZZ9", "seaport", "", `,"unlocode":null`, 5, 6, "USZZ9"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			body := fmt.Sprintf(`{"code":%q,"name":%q,"kind":%q,"latitude":%g,"longitude":%g%s}`,
+				tc.code, "Valid "+tc.code, tc.kind, tc.lat, tc.long, tc.extra)
+			if tc.owner != "" {
+				body = strings.TrimSuffix(body, "}") + fmt.Sprintf(`,"owner_client_id":%q}`, api.callers[tc.owner].id.String())
+			}
+			reply := api.request(t, "fleet", http.MethodPost, placesPath, "", body)
+			got := placesJSON[placeDocument](t, reply, 201, "application/json")
+			assert.Equal(t, tc.code, got.Code)
+			assert.Equal(t, entity.PlaceKind(tc.kind), got.Kind)
+			assert.Equal(t, tc.lat, got.Latitude)
+			assert.Equal(t, tc.long, got.Longitude)
+			if tc.wantUnlocode == "" {
+				assert.Nil(t, got.Unlocode)
+			} else {
+				assert.Equal(t, &tc.wantUnlocode, got.Unlocode)
+			}
+			if tc.owner == "" {
+				assert.Nil(t, got.OwnerClientID)
+			} else {
+				owner := api.callers[tc.owner].id
+				assert.Equal(t, &owner, got.OwnerClientID)
+			}
+		})
+	}
+}
+
+func TestPlacesReadsUseTheSeededDemoWarehouseOwner(t *testing.T) {
+	api := newPlacesAPI(t, true)
+	ownerID := uuid.MustParse("019af0d0-0000-7000-8000-000000000003")
+	for _, tc := range []struct {
+		caller  string
+		visible bool
+	}{
+		{"demo-operator", true}, {"demo-tracker", true}, {"demo-viewer", false}, {"operator", false},
+	} {
+		t.Run(tc.caller, func(t *testing.T) {
+			page := placesJSON[placesPageDocument](t, api.request(t, tc.caller, http.MethodGet, placesPath+"?kind=warehouse", "", ""), 200, "application/json")
+			detail := api.request(t, tc.caller, http.MethodGet, placesPath+"/DEMO-WH01", "", "")
+			if !tc.visible {
+				assert.Equal(t, []placeDocument{}, page.Data)
+				placesProblem(t, detail, 404, "place.not_found")
+				return
+			}
+			warehouse := placesJSON[placeDocument](t, detail, 200, "application/json")
+			assert.Equal(t, []placeDocument{warehouse}, page.Data)
+			assert.Equal(t, "DEMO-WH01", warehouse.Code)
+			assert.Equal(t, "Demo Warehouse", warehouse.Name)
+			assert.Equal(t, &ownerID, warehouse.OwnerClientID)
+			assert.Equal(t, ownerID, warehouse.CreatedBy)
+			assert.Equal(t, entity.PlaceKindWarehouse, warehouse.Kind)
+			assert.Equal(t, -23.930, warehouse.Latitude)
+			assert.Equal(t, -46.340, warehouse.Longitude)
+			assert.Equal(t, `"1"`, detail.header.Get("ETag"))
+		})
+	}
+}
+
+func TestPlacesDetailExposesCoordinatesAndVersionsOnlyForVisiblePlaces(t *testing.T) {
+	api := newPlacesAPI(t, false)
+	created := api.createWarehouse(t)
+	path := placesPath + "/" + created.Code
+	santos := api.request(t, "other", http.MethodGet, placesPath+"/BRSSZ", "", "")
+	port := placesJSON[placeDocument](t, santos, 200, "application/json")
+	assert.Equal(t, "BRSSZ", port.Code)
+	assert.Equal(t, "Santos", port.Name)
+	assert.Equal(t, -23.959, port.Latitude)
+	assert.Equal(t, -46.308, port.Longitude)
+	assert.Equal(t, `"1"`, santos.header.Get("ETag"))
+
+	for _, active := range []bool{true, false} {
+		want, tag := created, `"1"`
+		if !active {
+			reply := api.request(t, "fleet", http.MethodPost, path+"/deactivate", tag, "")
+			want = placesJSON[placeDocument](t, reply, 200, "application/json")
+			tag = `"2"`
+		}
+		for _, query := range []string{"", "?include_inactive=false", "?include_inactive=true"} {
+			for _, caller := range []string{"owner", "other", "tracker"} {
+				t.Run(fmt.Sprintf("active=%t/%s/%s", active, caller, query), func(t *testing.T) {
+					reply := api.request(t, caller, http.MethodGet, path+query, "", "")
+					if caller != "other" && (active || query == "?include_inactive=true") {
+						assert.Equal(t, want, placesJSON[placeDocument](t, reply, 200, "application/json"))
+						assert.Equal(t, tag, reply.header.Get("ETag"))
+						return
+					}
+					unknown := api.request(t, caller, http.MethodGet, placesPath+"/UNKNOWN"+query, "", "")
+					assert.Equal(t, placesProblem(t, unknown, 404, "place.not_found"), placesProblem(t, reply, 404, "place.not_found"))
+					assert.Empty(t, reply.header.Get("ETag"))
+				})
+			}
+		}
+	}
+}
