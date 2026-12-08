@@ -1,7 +1,7 @@
 package handlers
 
 import (
-	"bufio"
+	"bytes"
 	"cmp"
 	"encoding"
 	"encoding/json"
@@ -38,48 +38,59 @@ var (
 // A body read cut by the read deadline is returned as is, for Handle to answer 503.
 // Only the first problem of the decoder is reported, and the schema is not run on a body that failed to decode.
 func Decode(r *http.Request, dst RequestBody) error {
-	return decode(r.Body, dst)
+	return decode(r.Body, dst, false)
 }
 
 // DecodeObject applies Decode's body and field rules and requires a top-level JSON object.
 // A literal null body gives a 400 before field validation.
 func DecodeObject(r *http.Request, dst RequestBody) error {
-	body := bufio.NewReader(r.Body)
-	if err := expectObject(body); err != nil {
-		return decodeError(err)
-	}
-	return decode(body, dst)
+	return decode(r.Body, dst, true)
 }
 
-func expectObject(body *bufio.Reader) error {
-	for {
-		first, err := body.ReadByte()
-		if err != nil {
-			return err
-		}
-		if strings.ContainsRune(" \t\r\n", rune(first)) {
-			continue
-		}
-		if first != '{' {
-			return errExpectedObject
-		}
-		return body.UnreadByte()
-	}
-}
-
-func decode(body io.Reader, dst RequestBody) error {
-	if err := readJSON(body, dst); err != nil {
+func decode(body io.Reader, dst RequestBody, requireObject bool) error {
+	if err := readJSON(body, dst, requireObject); err != nil {
 		return decodeError(err)
 	}
 	return validate(dst)
 }
 
-func readJSON(body io.Reader, dst any) error {
+func readJSON(body io.Reader, dst any, requireObject bool) error {
 	dec := json.NewDecoder(body)
+	if requireObject {
+		return readJSONObject(dec, dst)
+	}
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
 		return err
 	}
+	return readJSONEnd(dec)
+}
+
+func readJSONObject(dec *json.Decoder, dst any) error {
+	// Read the complete first value through the capped body before checking its type.
+	var value json.RawMessage
+	if err := dec.Decode(&value); err != nil {
+		return err
+	}
+	if bytes.Equal(value, []byte("null")) {
+		if err := readJSONEnd(dec); err != nil {
+			return err
+		}
+		return errExpectedObject
+	}
+	if value[0] != '{' {
+		return errExpectedObject
+	}
+
+	object := json.NewDecoder(bytes.NewReader(value))
+	object.DisallowUnknownFields()
+	if err := object.Decode(dst); err != nil {
+		return err
+	}
+	return readJSONEnd(dec)
+}
+
+func readJSONEnd(dec *json.Decoder) error {
 	// A body cut at the size limit can finish its first value and fail only on the next read.
 	_, err := dec.Token()
 	if errors.Is(err, io.EOF) {

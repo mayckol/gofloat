@@ -211,6 +211,8 @@ func TestDecodeAppliesTheBodyLimitToTheLastByte(t *testing.T) {
 		{"limit reached before the value", " " + body, 2, http.StatusRequestEntityTooLarge},
 		{"one byte over after the value", body + " ", int64(len(body)), http.StatusRequestEntityTooLarge},
 		{"one byte over inside the value", strings.Replace(body, "Aurora", "Auroras", 1), int64(len(body)), http.StatusRequestEntityTooLarge},
+		{"one byte over inside a top-level array", `[1]`, 2, http.StatusRequestEntityTooLarge},
+		{"one byte over after null", "null  ", 5, http.StatusRequestEntityTooLarge},
 	}
 	for name, decode := range vesselDecoders {
 		for _, tt := range tests {
@@ -252,6 +254,8 @@ func TestDecodeLeavesAReadCutByTheDeadlineToAnswer503(t *testing.T) {
 		{"before the first value", " \t"},
 		{"inside the value", `{"name":"Auro`},
 		{"after the first value", `{"name":"Aurora"}`},
+		{"inside a top-level array", `[1`},
+		{"after null", "null "},
 	}
 	for name, decode := range vesselDecoders {
 		for _, tt := range tests {
