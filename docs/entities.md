@@ -58,7 +58,7 @@ The table answers three questions for each entity: why it exists, whether a row 
 | CargoEvent | The challenge's bonus: a record of each status change, written after the event went through Kafka. A permanent audit record. |
 | OutboxMessage | A "to send" note saved in the same transaction as the status change. The worker sends it to Kafka and stamps `published_at`; that stamp is the only change ever made. The worker retains the payload until cleanup can verify the permanent audit copy (Q26). |
 | IdempotencyKey | Remembers "client A already sent request K, and this was the answer" for 24 h, so a retry doesn't create a duplicate. After 24 h the row counts as expired: a new request with the same key replaces it, and the maintenance job deletes old rows to save space. |
-| Place | A named location that locations point to by code: a seaport, airport, terminal, warehouse or depot, public or private to one client. About 20 real seaports come from a migration; the rest are added through the API by `fleet_admin` or `admin`. Deactivated, never deleted (Q21). |
+| Place | A named location that locations point to by code. A seaport, airport, terminal, warehouse or depot can be public or private to one client. The migration installs 20 real seaports. Clients with `fleet_admin` or `admin` can add places through the API and deactivate them (Q21). |
 | ApiClient | A system allowed to call the API, with one role. Disabled rather than deleted, so logs and idempotency records keep pointing to a real client. |
 | ApiKey | A credential of a client. Only the hash of its secret is stored. It stops working when it expires or is revoked; the row stays as a record of which keys existed. |
 
@@ -280,15 +280,18 @@ pending ──► in_transit ──► delivered
 | `unlocode` | char(5) | Optional, CHECK `^[A-Z]{2}[A-Z2-9]{3}$` (the first two letters are the country) |
 | `name` | text | Required; unique among active places ignoring case |
 | `kind` | enum `place_kind` | `seaport`, `airport`, `terminal`, `warehouse`, `depot` |
-| `latitude`, `longitude` | numeric(9,6) | NOT NULL; used to fill a location sent with only a place code |
+| `latitude`, `longitude` | numeric(9,6) | Required, within −90 to 90 and −180 to 180 respectively. Used to fill a location sent with only a place code |
 | `owner_client_id` | uuid | Optional, FK → ApiClient: `null` = public; set = a private site seen only by that client and by `internal:read` |
-| `version` | integer | Optimistic locking, exposed as `ETag` |
-| `deactivated_at`, `deactivated_by` | timestamptz, uuid | Set when deactivated; cleared on reactivation |
-| `created_at`, `updated_at`, `created_by`, `updated_by` | | As on Vessel (Q27) |
+| `version` | integer | Required, starts at 1. Optimistic locking, exposed as `ETag` |
+| `deactivated_at`, `deactivated_by` | timestamptz, uuid | Set together on deactivation and cleared together on reactivation. `deactivated_by` is an FK to ApiClient |
+| `created_at`, `updated_at` | timestamptz | Required, set by the server |
+| `created_by`, `updated_by` | uuid | Required FKs to ApiClient for the creator and last editor (Q27) |
 
-**Rules:** about 20 real seaports (for example `BRSSZ` Santos, `NLRTM` Rotterdam, `SGSIN` Singapore, `CNSHA` Shanghai) seeded by a migration, because foreign keys and tests depend on them. Others are added through `POST /places`. Never deleted: a deactivated place is refused in new locations and stays in history. Editing coordinates does not rewrite history, because every location row stores its own coordinates. Listed by `GET /places`, sorted by code.
+**Rules.** Migration 000003 installs 20 active public seaports, including `BRSSZ` Santos, `NLRTM` Rotterdam, `SGSIN` Singapore and `CNSHA` Shanghai. The database enforces immutable codes and unique active names across all owners. The `(owner_client_id, code)` index supports listing by code for an owner. A deactivated place stays in history and is refused in new locations. Each location row keeps its own coordinates when the catalog changes.
 
-**Written by:** the seed migration and API clients with `places:write` (`fleet_admin`, `admin`).
+**Audit identity.** The catalog rows record the disabled, keyless `system-places-catalog` client (`019af0d0-0000-7000-8000-000000000020`, role `viewer`) as their creator and updater. A Places downgrade discards the catalog and its history, while the client and the constraint recording its provenance remain until the API clients migration is rolled back. An upgrade fails if a pre-existing client without that provenance holds either reserved identifier.
+
+**Written by** migration 000003, the optional private demo warehouse seed and API clients with `places:write` (`fleet_admin`, `admin`).
 
 ---
 
