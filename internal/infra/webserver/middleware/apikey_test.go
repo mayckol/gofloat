@@ -173,9 +173,15 @@ func TestAPIKeyRefusesEveryMissingOrInvalidKeyWithTheSameGeneric401(t *testing.T
 	}
 }
 
-// TC-18: a key works until the instant it expires, with no reload in between.
+// TC-18: a key works until the instant it expires and stays expired on retry, with no reload.
 func TestAPIKeyExpiresExactlyAtExpiresAt(t *testing.T) {
 	raw, _, store := storedKey(t, expiry)
+	now := expiry.Add(-time.Nanosecond)
+	authenticator := middleware.NewAPIKeyAuthenticator(store, func() time.Time { return now })
+	handler := middleware.Authenticate(authenticator)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
 	tests := []struct {
 		name       string
 		now        time.Time
@@ -183,13 +189,20 @@ func TestAPIKeyExpiresExactlyAtExpiresAt(t *testing.T) {
 	}{
 		{"1 ns before", expiry.Add(-time.Nanosecond), http.StatusOK},
 		{"at expires_at", expiry, http.StatusUnauthorized},
-		{"1 s after", expiry.Add(time.Second), http.StatusUnauthorized},
+		{"1 ns after", expiry.Add(time.Nanosecond), http.StatusUnauthorized},
+		{"retry after expiry", expiry.Add(time.Nanosecond), http.StatusUnauthorized},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := serveAPIKey(store, tt.now, keyRequest(raw), http.StatusOK)
+			now = tt.now
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, keyRequest(raw))
 
-			assert.Equal(t, tt.wantStatus, result.rec.Code)
+			require.Equal(t, tt.wantStatus, response.Code)
+			if tt.wantStatus == http.StatusUnauthorized {
+				assert.JSONEq(t, `{"type":"about:blank","title":"Unauthorized","status":401,"detail":"Authentication is required.",`+
+					`"code":"auth.unauthenticated","request_id":""}`, response.Body.String())
+			}
 		})
 	}
 }

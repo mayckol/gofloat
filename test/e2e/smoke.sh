@@ -29,6 +29,10 @@ failure_reported=0
 traffic_pids=()
 worker_container=""
 fresh_ids=()
+demo_expires_at=unreached
+demo_expired=unreached
+demo_ping=unreached
+demo_ping_retry=unreached
 declare -A BURST_COUNTS=()
 
 # --- failing and cleaning up ---
@@ -54,6 +58,9 @@ on_exit() {
   if (( status != 0 && failure_reported == 0 )); then
     echo "FAIL $TC: unexpected error: '$command' exited with $status" >&2
   fi
+  printf '   demo admin key expires_at: %s (expired: %s)\n' "$demo_expires_at" "$demo_expired"
+  printf '   demo admin key ping: %s\n' "$demo_ping"
+  printf '   demo admin key ping retry: %s\n' "$demo_ping_retry"
   for pid in "${traffic_pids[@]}"; do
     kill "$pid" 2>/dev/null || true
   done
@@ -459,14 +466,24 @@ tc11_smoke_key_served() {
   check "TC-11 (keys) make client-create and make key-create give smoke its own admin key, served by both replicas within 15 s"
   run_make "$WORK/client-create.out" client-create name="$smoke_client" role=admin
   # stdout is captured alone, as a script would: it must hold the key and nothing else.
-  smoke_key=$(make key-create client="$smoke_client" ttl=1h 2> "$WORK/key-create.err") \
-    || fail "make key-create client=$smoke_client ttl=1h" "exit code $?, stderr $(head -c 300 "$WORK/key-create.err")" "exit code 0"
+  smoke_key=$(make key-create client="$smoke_client" ttl=1h 2> /dev/null) \
+    || fail "make key-create client=$smoke_client ttl=1h" "exit code $?" "exit code 0"
   [[ $smoke_key =~ ^gf_(live|test)_[0-9A-Za-z]{12}_[0-9A-Za-z]{49}$ ]] \
     || fail "stdout of make key-create" "$(wc -l <<< "$smoke_key") line(s), ${#smoke_key} characters" "exactly one line, the key"
   smoke_key_id=${smoke_key:8:12}
   poll 15 0.5 key_answers 404 "$smoke_key" \
     || fail "GET /api/v1/ping with smoke's key to both replicas within 15 s" "status $STATUS (curl exit $CURL_RC), body $(head -c 200 "$WORK/resp.b")" "404 route.not_found"
   expect_problem 404 "Not Found" route.not_found
+}
+
+tc14_places_catalog() {
+  check "TC-14 (Places) the smoke admin key can read Santos through nginx"
+  local place
+  req GET /api/v1/places/BRSSZ -H "X-API-Key: $smoke_key"
+  expect_eq "GET /api/v1/places/BRSSZ status" "$STATUS" 200
+  place=$(jq -c '[.code, .name]' "$WORK/resp.b")
+  expect_eq "place code and name" "$place" '["BRSSZ","Santos"]'
+  echo "   GET /api/v1/places/BRSSZ: $STATUS $place"
 }
 
 # access_identity REQUEST_ID prints [client, role, key_id] of the api access line ("request") with that request_id.
@@ -480,23 +497,42 @@ psql_value() {
   docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "$1"' sh "$1"
 }
 
-# The demo keys expire 90 days after the first seed and are never renewed, so the answer follows the
-# expires_at of the seeded row: smoke passes on an old dev volume too, and names the fix.
+demo_ping_result() {
+  local code
+  code=$(jq -er '.code | strings | select(test("^[a-z_]+\\.[a-z_]+$"))' "$WORK/resp.b" 2> /dev/null) || code=unavailable
+  printf '%s %s\n' "$STATUS" "$code"
+}
+
+# The demo keys expire 90 days after the first seed and are never renewed, so expect the
+# ping response that corresponds to the stored expires_at on either a fresh or an old volume.
 tc11_demo_admin_key() {
   check "TC-11 (keys) the demo admin key of .env.example gets 404 until its seeded expires_at, 401 after it"
-  local key has_expired
+  local key expiry_row expires_at has_expired
   key=$(sed -n 's/^# DEMO_ADMIN_API_KEY=//p' .env.example)
   [[ $key =~ ^gf_test_[0-9A-Za-z]{12}_[0-9A-Za-z]{49}$ ]] \
-    || fail "DEMO_ADMIN_API_KEY line of .env.example" "\"$key\"" "one well-formed gf_test_ key"
-  has_expired=$(psql_value "SELECT expires_at <= now() FROM api_keys WHERE key_id = '${key:8:12}'" 2>&1 || true)
+    || fail "DEMO_ADMIN_API_KEY line of .env.example" "missing or malformed value" "one well-formed gf_test_ key"
+  expiry_row=$(psql_value "SELECT expires_at AT TIME ZONE 'UTC', expires_at <= now() FROM api_keys WHERE key_id = '${key:8:12}'" 2> /dev/null) \
+    || fail "reading demo admin key expiry" "exit code $?" "exit code 0"
+  IFS='|' read -r expires_at has_expired <<< "$expiry_row"
+  [[ $expires_at =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?$ ]] \
+    || fail "demo admin key expiry" "missing or malformed timestamp" "a seeded UTC timestamp"
+  demo_expires_at="$expires_at UTC"
+  [[ $has_expired =~ ^[ft]$ ]] || fail "demo admin key expired flag" "missing or malformed value" "t or f"
+  demo_expired=$has_expired
+
   req GET /api/v1/ping -H "X-API-Key: $key"
+  demo_ping=$(demo_ping_result)
   case $has_expired in
-    f) expect_problem 404 "Not Found" route.not_found ;;
-    t)
-      expect_problem 401 "Unauthorized" auth.unauthenticated
-      echo "   the demo keys have expired: run docker compose down -v (it deletes the dev database), then make docker-run, for fresh ones"
+    f)
+      demo_ping_retry="not applicable"
+      expect_problem 404 "Not Found" route.not_found
       ;;
-    *) fail "expires_at <= now() of the seeded key_id ${key:8:12}" "\"$has_expired\"" "t or f (is the seed applied?)" ;;
+    t)
+      expect_problem 401 "Unauthorized" auth.unauthenticated "Authentication is required."
+      req GET /api/v1/ping -H "X-API-Key: $key"
+      demo_ping_retry=$(demo_ping_result)
+      expect_problem 401 "Unauthorized" auth.unauthenticated "Authentication is required."
+      ;;
   esac
 }
 
@@ -826,6 +862,7 @@ tc21_postgres_on_loopback_only
 tc16_telemetry_metrics_served
 tc20_readyz_follows_postgres
 tc11_smoke_key_served
+tc14_places_catalog
 
 refill
 tc6_request_ids
