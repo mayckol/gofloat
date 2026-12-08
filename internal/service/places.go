@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -14,6 +15,7 @@ import (
 
 type PlacesRepository interface {
 	GetVisible(context.Context, entity.Principal, string, bool) (entity.Place, error)
+	LockVisible(context.Context, entity.Principal, string) (entity.Place, error)
 	ListVisible(context.Context, entity.Principal, entity.PlaceFilter) ([]entity.Place, error)
 	Insert(context.Context, entity.NewPlace, uuid.UUID) (entity.Place, error)
 	Lock(context.Context, string) (entity.Place, error)
@@ -24,10 +26,11 @@ type PlacesRepository interface {
 type Places struct {
 	repo PlacesRepository
 	tx   database.TxManager
+	now  func() time.Time
 }
 
-func NewPlaces(repo PlacesRepository, tx database.TxManager) *Places {
-	return &Places{repo: repo, tx: tx}
+func NewPlaces(repo PlacesRepository, tx database.TxManager, now func() time.Time) *Places {
+	return &Places{repo: repo, tx: tx, now: now}
 }
 
 type PlaceListOptions struct {
@@ -107,7 +110,22 @@ func (s *Places) Get(ctx context.Context, principal entity.Principal, code strin
 
 // LookupActive resolves catalog coordinates for a location using the caller's visibility.
 func (s *Places) LookupActive(ctx context.Context, principal entity.Principal, code string) (entity.Place, error) {
-	place, err := s.repo.GetVisible(ctx, principal, code, true)
+	return s.lookupActive(ctx, principal, code, func(ctx context.Context, principal entity.Principal, code string) (entity.Place, error) {
+		return s.repo.GetVisible(ctx, principal, code, true)
+	})
+}
+
+// LookupActiveForWrite resolves a place inside the transaction that will save the
+// location. The shared lock keeps the place active through the location write.
+func (s *Places) LookupActiveForWrite(ctx context.Context, principal entity.Principal, code string) (entity.Place, error) {
+	return s.lookupActive(ctx, principal, code, s.repo.LockVisible)
+}
+
+func (s *Places) lookupActive(ctx context.Context, principal entity.Principal, code string, lookup func(context.Context, entity.Principal, string) (entity.Place, error)) (entity.Place, error) {
+	if !principal.Role.Has(entity.PermPlacesRead) {
+		return entity.Place{}, apperr.ErrForbidden
+	}
+	place, err := lookup(ctx, principal, code)
 	if errors.Is(err, database.ErrNotFound) {
 		return entity.Place{}, &apperr.Error{Kind: apperr.ErrValidation, Code: "location.place_not_found", Detail: "Place not found."}
 	}
@@ -149,7 +167,7 @@ func (s *Places) Patch(ctx context.Context, principal entity.Principal, code str
 	if err := patch.Validate(); err != nil {
 		return entity.Place{}, err
 	}
-	return s.change(ctx, code, version, func(ctx context.Context, current entity.Place) (entity.Place, error) {
+	return s.change(ctx, principal, code, version, func(ctx context.Context, current entity.Place) (entity.Place, error) {
 		next := current
 		next.Name = valueOr(patch.Name, current.Name)
 		next.Kind = valueOr(patch.Kind, current.Kind)
@@ -174,7 +192,7 @@ func (s *Places) setActive(ctx context.Context, principal entity.Principal, code
 	if !principal.Role.Has(entity.PermPlacesWrite) {
 		return entity.Place{}, apperr.ErrForbidden
 	}
-	return s.change(ctx, code, version, func(ctx context.Context, current entity.Place) (entity.Place, error) {
+	return s.change(ctx, principal, code, version, func(ctx context.Context, current entity.Place) (entity.Place, error) {
 		if (current.DeactivatedAt == nil) == active {
 			return current, nil
 		}
@@ -182,12 +200,15 @@ func (s *Places) setActive(ctx context.Context, principal entity.Principal, code
 	})
 }
 
-func (s *Places) change(ctx context.Context, code string, version int32, apply func(context.Context, entity.Place) (entity.Place, error)) (entity.Place, error) {
+func (s *Places) change(ctx context.Context, principal entity.Principal, code string, version int32, apply func(context.Context, entity.Place) (entity.Place, error)) (entity.Place, error) {
 	var result entity.Place
 	err := s.tx.WithTx(ctx, func(ctx context.Context) error {
 		current, err := s.repo.Lock(ctx, code)
 		if err != nil {
 			return err
+		}
+		if !principal.CredentialExpiresAt.IsZero() && !s.now().Before(principal.CredentialExpiresAt) {
+			return apperr.ErrUnauthenticated
 		}
 		if current.Version != version {
 			return database.ErrVersionMismatch
