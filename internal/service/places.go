@@ -26,11 +26,12 @@ type PlacesRepository interface {
 type Places struct {
 	repo PlacesRepository
 	tx   database.TxManager
+	keys entity.KeyStore
 	now  func() time.Time
 }
 
-func NewPlaces(repo PlacesRepository, tx database.TxManager, now func() time.Time) *Places {
-	return &Places{repo: repo, tx: tx, now: now}
+func NewPlaces(repo PlacesRepository, tx database.TxManager, keys entity.KeyStore, now func() time.Time) *Places {
+	return &Places{repo: repo, tx: tx, keys: keys, now: now}
 }
 
 type PlaceListOptions struct {
@@ -118,7 +119,16 @@ func (s *Places) LookupActive(ctx context.Context, principal entity.Principal, c
 // LookupActiveForWrite resolves a place inside the transaction that will save the
 // location. The shared lock keeps the place active through the location write.
 func (s *Places) LookupActiveForWrite(ctx context.Context, principal entity.Principal, code string) (entity.Place, error) {
-	return s.lookupActive(ctx, principal, code, s.repo.LockVisible)
+	return s.lookupActive(ctx, principal, code, func(ctx context.Context, principal entity.Principal, code string) (entity.Place, error) {
+		place, err := s.repo.LockVisible(ctx, principal, code)
+		if err != nil {
+			return entity.Place{}, err
+		}
+		if s.credentialExpired(principal) {
+			return entity.Place{}, apperr.ErrUnauthenticated
+		}
+		return place, nil
+	})
 }
 
 func (s *Places) lookupActive(ctx context.Context, principal entity.Principal, code string, lookup func(context.Context, entity.Principal, string) (entity.Place, error)) (entity.Place, error) {
@@ -150,9 +160,15 @@ func (s *Places) Create(ctx context.Context, principal entity.Principal, in enti
 	}
 	var result entity.Place
 	err := s.tx.WithTx(ctx, func(ctx context.Context) error {
+		if err := s.authorizeWrite(principal); err != nil {
+			return err
+		}
 		var err error
 		result, err = s.repo.Insert(ctx, in, principal.ID)
-		return err
+		if err != nil {
+			return err
+		}
+		return s.authorizeWrite(principal)
 	})
 	if err != nil {
 		return entity.Place{}, catalogError(err)
@@ -207,19 +223,49 @@ func (s *Places) change(ctx context.Context, principal entity.Principal, code st
 		if err != nil {
 			return err
 		}
-		if !principal.CredentialExpiresAt.IsZero() && !s.now().Before(principal.CredentialExpiresAt) {
-			return apperr.ErrUnauthenticated
+		if err := s.authorizeWrite(principal); err != nil {
+			return err
 		}
 		if current.Version != version {
 			return database.ErrVersionMismatch
 		}
 		result, err = apply(ctx, current)
-		return err
+		if err != nil {
+			return err
+		}
+		return s.authorizeWrite(principal)
 	})
 	if err != nil {
 		return entity.Place{}, catalogError(err)
 	}
 	return result, nil
+}
+
+func (s *Places) credentialExpired(principal entity.Principal) bool {
+	return !principal.CredentialExpiresAt.IsZero() && !s.now().Before(principal.CredentialExpiresAt)
+}
+
+func (s *Places) authorizeWrite(principal entity.Principal) error {
+	if s.credentialExpired(principal) {
+		return apperr.ErrUnauthenticated
+	}
+	if principal.CredentialID == "" {
+		return nil
+	}
+	if s.keys == nil {
+		return apperr.ErrUnauthenticated
+	}
+	record, found, err := s.keys.Lookup(principal.CredentialID)
+	if err != nil {
+		return err
+	}
+	if !found || record.KeyID != principal.CredentialID || record.ClientID != principal.ID || !s.now().Before(record.ExpiresAt) {
+		return apperr.ErrUnauthenticated
+	}
+	if !record.Role.Has(entity.PermPlacesWrite) {
+		return apperr.ErrForbidden
+	}
+	return nil
 }
 
 func valueOr[T any](value *T, fallback T) T {
