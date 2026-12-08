@@ -56,13 +56,21 @@ func (vesselBody) Schema() *z.StructSchema {
 
 const bigLimit = 1 << 20
 
-// decodeVessel runs Decode through Handle on a request whose body is capped at limit bytes, as a route does.
-func decodeVessel(t *testing.T, body io.Reader, limit int64) (*httptest.ResponseRecorder, vesselBody) {
+type requestDecoder func(*http.Request, handlers.RequestBody) error
+
+var vesselDecoders = map[string]requestDecoder{
+	"Decode":       handlers.Decode,
+	"DecodeObject": handlers.DecodeObject,
+}
+
+// decodeVessel runs the decoder through Handle with a request body capped at limit bytes, as a route does.
+func decodeVessel(t *testing.T, decode requestDecoder, body io.Reader, limit int64) (*httptest.ResponseRecorder, vesselBody) {
 	t.Helper()
 	var dst vesselBody
 	rec, _ := handle(t, context.Background(), func(w http.ResponseWriter, r *http.Request) error {
+		r.Header.Set("Content-Type", "application/json")
 		r.Body = http.MaxBytesReader(w, io.NopCloser(body), limit)
-		return handlers.Decode(r, &dst)
+		return decode(r, &dst)
 	})
 	return rec, dst
 }
@@ -81,12 +89,37 @@ func TestDecodeAnswers400ForABodyThatIsNotOneJSONObject(t *testing.T) {
 		{"top-level array", `[{"name":"a"}]`, "The request body must be an object."},
 		{"top-level string", `"a"`, "The request body must be an object."},
 	}
+	for name, decode := range vesselDecoders {
+		for _, tt := range tests {
+			t.Run(name+"/"+tt.name, func(t *testing.T) {
+				rec, _ := decodeVessel(t, decode, strings.NewReader(tt.body), bigLimit)
+
+				assert.Equal(t, http.StatusBadRequest, rec.Code)
+				assert.Equal(t, wantProblem(400, "Bad Request", "request.malformed", tt.wantDetail), problemBody(t, rec))
+			})
+		}
+	}
+}
+
+func TestDecodeNullRequiresObjectOnlyWhenOptedIn(t *testing.T) {
+	validation := wantProblem(422, "Unprocessable Entity", "validation.failed", "The request body has invalid fields.")
+	validation["errors"] = fieldErrors("name", "is required")
+	tests := []struct {
+		name       string
+		decode     requestDecoder
+		wantStatus int
+		want       map[string]any
+	}{
+		{"Decode", handlers.Decode, http.StatusUnprocessableEntity, validation},
+		{"DecodeObject", handlers.DecodeObject, http.StatusBadRequest,
+			wantProblem(400, "Bad Request", "request.malformed", "The request body must be an object.")},
+	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rec, _ := decodeVessel(t, strings.NewReader(tt.body), bigLimit)
+			rec, _ := decodeVessel(t, tt.decode, strings.NewReader("null"), bigLimit)
 
-			assert.Equal(t, http.StatusBadRequest, rec.Code)
-			assert.Equal(t, wantProblem(400, "Bad Request", "request.malformed", tt.wantDetail), problemBody(t, rec))
+			assert.Equal(t, tt.wantStatus, rec.Code)
+			assert.Equal(t, tt.want, problemBody(t, rec))
 		})
 	}
 }
@@ -125,16 +158,18 @@ func TestDecodeAnswers422WithTheFieldsTheClientSent(t *testing.T) {
 		{"nested schema rule is named by its whole path", `{"name":"a","capacity_tonnes":5,"location":{"latitude":-95}}`, "-95",
 			fieldErrors("location.latitude", "must be at least -90")},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			rec, _ := decodeVessel(t, strings.NewReader(tt.body), bigLimit)
+	for name, decode := range vesselDecoders {
+		for _, tt := range tests {
+			t.Run(name+"/"+tt.name, func(t *testing.T) {
+				rec, _ := decodeVessel(t, decode, strings.NewReader(tt.body), bigLimit)
 
-			assert.Equal(t, http.StatusUnprocessableEntity, rec.Code)
-			want := wantProblem(422, "Unprocessable Entity", "validation.failed", "The request body has invalid fields.")
-			want["errors"] = tt.want
-			assert.Equal(t, want, problemBody(t, rec))
-			assert.NotContains(t, rec.Body.String(), tt.rejected, "no message may hold the rejected value")
-		})
+				assert.Equal(t, http.StatusUnprocessableEntity, rec.Code)
+				want := wantProblem(422, "Unprocessable Entity", "validation.failed", "The request body has invalid fields.")
+				want["errors"] = tt.want
+				assert.Equal(t, want, problemBody(t, rec))
+				assert.NotContains(t, rec.Body.String(), tt.rejected, "no message may hold the rejected value")
+			})
+		}
 	}
 }
 
@@ -148,20 +183,24 @@ func fieldErrors(pairs ...string) []any {
 }
 
 func TestDecodeFillsDstAndWritesNothingForAValidBody(t *testing.T) {
-	body := `{"name":"Aurora","capacity_tonnes":12.5,"crew":3,"active":true,"location":{"latitude":10,"longitude":-20}}`
+	body := " \t\r\n" + `{"name":"Aurora","capacity_tonnes":12.5,"crew":3,"active":true,"attributes":null,"location":{"latitude":10,"longitude":-20}}`
 
-	rec, dst := decodeVessel(t, strings.NewReader(body), bigLimit)
+	for name, decode := range vesselDecoders {
+		t.Run(name, func(t *testing.T) {
+			rec, dst := decodeVessel(t, decode, strings.NewReader(body), bigLimit)
 
-	assert.Equal(t, vesselBody{
-		Name: "Aurora", CapacityTonnes: 12.5, Crew: 3, Active: true,
-		Location: &location{Latitude: 10, Longitude: -20},
-	}, dst)
-	assert.Empty(t, rec.Body.String())
-	assert.Empty(t, rec.Header().Get("Content-Type"))
+			assert.Equal(t, vesselBody{
+				Name: "Aurora", CapacityTonnes: 12.5, Crew: 3, Active: true,
+				Location: &location{Latitude: 10, Longitude: -20},
+			}, dst)
+			assert.Empty(t, rec.Body.String())
+			assert.Empty(t, rec.Header().Get("Content-Type"))
+		})
+	}
 }
 
 func TestDecodeAppliesTheBodyLimitToTheLastByte(t *testing.T) {
-	body := `{"name":"Aurora","capacity_tonnes":5}`
+	body := ` {"name":"Aurora","capacity_tonnes":5}`
 	tests := []struct {
 		name       string
 		body       string
@@ -169,20 +208,23 @@ func TestDecodeAppliesTheBodyLimitToTheLastByte(t *testing.T) {
 		wantStatus int
 	}{
 		{"exactly the limit decodes", body, int64(len(body)), http.StatusOK},
+		{"limit reached before the value", " " + body, 2, http.StatusRequestEntityTooLarge},
 		{"one byte over after the value", body + " ", int64(len(body)), http.StatusRequestEntityTooLarge},
 		{"one byte over inside the value", strings.Replace(body, "Aurora", "Auroras", 1), int64(len(body)), http.StatusRequestEntityTooLarge},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			rec, dst := decodeVessel(t, strings.NewReader(tt.body), tt.limit)
+	for name, decode := range vesselDecoders {
+		for _, tt := range tests {
+			t.Run(name+"/"+tt.name, func(t *testing.T) {
+				rec, dst := decodeVessel(t, decode, strings.NewReader(tt.body), tt.limit)
 
-			assert.Equal(t, tt.wantStatus, rec.Code)
-			if tt.wantStatus == http.StatusOK {
-				assert.Equal(t, "Aurora", dst.Name)
-				return
-			}
-			assert.Equal(t, wantProblem(http.StatusRequestEntityTooLarge, http.StatusText(http.StatusRequestEntityTooLarge), "request.too_large", "The request body is too large."), problemBody(t, rec))
-		})
+				assert.Equal(t, tt.wantStatus, rec.Code)
+				if tt.wantStatus == http.StatusOK {
+					assert.Equal(t, "Aurora", dst.Name)
+					return
+				}
+				assert.Equal(t, wantProblem(http.StatusRequestEntityTooLarge, http.StatusText(http.StatusRequestEntityTooLarge), "request.too_large", "The request body is too large."), problemBody(t, rec))
+			})
+		}
 	}
 }
 
@@ -207,24 +249,31 @@ func TestDecodeLeavesAReadCutByTheDeadlineToAnswer503(t *testing.T) {
 		name string
 		data string
 	}{
+		{"before the first value", " \t"},
 		{"inside the value", `{"name":"Auro`},
 		{"after the first value", `{"name":"Aurora"}`},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			rec, _ := decodeVessel(t, &cutReader{data: tt.data, err: deadline}, bigLimit)
+	for name, decode := range vesselDecoders {
+		for _, tt := range tests {
+			t.Run(name+"/"+tt.name, func(t *testing.T) {
+				rec, _ := decodeVessel(t, decode, &cutReader{data: tt.data, err: deadline}, bigLimit)
 
-			assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
-			assert.Equal(t, "1", rec.Header().Get("Retry-After"))
-			body := problemBody(t, rec)
-			assert.Equal(t, "request.timeout", body["code"])
-		})
+				assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+				assert.Equal(t, "1", rec.Header().Get("Retry-After"))
+				body := problemBody(t, rec)
+				assert.Equal(t, "request.timeout", body["code"])
+			})
+		}
 	}
 }
 
 func TestDecodeAnswers400ForAReadThatFailsForAnotherReason(t *testing.T) {
-	rec, _ := decodeVessel(t, &cutReader{data: `{"name":"Auro`, err: errors.New("connection reset by peer")}, bigLimit)
+	for name, decode := range vesselDecoders {
+		t.Run(name, func(t *testing.T) {
+			rec, _ := decodeVessel(t, decode, &cutReader{data: `{"name":"Auro`, err: errors.New("connection reset by peer")}, bigLimit)
 
-	require.Equal(t, http.StatusBadRequest, rec.Code)
-	assert.Equal(t, "request.malformed", problemBody(t, rec)["code"])
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+			assert.Equal(t, "request.malformed", problemBody(t, rec)["code"])
+		})
+	}
 }

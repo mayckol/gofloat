@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"bufio"
 	"cmp"
 	"encoding"
 	"encoding/json"
@@ -25,7 +26,10 @@ type RequestBody interface {
 	Schema() *z.StructSchema
 }
 
-var errSecondValue = errors.New("the body holds more than one JSON value")
+var (
+	errSecondValue    = errors.New("the body holds more than one JSON value")
+	errExpectedObject = errors.New("the body must begin with a JSON object")
+)
 
 // Decode reads the JSON body of r into dst, then checks dst against its schema.
 // Malformed JSON, an empty body, a second value, an unknown field and a wrong top-level type give a 400.
@@ -34,7 +38,37 @@ var errSecondValue = errors.New("the body holds more than one JSON value")
 // A body read cut by the read deadline is returned as is, for Handle to answer 503.
 // Only the first problem of the decoder is reported, and the schema is not run on a body that failed to decode.
 func Decode(r *http.Request, dst RequestBody) error {
-	if err := readJSON(r.Body, dst); err != nil {
+	return decode(r.Body, dst)
+}
+
+// DecodeObject applies Decode's body and field rules and requires a top-level JSON object.
+// A literal null body gives a 400 before field validation.
+func DecodeObject(r *http.Request, dst RequestBody) error {
+	body := bufio.NewReader(r.Body)
+	if err := expectObject(body); err != nil {
+		return decodeError(err)
+	}
+	return decode(body, dst)
+}
+
+func expectObject(body *bufio.Reader) error {
+	for {
+		first, err := body.ReadByte()
+		if err != nil {
+			return err
+		}
+		if strings.ContainsRune(" \t\r\n", rune(first)) {
+			continue
+		}
+		if first != '{' {
+			return errExpectedObject
+		}
+		return body.UnreadByte()
+	}
+}
+
+func decode(body io.Reader, dst RequestBody) error {
+	if err := readJSON(body, dst); err != nil {
 		return decodeError(err)
 	}
 	return validate(dst)
@@ -67,6 +101,8 @@ func decodeError(err error) error {
 		return fmt.Errorf("read request body: %w", err)
 	case errors.As(err, &wrongType):
 		return wrongTypeError(wrongType)
+	case errors.Is(err, errExpectedObject):
+		return malformed(err, "The request body must be an object.")
 	}
 	return malformed(err, malformedDetail(err))
 }
