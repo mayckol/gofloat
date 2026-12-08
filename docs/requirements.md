@@ -14,31 +14,33 @@ Functional (FR) and non-functional (NFR) requirements of the logistics API. Each
 
 | ID | Requirement | Source | Worst case if it breaks |
 |---|---|---|---|
-| FR-01 | An API client can register a vessel with name, capacity in tonnes and an optional location (coordinates, a port code, or both). The response is `201` with `Location` and `ETag`. | Q1 | Vessels can't be added, so no cargo can be created |
+| FR-01 | An API client can register a vessel with name, capacity in tonnes and an optional location (coordinates, a place code, or both). The response is `201` with `Location` and `ETag`. | Q1 | Vessels can't be added, so no cargo can be created |
 | FR-02 | An API client can list vessels, paginated by cursor. Deleted vessels are hidden unless `?include_deleted=true`. | Q1, Q11 | Clients can't find a vessel to assign cargo to |
-| FR-03 | An API client can get one vessel's details: name, capacity, current location. Without `internal:read` the location shows only the port, or at sea, never coordinates (Q34). | Challenge | The core "vessel details" requirement fails |
+| FR-03 | An API client can get one vessel's details: name, capacity, current location. Without `internal:read` the location shows only the place, or at sea, never coordinates (Q34). | Challenge | The core "vessel details" requirement fails |
 | FR-04 | An API client can update a vessel's name and capacity (`PATCH /vessels/{id}`) and, separately, its location (`PUT /vessels/{id}/location`, Q24). `If-Match` is required on the `PATCH` and optional on the location `PUT`. A capacity below the weight the vessel currently carries is rejected. | Q1, Q13, A5 | A vessel ends up carrying more than its capacity, or two editors overwrite each other |
-| FR-05 | Every vessel location change appends a position to the vessel's position log, in the same transaction. A change is any difference in latitude, longitude or port code. Past positions are never changed. | Q19 | Where a ship was is lost, and cargo history has gaps |
+| FR-05 | Every vessel location change appends a position to the vessel's position log, in the same transaction. A change is any difference in latitude, longitude or place code. Past positions are never changed. | Q19 | Where a ship was is lost, and cargo history has gaps |
 | FR-06 | An API client can delete a vessel, sending `If-Match`. The delete is soft: the vessel is marked with `deleted_at` and `deleted_by`, stays readable by id, and its history is untouched. It is refused with `409 vessel.has_active_cargo` while cargo on board is `pending` or `in_transit`. A deleted vessel can't receive cargo, reassignments or positions (`vessel.deleted`); its name can be reused. | A3, Q26 | A retired ship keeps getting cargo, or its history points at nothing |
 
-### Ports
+### Places
 
 | ID | Requirement | Source | Worst case if it breaks |
 |---|---|---|---|
-| FR-31 | An API client can list the known ports (code, name, coordinates), sorted by code. Ports are read-only. | Q21 | Clients can't find a valid port code |
+| FR-31 | An API client can list places (code, name, kind, coordinates), sorted by code, filtered by `kind`, and get one by code. It sees public places and its own private ones; deactivated places only with `?include_inactive=true`. | Q21 | Clients can't find a valid place code |
+| FR-39 | An API client with `places:write` can add a place, edit its name, kind and coordinates (`If-Match`), and deactivate or reactivate it. A place is never deleted; a deactivated place is refused in new locations (`422 location.place_inactive`) and stays in history. | Q21 | A new warehouse or terminal can't be used, or history points to a place that vanished |
 
 ### Cargoes
 
 | ID | Requirement | Source | Worst case if it breaks |
 |---|---|---|---|
-| FR-07 | An API client can create a cargo with description, weight in tonnes and an existing vessel. It starts as `pending`. The response is `201` with `Location` and `ETag`. | Challenge, Q4 | Cargo can't be registered |
-| FR-08 | Creating a cargo writes a `created` tracking entry at the vessel's current location, in the same transaction. | Q2 | History has no starting point |
+| FR-07 | An API client can create a cargo with description, weight in tonnes, an existing vessel, an origin and a destination (each a place, coordinates, or both; Q35). It starts as `pending`. The response is `201` with `Location` and `ETag`. | Challenge, Q4 | Cargo can't be registered |
+| FR-08 | Creating a cargo writes a `created` tracking entry at the cargo's origin, in the same transaction. | Q2 | History has no starting point |
 | FR-09 | An API client can list cargoes, filtered by status and/or vessel, paginated by cursor. | Challenge, Q11 | Clients can't see what is pending or on a ship |
 | FR-10 | An API client can get one cargo, including its status and vessel. | Challenge | The core "retrieve cargo" requirement fails |
-| FR-11 | An API client can update a cargo's description (until delivered) and its weight and vessel (only while `pending`), sending `If-Match`. | Q4, A10 | Delivered records change after the fact |
+| FR-11 | An API client can update a cargo's description (until delivered) and its weight, vessel, origin and destination (only while `pending`), sending `If-Match`. | Q4, A10 | Delivered records change after the fact |
 | FR-12 | An API client can change a cargo's status, forward only: `pending → in_transit → delivered`, sending `If-Match`. Any other transition, including any change from `delivered` or `cancelled`, is `409`. Cancelling goes through FR-34. | Challenge, Q3 | A delivered cargo goes back to pending; the audit trail lies |
 | FR-13 | A status change writes, in one transaction: the new status, a `status_change` tracking entry and an outbox event. Either all three are saved or none. | Q2, Q8 | Status and history disagree, or an event is lost |
 | FR-14 | The total weight of `pending` and `in_transit` cargo on a vessel never exceeds its capacity. Checked on cargo create, reassignment, weight change and vessel capacity decrease, safely under concurrent requests. | A5 | A ship is overloaded on paper |
+| FR-40 | Marking a cargo `delivered` writes its `status_change` tracking entry at the cargo's destination, not at the vessel's location; `in_transit` uses the vessel's location (Q35). | Q35 | A door delivery shows up in the history as the ship's position at sea |
 | FR-15 | Cargo cannot be deleted; it is closed as `delivered` or `cancelled`. | A3, Q26 | Audit history disappears |
 | FR-34 | An API client can cancel a `pending` cargo (`POST /cargoes/{id}/cancel`, `If-Match`, optional `note`). In one transaction: status `cancelled`, a `status_change` tracking entry, an outbox event; the vessel's capacity is freed. From any other status: `409 cargo.invalid_transition`. | Q3, Q26 | A dropped booking keeps blocking a ship's capacity forever |
 
@@ -46,8 +48,8 @@ Functional (FR) and non-functional (NFR) requirements of the logistics API. Each
 
 | ID | Requirement | Source | Worst case if it breaks |
 |---|---|---|---|
-| FR-16 | An API client can add a manual tracking entry (location required: coordinates, a port code or both, where a port-only location takes the port's coordinates; optional note) to a cargo that is not `delivered` or `cancelled`. The vessel and status at that moment are recorded automatically; `recorded_at` is set by the server. | Q2, A7, A9 | Movements can't be reported |
-| FR-17 | An API client can read a cargo's complete movement history: its tracking entries plus its vessel's positions while the cargo was `in_transit`, oldest first, paginated. Every item carries the same `location` object; a corrected item carries `corrected_by` and stays in the list. Without `internal:read` the client gets the customer view (Q34): no coordinates, port arrivals and departures instead of raw vessel positions, only the entries meant for the customer, and only the latest version of a corrected entry. | Challenge, Q19 | The core "tracking history" requirement fails |
+| FR-16 | An API client can add a manual tracking entry (location required: coordinates, a place code or both, where a place-only location takes the place's coordinates; optional note) to a cargo that is not `delivered` or `cancelled`. The vessel and status at that moment are recorded automatically; `recorded_at` is set by the server. | Q2, A7, A9 | Movements can't be reported |
+| FR-17 | An API client can read a cargo's complete movement history: its tracking entries plus its vessel's positions while the cargo was `in_transit`, oldest first, paginated. Every item carries the same `location` object; a corrected item carries `corrected_by` and stays in the list. Without `internal:read` the client gets the customer view (Q34): no coordinates, arrivals at and departures from places instead of raw vessel positions, only the entries meant for the customer, and only the latest version of a corrected entry. | Challenge, Q19 | The core "tracking history" requirement fails |
 | FR-18 | Tracking entries can never be changed or deleted, not even with direct SQL. | Challenge, A4 | History can be rewritten; the audit requirement fails |
 | FR-35 | An API client can correct a wrong `manual` tracking entry (`POST /cargoes/{id}/tracking` with `corrects_id` and a required `note`) or a wrong vessel position (`POST /vessels/{id}/positions/{position_id}/correction`). The original stays; history marks it `corrected_by`. Each row can be corrected once. Correcting the vessel's latest position also updates its current location. | A4, Q26 | A wrong report stays in the history as truth forever |
 
@@ -84,12 +86,16 @@ Functional (FR) and non-functional (NFR) requirements of the logistics API. Each
 |---|---|
 | `vessel.name` | Required, 1–100 characters after trimming, unique ignoring case (A11) |
 | `vessel.capacity_tonnes` | Required, number > 0 and ≤ 1,000,000, up to 3 decimals |
-| `location` | Object; must contain coordinates, a `port_code`, or both; `null` is rejected (`422`); sent to `PUT /vessels/{id}/location`, it replaces the whole location |
+| `location` | Object; must contain coordinates, a `place_code`, or both; `null` is rejected (`422`); sent to `PUT /vessels/{id}/location`, it replaces the whole location |
 | `location.latitude` / `location.longitude` | −90..90 / −180..180, both present or both absent, up to 6 decimals (A6) |
-| `location.port_code` | 5-character uppercase UN/LOCODE that exists in `ports` (`422 location.port_not_found` otherwise) |
+| `location.place_code` | Code of an active place the client may see (`422 location.place_not_found` if unknown or another client's private place; `422 location.place_inactive` if deactivated) |
+| `place.code` | Required on create, never changed: UN/LOCODE for a public place, or `^[A-Z0-9][A-Z0-9-]{2,15}$`; unique (`409 place.code_taken`) |
+| `place.kind` | `seaport`, `airport`, `terminal`, `warehouse` or `depot` |
+| `place.owner_client_id` | Optional UUID of an existing client; `null` makes the place public |
 | `tracking.location` | Required on manual tracking entries |
 | `cargo.description` | Required, 1–500 characters after trimming |
 | `cargo.weight_tonnes` | Required, number > 0, up to 3 decimals |
+| `cargo.origin` / `cargo.destination` | Required on create; each a `location` object as above (a place, coordinates, or both); may be equal (Q35) |
 | `cargo.vessel_id` | Required, UUID of an existing vessel (`422` if it doesn't exist) |
 | `status` (on `PATCH /cargoes/{id}/status`) | `in_transit` or `delivered`; `cancelled` is only reachable through the cancel endpoint (`422` here) |
 | `tracking.visibility` | Optional, `internal` or `customer`. An entry written by the cargo's owner is always `customer`; one written by a platform system defaults to `internal` (Q34) |

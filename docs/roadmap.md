@@ -39,7 +39,7 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
 ### Wave 0.1: Requirements, roles, entities and use cases
 - [x] `docs/requirements.md`: FR-01…FR-33 (each with source and "worst case if it breaks"), validation rules per field, NFR-01…NFR-26 (each with how it is checked)
 - [x] `docs/roles.md`: five API roles (viewer, tracker, operator, fleet_admin, admin) with the permission matrix, plus outbox relay, event consumer, maintenance job, platform team (purpose, can, cannot)
-- [x] `docs/entities.md`: Vessel, VesselPosition, Cargo, TrackingEntry, CargoEvent, OutboxMessage, IdempotencyKey, Port, ApiClient, ApiKey (purpose, fields, rules, lifecycle, who writes)
+- [x] `docs/entities.md`: Vessel, VesselPosition, Cargo, TrackingEntry, CargoEvent, OutboxMessage, IdempotencyKey, Port (now Place), ApiClient, ApiKey (purpose, fields, rules, lifecycle, who writes)
 - [x] `docs/use-cases.md`: UC-01…UC-12 (actor, preconditions, main flow, alternate and error flows with HTTP codes) + traceability FR → UC
 - [ ] `docs/test-cases.md`: for each FR, the test cases and the bug each one would catch
 - [ ] `docs/api.md`: endpoint table (draft of the OpenAPI spec)
@@ -48,7 +48,7 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
 
 ### Wave 0.2: Diagrams (archify)
 - [ ] `docs/assets/diagrams/context.html`: system context (client → nginx → api-1/api-2 → Postgres; worker → Postgres / Kafka)
-- [ ] `docs/assets/diagrams/erd.html`: ports, api_clients, api_keys, vessels, vessel_positions, cargoes, tracking_entries, idempotency_keys, outbox, cargo_events
+- [ ] `docs/assets/diagrams/erd.html`: places, api_clients, api_keys, vessels, vessel_positions, cargoes, tracking_entries, idempotency_keys, outbox, cargo_events
 - [ ] `docs/assets/diagrams/cargo-status.html`: state machine pending → in_transit → delivered, and pending → cancelled
 - [ ] `docs/assets/diagrams/seq-status-change.html`: PATCH status → transaction (cargo + tracking + outbox) → relay → Kafka → consumer → cargo_events
 - [ ] `docs/assets/diagrams/seq-idempotent-post.html`: first request, concurrent duplicate (waits, then 409), replay, body mismatch, expired key
@@ -69,7 +69,7 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
   cmd/api/                          # HTTP server (+ `healthcheck`, client/key CLI)
   cmd/worker/                       # outbox relay + Kafka consumer + cleanup jobs
   configs/                          # env parsing + validation
-  internal/entity/                  # MODELS: structs + domain rules, no I/O (vessel, cargo, tracking, port, api key, role, principal)
+  internal/entity/                  # MODELS: structs + domain rules, no I/O (vessel, cargo, tracking, place, api key, role, principal)
   internal/dto/                     # JSON request/response shapes, location, page, problem
   internal/service/                 # SERVICES: business logic; depends only on the repository interfaces
   internal/service/mocks/           # service mocks for handler tests
@@ -159,26 +159,35 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
 
 Each wave includes: migration (with `down`), sqlc queries, repository (integration tests), service (unit tests with mocks), handler (unit tests with `httptest`), its section of `api/openapi.yaml`, and e2e happy + error paths. sqlc's generated types (for example `db.CargoStatus`) are mapped to domain types inside the repository; they never leave it. Services own transactions (`WithTx`); handlers never open one. Every new route declares its permission with `Require` (Q22); the route guard test from 1.6 enforces it.
 
+### Wave 2.0: Places (first feature of Phase 2)
+- [ ] Migration with down: `place_kind` enum and `places` as in [`entities.md`](entities.md#place) (Q21), plus about 20 real seaports inserted by the same migration
+- [ ] Permissions: `ports:read` renamed `places:read`; new `places:write` for `fleet_admin` and `admin` in the role map; the route guard test still passes
+- [ ] `GET /api/v1/places` (sorted by code, cursor pagination, filter `kind`, `?include_inactive=true`) and `GET /api/v1/places/{code}`; a client sees public places and its own private ones, `internal:read` sees all, another client's private place is `404`
+- [ ] `POST /api/v1/places`, `PATCH /api/v1/places/{code}` (name, kind, coordinates; `If-Match` required), `POST /api/v1/places/{code}/deactivate` and `/reactivate` (`If-Match`, no-op when already in that state) (UC-15); `created_by` / `updated_by` / `deactivated_by` from the `Principal`
+- [ ] A place lookup the later waves reuse for `location.place_code`: unknown or not visible → `422 location.place_not_found`, deactivated → `422 location.place_inactive`
+- [ ] Demo private places in `internal/infra/database/seed` (one warehouse owned by a demo `operator` client), safe to run again
+- [ ] OpenAPI: the places schemas and routes with `401`, `403`, `404`, `409`, `412`, `422`, `428`
+
+**Done when:** a `fleet_admin` key adds a warehouse owned by client A, edits it and deactivates it; client A's `viewer` sees it and client B's gets `404`; a `viewer` key gets `403` on `POST /places`; a second place with the same code gets `409`; the lookup returns `place_not_found` for client B and `place_inactive` after deactivation. Tests run as integration tests (testcontainers Postgres + `httptest.Server`), as in Wave 1.6.
+
 ### Wave 2.1: Vessels, position log, contract and e2e setup
 - [ ] Migrations:
-  - `ports` (code char(5) PK with the UN/LOCODE CHECK, name UNIQUE, latitude, longitude) + about 20 real ports inserted by the same migration (Q21)
-  - `vessels` (id, name, capacity_tonnes > 0, latitude, longitude, port_code FK, version, created_at, updated_at, created_by, updated_by, deleted_at, deleted_by) with the A6 CHECKs; UNIQUE index on `lower(name) WHERE deleted_at IS NULL`; index `(created_at, id) WHERE deleted_at IS NULL`
-  - `vessel_positions` (id, vessel_id FK `ON DELETE RESTRICT`, latitude, longitude NOT NULL, port_code FK, recorded_at, corrects_id, note, created_by); index `(vessel_id, recorded_at, id)`; UNIQUE `(corrects_id) WHERE corrects_id IS NOT NULL`; triggers rejecting UPDATE/DELETE/TRUNCATE
+  - `vessels` (id, name, capacity_tonnes > 0, latitude, longitude, place_code FK, version, created_at, updated_at, created_by, updated_by, deleted_at, deleted_by) with the A6 CHECKs; UNIQUE index on `lower(name) WHERE deleted_at IS NULL`; index `(created_at, id) WHERE deleted_at IS NULL`
+  - `vessel_positions` (id, vessel_id FK `ON DELETE RESTRICT`, latitude, longitude NOT NULL, place_code FK, recorded_at, corrects_id, note, created_by); index `(vessel_id, recorded_at, id)`; UNIQUE `(corrects_id) WHERE corrects_id IS NOT NULL`; triggers rejecting UPDATE/DELETE/TRUNCATE
   - Coordinates are `numeric(9,6)`: Postgres rounds a 7th decimal with no error (1.2345678 is stored as 1.234568), so request validation rejects more than 6 decimals (A6) before a value reaches the database
 - [ ] `POST/GET/GET{id}/PATCH/DELETE /api/v1/vessels` (PATCH: name and capacity only); `PUT /api/v1/vessels/{id}/location` (Q24, `If-Match` optional); pagination; `ETag`; `If-Match` required on PATCH/DELETE; DELETE is a soft delete (A3); `GET /vessels?include_deleted=true`; `POST /vessels/{id}/positions/{position_id}/correction` (UC-14); every write sets `created_by` / `updated_by` from the `Principal` (Q27)
-- [ ] Vessel create and every location change insert one `vessel_positions` row in the same transaction; a port-only location takes the port's coordinates
+- [ ] Vessel create and every location change insert one `vessel_positions` row in the same transaction; a place-only location takes the place's coordinates
 - [ ] `PUT` and `DELETE` handlers are safe to repeat: nginx re-sends them once after a send error or a read timeout (`proxy_next_upstream error timeout`); the mechanism is chosen in this wave (for example, the location `PUT` ignores an identical report replayed with the same `X-Request-ID`)
-- [ ] Permission `internal:read` added to the role map for `tracker`, `fleet_admin` and `admin` (Q34); vessel reads without it return the location with `port_code` only (or `null` port for at sea), never coordinates. The projection happens in the service, and the OpenAPI schema marks latitude and longitude as optional
-- [ ] `GET /api/v1/ports` (read-only, sorted by code)
+- [ ] Permission `internal:read` added to the role map for `tracker`, `fleet_admin` and `admin` (Q34); vessel reads without it return the location with `place_code` only (or a `null` place for at sea or a place the client may not see), never coordinates. The projection happens in the service, and the OpenAPI schema marks latitude and longitude as optional
 - [ ] `internal/infra/database/seed/` demo vessels, applied by the compose `seed` service and by `make seed`
 - [ ] `docker-compose.test.yml` (API + Postgres, isolated ports and volumes) + e2e harness (HTTP client through nginx, API key, helpers) + `kin-openapi` check of every e2e response against `api/openapi.yaml`
 - [ ] Coverage gate turned on (see Wave 3.1 for the rule)
 
-**Done when:** CRUD works through nginx; a stale `If-Match` returns 412; a missing one returns 428; moving a vessel twice leaves 3 position rows (create + 2 moves); an unknown port code returns 422; a port-only location stores the port's coordinates; every e2e response matches the spec; a deleted vessel is hidden from the list, still readable by id, refuses a new position, and its name can be reused; correcting the latest position moves the vessel; a `viewer` key reading a vessel gets no coordinates while a `fleet_admin` key gets them.
+**Done when:** CRUD works through nginx; a stale `If-Match` returns 412; a missing one returns 428; moving a vessel twice leaves 3 position rows (create + 2 moves); an unknown place code returns 422; a port-only location stores the port's coordinates; every e2e response matches the spec; a deleted vessel is hidden from the list, still readable by id, refuses a new position, and its name can be reused; correcting the latest position moves the vessel; a `viewer` key reading a vessel gets no coordinates while a `fleet_admin` key gets them.
 
 ### Wave 2.2: Cargoes
-- [ ] Migration: `cargo_status` enum (`pending`, `in_transit`, `delivered`, `cancelled`); `cargoes` (id, description, weight_tonnes > 0, status, vessel_id FK `ON DELETE RESTRICT` NOT NULL, version, timestamps, created_by, updated_by, owner_client_id FK NOT NULL); indexes `(owner_client_id, created_at, id)`, `(owner_client_id, status, created_at, id)`, `(vessel_id, created_at, id)`, `(status, created_at, id)`, `(created_at, id)`, and partial `(vessel_id) INCLUDE (weight_tonnes) WHERE status IN ('pending', 'in_transit')` for the capacity check (see the index plan in [`entities.md`](entities.md#index-plan))
-- [ ] `POST /cargoes`, `GET /cargoes` (filter by status / vessel), `GET /cargoes/{id}`, `PATCH /cargoes/{id}` (description; weight and vessel only while `pending`)
+- [ ] Migration: `cargo_status` enum (`pending`, `in_transit`, `delivered`, `cancelled`); `cargoes` (id, description, weight_tonnes > 0, status, vessel_id FK `ON DELETE RESTRICT` NOT NULL, version, timestamps, created_by, updated_by, owner_client_id FK NOT NULL, origin and destination as `*_latitude`, `*_longitude`, `*_place_code` with the A6 CHECKs (Q35)); indexes `(owner_client_id, created_at, id)`, `(owner_client_id, status, created_at, id)`, `(vessel_id, created_at, id)`, `(status, created_at, id)`, `(created_at, id)`, and partial `(vessel_id) INCLUDE (weight_tonnes) WHERE status IN ('pending', 'in_transit')` for the capacity check (see the index plan in [`entities.md`](entities.md#index-plan))
+- [ ] `POST /cargoes`, `GET /cargoes` (filter by status / vessel), `GET /cargoes/{id}`, `PATCH /cargoes/{id}` (description; weight, vessel, origin and destination only while `pending`); origin and destination required on create; the owner sees its own origin and destination with coordinates
 - [ ] Capacity check on every path in A5, including the vessel capacity PATCH from 2.1
 - [ ] Deleting a vessel with `pending` or `in_transit` cargo returns 409 (`vessel.has_active_cargo`); a deleted vessel refuses new cargo and reassignment (`422 vessel.deleted`)
 - [ ] Owner filter (Q28): cargo create sets `owner_client_id` from the `Principal`; every cargo query takes the principal and adds `owner_client_id = $client` unless it has `cargoes:all`; another client's cargo returns 404. Applied in the repository layer, so 2.3 tracking routes inherit it
@@ -188,20 +197,20 @@ Each wave includes: migration (with `down`), sqlc queries, repository (integrati
 
 ### Wave 2.3: Tracking, status changes, outbox write
 - [ ] Migrations:
-  - `tracking_entries` (id, cargo_id FK, vessel_id FK `ON DELETE RESTRICT`, latitude, longitude, port_code FK, status_at_time, source `created|manual|status_change|correction`, visibility `internal|customer` (Q34), note, recorded_at, corrects_id, created_by); indexes `(cargo_id, recorded_at, id)` and UNIQUE `(corrects_id) WHERE corrects_id IS NOT NULL`; triggers rejecting UPDATE/DELETE/TRUNCATE; CHECK that `manual` and `correction` entries have a location
+  - `tracking_entries` (id, cargo_id FK, vessel_id FK `ON DELETE RESTRICT`, latitude, longitude, place_code FK, status_at_time, source `created|manual|status_change|correction`, visibility `internal|customer` (Q34), note, recorded_at, corrects_id, created_by); indexes `(cargo_id, recorded_at, id)` and UNIQUE `(corrects_id) WHERE corrects_id IS NOT NULL`; triggers rejecting UPDATE/DELETE/TRUNCATE; CHECK that `manual` and `correction` entries have a location
   - `outbox` (id bigserial, event_id uuid, aggregate_id, type, payload jsonb, created_at, published_at); partial index `WHERE published_at IS NULL`
-- [ ] Cargo creation writes a `created` tracking entry (back-fills 2.2)
+- [ ] Cargo creation writes a `created` tracking entry at the cargo's origin (back-fills 2.2); `delivered` writes its entry at the destination, `in_transit` at the vessel's location (Q35)
 - [ ] `PATCH /cargoes/{id}/status` with `If-Match`: in **one transaction**, check the transition, update the status, add a tracking entry, write an outbox row
 - [ ] `POST /cargoes/{id}/tracking` (409 `tracking.cargo_closed` on delivered or cancelled cargo); corrections with `corrects_id` + `note` (UC-14), each entry once; history marks corrected items with `corrected_by`
 - [ ] Cancel (from 2.2) now also writes its `status_change` tracking entry and outbox row
 - [ ] `GET /cargoes/{id}/tracking`: paginated, oldest first; returns the `UNION ALL` of the cargo's tracking entries and its vessel's positions recorded after its `in_transit` entry and before its `delivered` entry (no upper bound while still in transit; strictly after, so the position already on the status-change entry isn't repeated) (`source = vessel_position`). Both legs apply the cursor `(recorded_at, id) > (…)` and `LIMIT n+1` before the outer `ORDER BY … LIMIT`, so each leg uses its index (NFR-13)
-- [ ] Customer view of the history for keys without `internal:read` (Q34): no coordinates; vessel positions replaced by `port_arrival` / `port_departure` items derived from consecutive positions whose `port_code` changes (still paginated by cursor and served by the same indexes); only `customer` entries; a corrected entry shown only in its latest version; no `created_by`. `POST /cargoes/{id}/tracking` takes an optional `visibility` (owner-written entries are always `customer`)
+- [ ] Customer view of the history for keys without `internal:read` (Q34): no coordinates; vessel positions replaced by `arrival` / `departure` items derived from consecutive positions whose `place_code` changes (still paginated by cursor and served by the same indexes); only `customer` entries; a corrected entry shown only in its latest version; no `created_by`. `POST /cargoes/{id}/tracking` takes an optional `visibility` (owner-written entries are always `customer`)
 
-**Done when:** pending→delivered returns 409; two concurrent status updates give one 200 and one 412; each status change leaves exactly one tracking row and one outbox row; the history can't be changed even with direct SQL; a manual entry without a location returns 422; moving a vessel that carries two in-transit cargoes adds exactly one row, and both histories show it, while its pending and delivered cargoes do not. An `operator` reading its own cargo's history sees port arrivals and departures, its own entries and platform entries marked `customer`, and no coordinates; a `tracker` sees the raw positions with coordinates and every entry.
+**Done when:** pending→delivered returns 409; two concurrent status updates give one 200 and one 412; each status change leaves exactly one tracking row and one outbox row; the history can't be changed even with direct SQL; a manual entry without a location returns 422; moving a vessel that carries two in-transit cargoes adds exactly one row, and both histories show it, while its pending and delivered cargoes do not. An `operator` reading its own cargo's history sees arrivals at and departures from places, its own entries and platform entries marked `customer`, and no coordinates; a `tracker` sees the raw positions with coordinates and every entry.
 
 ### Wave 2.4: Idempotency (Postgres) + worker
 - [ ] Migration: `idempotency_keys` (client_id FK, method, path, key, request_hash, response_status, response_headers, response_body, created_at, expires_at); index `(expires_at)` for the cleanup job; UNIQUE `(client_id, method, path, key)`: the client, not the key, so retries survive a key rotation. `path` is the real request path (`/api/v1/cargoes/<id>/tracking`), never the route pattern. `request_hash` is SHA-256 of the raw body, so any byte change (whitespace included) counts as a different body
-- [ ] Applies to every POST (vessel, cargo, tracking). The header is optional; without it there is no idempotency. The **service** runs the flow inside its `WithTx`:
+- [ ] Applies to every POST (vessel, place, cargo, tracking). The header is optional; without it there is no idempotency. The **service** runs the flow inside its `WithTx`:
   1. `SET LOCAL lock_timeout = '2s'` (below the request timeout)
   2. First statement: claim the key with `INSERT … ON CONFLICT … DO UPDATE … WHERE expires_at < now()`, so an expired row counts as absent and the request runs as new
   3. A concurrent duplicate waits on the unique index; past 2 s it gets `409 idempotency.in_progress` + `Retry-After`
