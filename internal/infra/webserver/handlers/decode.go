@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"bytes"
 	"cmp"
 	"encoding"
 	"encoding/json"
@@ -73,21 +72,15 @@ func readJSONObject(dec *json.Decoder, dst any) error {
 	if err := dec.Decode(&value); err != nil {
 		return err
 	}
-	if bytes.Equal(value, []byte("null")) {
-		if err := readJSONEnd(dec); err != nil {
-			return err
-		}
-		return errExpectedObject
+	if err := readJSONEnd(dec); err != nil {
+		return err
 	}
 	if value[0] != '{' {
 		return errExpectedObject
 	}
 
 	// Keep the existing field decoding and error semantics while matching names exactly.
-	if err := jsonv2.Unmarshal(value, dst, json.DefaultOptionsV1(), jsonv2.MatchCaseInsensitiveNames(false), jsonv2.RejectUnknownMembers(true)); err != nil {
-		return err
-	}
-	return readJSONEnd(dec)
+	return jsonv2.Unmarshal(value, dst, json.DefaultOptionsV1(), jsonv2.MatchCaseInsensitiveNames(false), jsonv2.RejectUnknownMembers(true))
 }
 
 func readJSONEnd(dec *json.Decoder) error {
