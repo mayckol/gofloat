@@ -14,8 +14,8 @@ Cargo  1 ──< OutboxMessage           (status-change events waiting to be pub
 Cargo  1 ──< CargoEvent              (events received back from Kafka)
 ApiClient 1 ──< ApiKey               (a client holds one or more keys)
 ApiClient 1 ──< IdempotencyKey       (retry keys belong to the client, not to one key)
-Place  1 ──< Vessel / VesselPosition / TrackingEntry / Cargo origin and destination   (optional place_code on each location)
-ApiClient 1 ──< Place                (a client's private places; public places have no owner)
+Facility  1 ──< Vessel / VesselPosition / TrackingEntry / Cargo origin and destination   (optional facility_code on each location)
+ApiClient 1 ──< Facility                (a client's private facilities; public facilities have no owner)
 ```
 
 | Entity | Kind | Mutable | Deletable |
@@ -27,7 +27,7 @@ ApiClient 1 ──< Place                (a client's private places; public plac
 | CargoEvent | Audit | No | Never |
 | OutboxMessage | Technical | Only `published_at` | Published and audited rows after the post-publication retention period |
 | IdempotencyKey | Technical | Replaced once expired | By the maintenance job after expiry |
-| Place | Reference, managed | Yes (versioned; code never changes) | Never (deactivated instead) |
+| Facility | Reference, managed | Yes (versioned; code never changes) | Never (deactivated instead) |
 | ApiClient | Security | Only `disabled_at`, `disabled_by` | Never (disabled instead) |
 | ApiKey | Security | Only `revoked_at`, `revoked_by` | Never (revoked or expired instead) |
 
@@ -58,7 +58,7 @@ The table answers three questions for each entity: why it exists, whether a row 
 | CargoEvent | The challenge's bonus: a record of each status change, written after the event went through Kafka. A permanent audit record. |
 | OutboxMessage | A "to send" note saved in the same transaction as the status change. The worker sends it to Kafka and stamps `published_at`; that stamp is the only change ever made. The worker retains the payload until cleanup can verify the permanent audit copy (Q26). |
 | IdempotencyKey | Remembers "client A already sent request K, and this was the answer" for 24 h, so a retry doesn't create a duplicate. After 24 h the row counts as expired: a new request with the same key replaces it, and the maintenance job deletes old rows to save space. |
-| Place | A named location that locations point to by code: a seaport, airport, terminal, warehouse or depot, public or private to one client. About 20 real seaports come from a migration; the rest are added through the API by `fleet_admin` or `admin`. Deactivated, never deleted (Q21). |
+| Facility | A named location that locations point to by code: a seaport, airport, terminal, warehouse or depot, public or private to one client. About 20 real seaports come from a migration; the rest are added through the API by `fleet_admin` or `admin`. Deactivated, never deleted (Q21). |
 | ApiClient | A system allowed to call the API, with one role. Disabled rather than deleted, so logs and idempotency records keep pointing to a real client. |
 | ApiKey | A credential of a client. Only the hash of its secret is stored. It stops working when it expires or is revoked; the row stays as a record of which keys existed. |
 
@@ -80,7 +80,7 @@ The table answers three questions for each entity: why it exists, whether a row 
 | `capacity_tonnes` | numeric(12,3) | Required, > 0 and ≤ 1,000,000 |
 | `latitude` | numeric(9,6) | −90..90; set together with `longitude` or both empty (A6) |
 | `longitude` | numeric(9,6) | −180..180 |
-| `place_code` | varchar(16) | Optional, FK → Place `ON DELETE RESTRICT`; requires coordinates in the row (Q21) |
+| `facility_code` | varchar(16) | Optional, FK → Facility `ON DELETE RESTRICT`; requires coordinates in the row (Q21) |
 | `version` | integer | Starts at 1, +1 on every change; exposed as `ETag` (Q13) |
 | `created_at`, `updated_at` | timestamptz | Set by the server |
 | `created_by`, `updated_by` | uuid | FK → ApiClient: the client that created it and the last one that changed it (Q27) |
@@ -110,7 +110,7 @@ The table answers three questions for each entity: why it exists, whether a row 
 | `id` | uuid | Primary key |
 | `vessel_id` | uuid | FK → Vessel, `ON DELETE RESTRICT` (vessels are only soft-deleted) |
 | `latitude`, `longitude` | numeric(9,6) | NOT NULL: copy of the vessel's location at that moment |
-| `place_code` | varchar(16) | Optional, FK → Place |
+| `facility_code` | varchar(16) | Optional, FK → Facility |
 | `recorded_at` | timestamptz | Set by the server |
 | `corrects_id` | uuid | Optional, FK → VesselPosition of the same vessel: this row fixes that one |
 | `note` | text | Required on a correction (the reason), ≤ 500 characters |
@@ -139,8 +139,8 @@ The table answers three questions for each entity: why it exists, whether a row 
 | `weight_tonnes` | numeric(12,3) | Required, > 0 |
 | `status` | enum `cargo_status` | `pending` → `in_transit` → `delivered`, or `pending` → `cancelled` (Q3) |
 | `vessel_id` | uuid | FK → Vessel, required, `ON DELETE RESTRICT` (Q4) |
-| `origin_latitude`, `origin_longitude`, `origin_place_code` | as in Vessel | Where the cargo is collected (Q35): a place, coordinates, or both, with the A6 CHECKs; required |
-| `destination_latitude`, `destination_longitude`, `destination_place_code` | as in Vessel | Where the cargo is delivered (Q35); same rules; may equal the origin |
+| `origin_latitude`, `origin_longitude`, `origin_facility_code` | as in Vessel | Where the cargo is collected (Q35): a facility, coordinates, or both, with the A6 CHECKs; required |
+| `destination_latitude`, `destination_longitude`, `destination_facility_code` | as in Vessel | Where the cargo is delivered (Q35); same rules; may equal the origin |
 | `owner_client_id` | uuid | FK → ApiClient, required: the client whose key created it; never changed. Clients without `cargoes:all` see only cargo they own (Q28) |
 | `version` | integer | Optimistic locking, exposed as `ETag` (Q13) |
 | `created_at`, `updated_at` | timestamptz | Set by the server |
@@ -183,7 +183,7 @@ pending ──► in_transit ──► delivered
 | `id` | uuid | Primary key |
 | `cargo_id` | uuid | FK → Cargo |
 | `vessel_id` | uuid | FK → Vessel, `ON DELETE RESTRICT`: the vessel carrying the cargo at that moment |
-| `latitude`, `longitude`, `place_code` | as in Vessel | Location of the entry (A6). Required on `manual` and `correction` entries (CHECK `source NOT IN ('manual','correction') OR latitude IS NOT NULL`); empty on an automatic entry written while the vessel had no location |
+| `latitude`, `longitude`, `facility_code` | as in Vessel | Location of the entry (A6). Required on `manual` and `correction` entries (CHECK `source NOT IN ('manual','correction') OR latitude IS NOT NULL`); empty on an automatic entry written while the vessel had no location |
 | `status_at_time` | `cargo_status` | The cargo's status when the entry was written |
 | `source` | enum | `created`, `manual`, `status_change`, `correction` |
 | `note` | text | Optional, ≤ 500 characters; required on a correction (the reason) |
@@ -199,7 +199,7 @@ pending ──► in_transit ──► delivered
 - Corrections: `POST /cargoes/{id}/tracking` with `corrects_id` and a `note`. Only `manual` entries can be corrected (an automatic entry copies the vessel's location, so fix the vessel position instead); each entry once (`409 tracking.already_corrected`). Allowed on any cargo status, delivered included, because fixing history after the fact is the point.
 - In history, a corrected entry carries `corrected_by` so clients can hide it; both rows stay.
 
-**Read model:** the history endpoint returns tracking entries **plus** the vessel's positions recorded while the cargo was `in_transit`, the latter with `source = vessel_position`. Positions are joined at read time, not copied. Without `internal:read` the same endpoint returns the customer view (Q34): no coordinates, arrivals at and departures from places derived from consecutive positions instead of raw positions, only `customer` entries, and only the latest version of a corrected entry.
+**Read model:** the history endpoint returns tracking entries **plus** the vessel's positions recorded while the cargo was `in_transit`, the latter with `source = vessel_position`. Positions are joined at read time, not copied. Without `internal:read` the same endpoint returns the customer view (Q34): no coordinates, arrivals at and departures from facilities derived from consecutive positions instead of raw positions, only `customer` entries, and only the latest version of a corrected entry.
 
 **Indexes:** `(cargo_id, recorded_at, id)` for the history; UNIQUE `(corrects_id) WHERE corrects_id IS NOT NULL` (one correction per entry, and finds it when reading).
 
@@ -270,25 +270,25 @@ pending ──► in_transit ──► delivered
 
 ---
 
-## Place
+## Facility
 
-**Purpose:** the list of named locations, so a location's place is a validated code instead of free text (Q21). "Santos" and "santos" can't become two places. Covers public places (seaports, airports, terminals) and a client's private sites (warehouses, depots).
+**Purpose:** the places where cargo is received and handed over, the list of named locations, so a location's facility is a validated code instead of free text (Q21). "Santos" and "santos" can't become two facilities. Covers public facilities (seaports, airports, terminals) and a client's private sites (warehouses, depots).
 
 | Field | Type | Rules |
 |---|---|---|
-| `code` | varchar(16) | Primary key, never changed; CHECK `^[A-Z0-9][A-Z0-9-]{2,15}$`. A public place uses its UN/LOCODE |
-| `unlocode` | char(5) | Optional, CHECK `^[A-Z]{2}[A-Z2-9]{3}$` (the first two letters are the country) |
-| `name` | text | Required; unique among active places ignoring case |
-| `kind` | enum `place_kind` | `seaport`, `airport`, `terminal`, `warehouse`, `depot` |
-| `latitude`, `longitude` | numeric(9,6) | NOT NULL; used to fill a location sent with only a place code |
+| `code` | text | Primary key, never changed; CHECK `^[A-Z0-9][A-Z0-9-]{2,15}$`. A public facility uses its UN/LOCODE |
+| `unlocode` | text | Optional, CHECK `^[A-Z]{2}[A-Z2-9]{3}$` (the first two letters are the country) |
+| `name` | text | Required, 1 to 120 characters; unique among active facilities ignoring case (`409 facility.name_taken`) |
+| `kind` | enum `facility_kind` | `seaport`, `airport`, `terminal`, `warehouse`, `depot` |
+| `latitude`, `longitude` | numeric(9,6) | NOT NULL; used to fill a location sent with only a facility code |
 | `owner_client_id` | uuid | Optional, FK → ApiClient: `null` = public; set = a private site seen only by that client and by `internal:read` |
-| `version` | integer | Optimistic locking, exposed as `ETag` |
+| `version` | bigint | Optimistic locking, exposed as `ETag` |
 | `deactivated_at`, `deactivated_by` | timestamptz, uuid | Set when deactivated; cleared on reactivation |
-| `created_at`, `updated_at`, `created_by`, `updated_by` | | As on Vessel (Q27) |
+| `created_at`, `updated_at`, `created_by`, `updated_by` | timestamptz, uuid | As on Vessel (Q27): the client id of the key that wrote it; `created_by` and `updated_by` are null on the seaports the migration wrote |
 
-**Rules:** about 20 real seaports (for example `BRSSZ` Santos, `NLRTM` Rotterdam, `SGSIN` Singapore, `CNSHA` Shanghai) seeded by a migration, because foreign keys and tests depend on them. Others are added through `POST /places`. Never deleted: a deactivated place is refused in new locations and stays in history. Editing coordinates does not rewrite history, because every location row stores its own coordinates. Listed by `GET /places`, sorted by code.
+**Rules:** about 20 real seaports (for example `BRSSZ` Santos, `NLRTM` Rotterdam, `SGSIN` Singapore, `CNSHA` Shanghai) seeded by a migration, because foreign keys and tests depend on them. Others are added through `POST /facilities`. Never deleted: a deactivated facility is refused in new locations and stays in history. Editing coordinates does not rewrite history, because every location row stores its own coordinates. Listed by `GET /facilities`, sorted by code.
 
-**Written by:** the seed migration and API clients with `places:write` (`fleet_admin`, `admin`).
+**Written by:** the seed migration and API clients with `facilities:write` (`fleet_admin`, `admin`).
 
 ---
 
@@ -357,7 +357,7 @@ Every index exists because a named query needs it. The plan is a **hypothesis**:
 | vessels | `(created_at, id) WHERE deleted_at IS NULL` | `GET /vessels` sorted + paginated, deleted ships hidden | 2.1 |
 | vessel_positions | `(vessel_id, recorded_at, id)` | history `UNION ALL` half; the vessel's latest position | 2.1 |
 | vessel_positions | UNIQUE `(corrects_id) WHERE corrects_id IS NOT NULL` | one correction per position; marking `corrected_by` when reading | 2.1 |
-| places | PK `code`, UNIQUE `lower(name) WHERE deactivated_at IS NULL`, `(owner_client_id, code)` | place lookup, validation, a client's private places | 2.0 |
+| facilities | PK `code`, UNIQUE `lower(name) WHERE deactivated_at IS NULL`, `(owner_client_id, code)` | facility lookup, validation, a client's private facilities | 2.0 |
 | cargoes | PK `id` | `GET /cargoes/{id}` | 2.2 |
 | cargoes | `(created_at, id)` | `GET /cargoes`, no filter, for clients with `cargoes:all` | 2.2 |
 | cargoes | `(owner_client_id, created_at, id)` | `GET /cargoes` for a client that sees only its own cargo (Q28) | 2.2 |
@@ -383,8 +383,8 @@ Every index exists because a named query needs it. The plan is a **hypothesis**:
 |---|---|---|
 | `api_keys (updated_at)` | Full snapshot reload; small table | The "reload only changes" step is built (Q25) |
 | `cargo_events (cargo_id, occurred_at)` | No endpoint reads events per cargo | An audit endpoint or report needs it |
-| `*_place_code` on positions and tracking | No query filters by place | "All cargo that passed place X" is requested |
-| FKs to `places`, `api_clients` and `vessels` (`tracking_entries.vessel_id`, `*_by` columns) | Those rows are never physically deleted, so no `RESTRICT` scan runs | Never, unless hard deletion is allowed |
+| `*_facility_code` on positions and tracking | No query filters by facility | "All cargo that passed facility X" is requested |
+| FKs to `facilities`, `api_clients` and `vessels` (`tracking_entries.vessel_id`, `*_by` columns) | Those rows are never physically deleted, so no `RESTRICT` scan runs | Never, unless hard deletion is allowed |
 | `*_by` audit columns | No query filters by who made a change | An endpoint or report asks "what did client X change?" |
 | Snapshot query on `api_keys` | Reads every live key; a scan is cheaper than an index on a small table | The key count passes the Q25 thresholds |
 
@@ -397,7 +397,7 @@ Run once all Phase 2 waves are merged, as part of Wave 3.2, and record the resul
 | Table | Rows |
 |---|---|
 | vessels | 5,000 |
-| places | 20 seeded + those added |
+| facilities | 20 seeded + those added |
 | cargoes | 1,000,000 (mixed statuses; some vessels with 5,000 active cargoes) |
 | tracking_entries | 10,000,000 |
 | vessel_positions | 5,000,000 |

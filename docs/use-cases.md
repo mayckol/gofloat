@@ -30,7 +30,7 @@ All paths are under `/api/v1`.
 **Main flow**
 1. Client sends `POST /vessels` with `name`, `capacity_tonnes` and optionally `location`.
 2. The system validates the input.
-3. In one transaction, the system creates the vessel (version 1) and, if a location was given, its first position. A location sent with only a place code takes the place's coordinates.
+3. In one transaction, the system creates the vessel (version 1) and, if a location was given, its first position. A location sent with only a facility code takes the facility's coordinates.
 4. The system returns `201` with the vessel, `Location: /api/v1/vessels/{id}` and `ETag: "1"`.
 
 **Alternate flows**
@@ -41,7 +41,7 @@ All paths are under `/api/v1`.
 | When | Result |
 |---|---|
 | A field breaks a validation rule (e.g. capacity ≤ 0, only latitude given) | `422` with per-field errors |
-| Unknown place code | `422` `location.place_not_found` |
+| Unknown facility code | `422` `location.facility_not_found` |
 | Name already used, ignoring case | `409` `vessel.name_taken` |
 
 **Postconditions:** the vessel exists; its position log has one row if a location was given.
@@ -87,10 +87,10 @@ All paths are under `/api/v1`.
 - **Preconditions:** the vessel exists
 
 **Main flow**
-1. Client sends `PUT /vessels/{id}/location` with a `location` object (coordinates, a place code, or both). `If-Match` is optional: position reports are new facts, so a feed doesn't have to read the vessel first (Q24).
-2. The system validates the input; a place-only location takes the place's coordinates.
+1. Client sends `PUT /vessels/{id}/location` with a `location` object (coordinates, a facility code, or both). `If-Match` is optional: position reports are new facts, so a feed doesn't have to read the vessel first (Q24).
+2. The system validates the input; a facility-only location takes the facility's coordinates.
 3. In one transaction, the system locks the vessel row (and checks the version if `If-Match` was sent).
-4. If latitude, longitude or place code differs from the current location, the system updates the vessel (version + 1) and appends a position to its log; otherwise nothing changes.
+4. If latitude, longitude or facility code differs from the current location, the system updates the vessel (version + 1) and appends a position to its log; otherwise nothing changes.
 5. The system returns `200` with the vessel and its `ETag`.
 
 **Errors**
@@ -99,7 +99,7 @@ All paths are under `/api/v1`.
 |---|---|
 | Vessel not found | `404` |
 | Missing or `null` location, or validation failure | `422` |
-| Unknown place code | `422` `location.place_not_found` |
+| Unknown facility code | `422` `location.facility_not_found` |
 | `If-Match` sent and stale | `412` |
 
 **Postconditions:** the vessel's current location is updated; the change is in its position log and appears in the history of its in-transit cargo (UC-08).
@@ -141,7 +141,7 @@ All paths are under `/api/v1`.
 - **Preconditions:** the target vessel exists
 
 **Main flow**
-1. Client sends `POST /cargoes` with `description`, `weight_tonnes`, `vessel_id`, `origin` and `destination` (each a place, coordinates, or both) (optionally `Idempotency-Key`).
+1. Client sends `POST /cargoes` with `description`, `weight_tonnes`, `vessel_id`, `origin` and `destination` (each a facility, coordinates, or both) (optionally `Idempotency-Key`).
 2. The system validates the input.
 3. In one transaction, the system locks the vessel row and checks that the vessel's `pending` and `in_transit` load plus this weight stays within capacity, and that the vessel is not deleted (`422 vessel.deleted`).
 4. The system creates the cargo as `pending` (version 1), owned by the calling client (`owner_client_id`, Q28), and a `created` tracking entry at the cargo's origin.
@@ -157,7 +157,7 @@ All paths are under `/api/v1`.
 |---|---|
 | Validation failure | `422` |
 | `vessel_id` doesn't exist | `422` `cargo.vessel_not_found` |
-| Missing origin or destination, or a place that doesn't exist or isn't visible | `422` (`location.place_not_found`) |
+| Missing origin or destination, or a facility that doesn't exist or isn't visible | `422` (`location.facility_not_found`) |
 | Weight over the vessel's remaining capacity | `422` `vessel.over_capacity` |
 
 **Postconditions:** the cargo exists as `pending`; its history starts with one `created` entry.
@@ -249,7 +249,7 @@ All paths are under `/api/v1`.
 | Cargo not found | `404` |
 | Validation failure | `422` |
 | Missing location | `422` |
-| Unknown place code | `422` `location.place_not_found` |
+| Unknown facility code | `422` `location.facility_not_found` |
 | Cargo is `delivered` or `cancelled` | `409` `tracking.cargo_closed` |
 | Idempotency errors | as in UC-09 |
 
@@ -269,7 +269,7 @@ All paths are under `/api/v1`.
 1. Client sends `GET /cargoes/{id}/tracking?limit=20`.
 2. The system reads the cargo's tracking entries and, for the time the cargo was `in_transit`, its vessel's positions.
 3. The system returns `200` with `{data: [...], next_cursor}`, oldest first; each item has a `source` (`created`, `manual`, `status_change`, `vessel_position`) and a `location` (`null` on an automatic entry written while the vessel had no location).
-   Without `internal:read` (customer systems) the system returns the customer view instead (Q34): locations show only the place, vessel positions become `arrival` / `departure` items, only `customer` entries are listed, and a corrected entry shows only in its latest version.
+   Without `internal:read` (customer systems) the system returns the customer view instead (Q34): locations show only the facility, vessel positions become `arrival` / `departure` items, only `customer` entries are listed, and a corrected entry shows only in its latest version.
 4. Client repeats with `cursor=<next_cursor>` until `next_cursor` is `null`.
 
 **Errors**
@@ -397,33 +397,35 @@ All paths are under `/api/v1`.
 
 ---
 
-## UC-15 Manage places
+## UC-15 Manage facilities
 
 - **Actor:** `fleet_admin` or `admin` (for example the fleet management system adding a new terminal or a client's warehouse)
-- **Permission:** `places:write`
-- **Goal:** keep the list of places that locations can point to
+- **Permission:** `facilities:write`
+- **Goal:** keep the list of facilities that locations can point to
 - **Requirements:** FR-39
 - **Preconditions:** none
 
 **Main flow**
-1. Client sends `POST /places` with `code`, `name`, `kind`, `latitude`, `longitude` and optionally `unlocode` and `owner_client_id`. A retry after a lost response gets `409 place.code_taken` (no `Idempotency-Key`, Q16).
-2. The system validates the input and creates the place (version 1).
-3. The system returns `201` with the place, `Location: /api/v1/places/{code}` and `ETag: "1"`.
+1. Client sends `POST /facilities` with `code`, `name`, `kind`, `latitude`, `longitude` and optionally `unlocode` and `owner_client_id`. A retry after a lost response gets `409 facility.code_taken` (no `Idempotency-Key`, Q16).
+2. The system validates the input and creates the facility (version 1).
+3. The system returns `201` with the facility, `Location: /api/v1/facilities/{code}` and `ETag: "1"`.
 
 **Alternate flows**
-- Edit: `PATCH /places/{code}` with `If-Match` changes `name`, `kind` or coordinates; history keeps the coordinates it stored.
-- Deactivate / reactivate: `POST /places/{code}/deactivate` or `/reactivate` with `If-Match`; doing it twice changes nothing and returns `200`.
+- Edit: `PATCH /facilities/{code}` with `If-Match` changes `name`, `kind` or coordinates; history keeps the coordinates it stored.
+- Deactivate / reactivate: `POST /facilities/{code}/deactivate` or `/reactivate` with `If-Match`; doing it twice changes nothing and returns `200`, whatever the `If-Match` version, so a retry after a lost answer is safe.
 
 **Errors**
 
 | When | Result |
 |---|---|
 | Validation failure | `422` |
-| Code already used | `409` `place.code_taken` |
-| Unknown `owner_client_id` | `422` `place.owner_not_found` |
+| Code already used | `409` `facility.code_taken` |
+| Name of another active facility (create, edit or reactivate) | `409` `facility.name_taken` |
+| Unknown `owner_client_id` | `422` `facility.owner_not_found` |
+| Unknown facility, or another client's private one | `404` `facility.not_found` |
 | Stale or missing `If-Match` | `412` / `428` |
 
-**Postconditions:** the place can be used in new locations (or, once deactivated, can't); no history row changed.
+**Postconditions:** the facility can be used in new locations (or, once deactivated, can't); no history row changed.
 
 ---
 
@@ -489,6 +491,6 @@ All paths are under `/api/v1`.
 | FR-29, FR-30 | Platform team ([`roles.md`](roles.md)) |
 | FR-32 | Common table + the "Permission" line of every UC |
 | FR-33 | UC-11 |
-| FR-31 | Plain `GET /places` (read before UC-01, UC-02, UC-07) |
+| FR-31 | Plain `GET /facilities` (read before UC-01, UC-02, UC-07) |
 | FR-39 | UC-15 |
 | FR-40 | UC-04, UC-06, UC-05 |
