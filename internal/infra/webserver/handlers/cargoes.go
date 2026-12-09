@@ -28,6 +28,7 @@ type Cargoes struct {
 func NewCargoes(svc cargoService) *Cargoes { return &Cargoes{svc: svc} }
 
 func (h *Cargoes) List(w http.ResponseWriter, r *http.Request) error {
+	w.Header().Set("Cache-Control", "private, no-store")
 	var in dto.ListCargoesIn
 	if err := in.Parse(r); err != nil {
 		return err
@@ -41,6 +42,7 @@ func (h *Cargoes) List(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *Cargoes) Get(w http.ResponseWriter, r *http.Request) error {
+	w.Header().Set("Cache-Control", "private, no-store")
 	var in dto.CargoIDIn
 	if err := in.Parse(r); err != nil {
 		return err
@@ -54,6 +56,7 @@ func (h *Cargoes) Get(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *Cargoes) Create(w http.ResponseWriter, r *http.Request) error {
+	w.Header().Set("Cache-Control", "private, no-store")
 	var in dto.CreateCargoIn
 	if err := in.Parse(r); err != nil {
 		return err
@@ -67,6 +70,7 @@ func (h *Cargoes) Create(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *Cargoes) Edit(w http.ResponseWriter, r *http.Request) error {
+	w.Header().Set("Cache-Control", "private, no-store")
 	var in dto.EditCargoIn
 	if err := in.Parse(r); err != nil {
 		return err
@@ -80,6 +84,7 @@ func (h *Cargoes) Edit(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *Cargoes) Cancel(w http.ResponseWriter, r *http.Request) error {
+	w.Header().Set("Cache-Control", "private, no-store")
 	var in dto.CancelCargoIn
 	if err := in.Parse(r); err != nil {
 		return err
