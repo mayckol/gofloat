@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -111,4 +112,25 @@ paths:
 
 	want := []string{"DELETE /cargoes/{id}: no 401", "POST /vessels: no 403"}
 	assert.Equal(t, want, operationsWithoutAuthResponses(t, s))
+}
+
+// refPattern matches a $ref to a component of this file.
+var refPattern = regexp.MustCompile(`\$ref: "#/components/([A-Za-z]+)/([A-Za-z]+)"`)
+
+func TestEveryRefNamesAComponentOfTheSpec(t *testing.T) {
+	src, err := os.ReadFile("openapi.yaml")
+	require.NoError(t, err)
+	var doc struct {
+		Components map[string]map[string]any `yaml:"components"`
+	}
+	require.NoError(t, yaml.Unmarshal(src, &doc))
+
+	var dangling []string
+	for _, ref := range refPattern.FindAllStringSubmatch(string(src), -1) {
+		if _, ok := doc.Components[ref[1]][ref[2]]; !ok {
+			dangling = append(dangling, ref[1]+"/"+ref[2])
+		}
+	}
+	assert.Empty(t, dangling, "$refs to no component")
+	assert.NotEmpty(t, refPattern.FindAllString(string(src), -1), "the pattern finds the refs")
 }

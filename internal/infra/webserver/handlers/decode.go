@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	z "github.com/Oudwins/zog"
+	"github.com/Oudwins/zog/zhttp"
 
 	"github.com/mayckol/gofloat/pkg/apperr"
 )
@@ -127,10 +128,19 @@ func expectedType(t reflect.Type) string {
 }
 
 // Validate checks dst against its schema. Decode calls it after reading the body; call it alone for
-// input read from the path or the query. Every issue becomes one {field, message} of a 422, sorted by
-// field, and no message holds the rejected value.
+// input read from the path. Every issue becomes one {field, message} of a 422, sorted by field, and
+// no message holds the rejected value.
 func Validate(dst RequestBody) error {
-	issues := dst.Schema().Validate(dst)
+	return issuesError(dst.Schema().Validate(dst))
+}
+
+// ParseQuery fills dst from the query string of r, converting each value to its field's type, and
+// checks it against its schema. Unknown parameters are ignored. Its 422 is the one Validate gives.
+func ParseQuery(r *http.Request, dst RequestBody) error {
+	return issuesError(dst.Schema().Parse(zhttp.Config.Parsers.Query(r), dst))
+}
+
+func issuesError(issues z.ZogIssueList) error {
 	if len(issues) == 0 {
 		return nil
 	}
@@ -144,5 +154,5 @@ func Validate(dst RequestBody) error {
 }
 
 func validationError(fields ...apperr.FieldError) error {
-	return &apperr.Error{Kind: apperr.ErrValidation, Code: "validation.failed", Detail: "The request body has invalid fields.", Fields: fields}
+	return &apperr.Error{Kind: apperr.ErrValidation, Code: "validation.failed", Detail: "The request has invalid fields.", Fields: fields}
 }

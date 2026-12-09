@@ -1,6 +1,7 @@
 package dto
 
 import (
+	"encoding/base64"
 	"net/http"
 	"regexp"
 	"time"
@@ -11,12 +12,17 @@ import (
 
 	"github.com/mayckol/gofloat/internal/entity"
 	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
+	"github.com/mayckol/gofloat/internal/service"
 )
 
 var (
 	_ In  = (*GetFacilityIn)(nil)
+	_ In  = (*ListFacilitiesIn)(nil)
 	_ In  = (*CreateFacilityIn)(nil)
+	_ In  = (*EditFacilityIn)(nil)
+	_ In  = (*FacilityVersionIn)(nil)
 	_ Out = FacilityOut{}
+	_ Out = FacilityListOut{}
 )
 
 // The same patterns as the CHECKs of migration 000003.
@@ -26,6 +32,24 @@ var (
 	// notBlank needs one character that is not a space. Zog's Trim does not change a value it only validates.
 	notBlank = regexp.MustCompile(`\S`)
 )
+
+func kindRule() *z.StringSchema[string] {
+	return z.String().OneOf(entity.FacilityKinds, z.Message("must be seaport, airport, terminal, warehouse or depot"))
+}
+
+func latitudeRule() *z.NumberSchema[float64] {
+	return z.Float64().GTE(-90, z.Message("must be at least -90")).LTE(90, z.Message("must be at most 90"))
+}
+
+func longitudeRule() *z.NumberSchema[float64] {
+	return z.Float64().GTE(-180, z.Message("must be at least -180")).LTE(180, z.Message("must be at most 180"))
+}
+
+func nameRule() *z.StringSchema[string] {
+	return z.String().Required(z.Message("is required")).
+		Match(notBlank, z.Message("must not be blank")).
+		Max(120, z.Message("must be at most 120 characters"))
+}
 
 func facilityCodeRule() *z.StringSchema[string] {
 	return z.String().Required(z.Message("is required")).
@@ -48,6 +72,57 @@ func (in *GetFacilityIn) Parse(r *http.Request) error {
 	return handlers.Validate(in)
 }
 
+// ListFacilitiesIn is the query of GET /facilities. Cursor is the next_cursor of the page before.
+type ListFacilitiesIn struct {
+	Limit           int    `zog:"limit"`
+	Cursor          string `zog:"cursor"`
+	Kind            string `zog:"kind"`
+	IncludeInactive bool   `zog:"include_inactive"`
+}
+
+var listFacilitiesSchema = z.Struct(z.Shape{
+	"Limit": z.Int().Default(20).
+		GTE(1, z.Message("must be at least 1")).
+		LTE(100, z.Message("must be at most 100")),
+	"Cursor": z.String().TestFunc(func(cursor *string, _ z.Ctx) bool {
+		_, ok := codeOfCursor(*cursor)
+		return ok
+	}, z.Message("is not a cursor this API returned")),
+	"Kind":            kindRule(),
+	"IncludeInactive": z.Bool(),
+})
+
+// Schema implements handlers.RequestBody.
+func (in *ListFacilitiesIn) Schema() *z.StructSchema { return listFacilitiesSchema }
+
+// Parse implements In.
+func (in *ListFacilitiesIn) Parse(r *http.Request) error { return handlers.ParseQuery(r, in) }
+
+// Query is the page to list. Call it only after Parse succeeded.
+func (in *ListFacilitiesIn) Query() service.FacilityListQuery {
+	afterCode, _ := codeOfCursor(in.Cursor)
+	return service.FacilityListQuery{
+		AfterCode:       afterCode,
+		Kind:            in.Kind,
+		IncludeInactive: in.IncludeInactive,
+		Limit:           in.Limit,
+	}
+}
+
+// A cursor is the last code of a page, in URL-safe base64, so clients treat it as opaque.
+func cursorOfCode(code string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(code))
+}
+
+// codeOfCursor returns the code cursor holds. The empty cursor, the first page, holds the empty code.
+func codeOfCursor(cursor string) (string, bool) {
+	code, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil || (cursor != "" && !facilityCodePattern.Match(code)) {
+		return "", false
+	}
+	return string(code), true
+}
+
 // CreateFacilityIn is the body of POST /facilities. The coordinates are pointers so that a missing one
 // is refused while 0 is accepted.
 type CreateFacilityIn struct {
@@ -61,19 +136,12 @@ type CreateFacilityIn struct {
 }
 
 var createFacilitySchema = z.Struct(z.Shape{
-	"Code":     facilityCodeRule(),
-	"UNLOCODE": z.Ptr(z.String().Match(unlocodePattern, z.Message("must be a UN/LOCODE such as NLRTM"))),
-	"Name": z.String().Required(z.Message("is required")).
-		Match(notBlank, z.Message("must not be blank")).
-		Max(120, z.Message("must be at most 120 characters")),
-	"Kind": z.String().Required(z.Message("is required")).
-		OneOf(entity.FacilityKinds, z.Message("must be seaport, airport, terminal, warehouse or depot")),
-	"Latitude": z.Ptr(z.Float64().
-		GTE(-90, z.Message("must be at least -90")).
-		LTE(90, z.Message("must be at most 90"))).NotNil(z.Message("is required")),
-	"Longitude": z.Ptr(z.Float64().
-		GTE(-180, z.Message("must be at least -180")).
-		LTE(180, z.Message("must be at most 180"))).NotNil(z.Message("is required")),
+	"Code":      facilityCodeRule(),
+	"UNLOCODE":  z.Ptr(z.String().Match(unlocodePattern, z.Message("must be a UN/LOCODE such as NLRTM"))),
+	"Name":      nameRule(),
+	"Kind":      kindRule().Required(z.Message("is required")),
+	"Latitude":  z.Ptr(latitudeRule()).NotNil(z.Message("is required")),
+	"Longitude": z.Ptr(longitudeRule()).NotNil(z.Message("is required")),
 })
 
 // Schema implements handlers.RequestBody.
@@ -93,6 +161,71 @@ func (in *CreateFacilityIn) Facility() entity.Facility {
 		Longitude:     *in.Longitude,
 		OwnerClientID: in.OwnerClientID,
 	}
+}
+
+// EditFacilityIn is PATCH /facilities/{code}: the fields to change, and the version in If-Match.
+// A field left out stays as it is.
+type EditFacilityIn struct {
+	Code      string   `json:"-" zog:"code"`
+	Version   int64    `json:"-"`
+	Name      *string  `json:"name" zog:"name"`
+	Kind      *string  `json:"kind" zog:"kind"`
+	Latitude  *float64 `json:"latitude" zog:"latitude"`
+	Longitude *float64 `json:"longitude" zog:"longitude"`
+}
+
+var editFacilitySchema = z.Struct(z.Shape{
+	"Code":      facilityCodeRule(),
+	"Name":      z.Ptr(nameRule()),
+	"Kind":      z.Ptr(kindRule()),
+	"Latitude":  z.Ptr(latitudeRule()),
+	"Longitude": z.Ptr(longitudeRule()),
+})
+
+// Schema implements handlers.RequestBody.
+func (in *EditFacilityIn) Schema() *z.StructSchema { return editFacilitySchema }
+
+// Parse implements In. The body is checked before If-Match, as the request pipeline orders them.
+func (in *EditFacilityIn) Parse(r *http.Request) error {
+	in.Code = chi.URLParam(r, "code")
+	if err := handlers.Decode(r, in); err != nil {
+		return err
+	}
+	var err error
+	in.Version, err = handlers.IfMatch(r)
+	return err
+}
+
+// Changes are the fields to change. Call it only after Parse succeeded.
+func (in *EditFacilityIn) Changes() entity.FacilityChanges {
+	return entity.FacilityChanges{
+		Name:      in.Name,
+		Kind:      (*entity.FacilityKind)(in.Kind),
+		Latitude:  in.Latitude,
+		Longitude: in.Longitude,
+	}
+}
+
+// FacilityVersionIn is the code and the If-Match version of POST /facilities/{code}/deactivate and /reactivate.
+type FacilityVersionIn struct {
+	Code    string `zog:"code"`
+	Version int64
+}
+
+var facilityVersionSchema = z.Struct(z.Shape{"Code": facilityCodeRule()})
+
+// Schema implements handlers.RequestBody.
+func (in *FacilityVersionIn) Schema() *z.StructSchema { return facilityVersionSchema }
+
+// Parse implements In.
+func (in *FacilityVersionIn) Parse(r *http.Request) error {
+	in.Code = chi.URLParam(r, "code")
+	if err := handlers.Validate(in); err != nil {
+		return err
+	}
+	var err error
+	in.Version, err = handlers.IfMatch(r)
+	return err
 }
 
 // FacilityOut is one facility as the API returns it, with its version as the ETag.
@@ -129,6 +262,30 @@ func FacilityCreated(f entity.Facility) FacilityOut {
 // Send implements Out.
 func (o FacilityOut) Send(w http.ResponseWriter) error {
 	return handlers.JSON(w, o.status, o.body, handlers.JSONOptions{Version: o.body.Version, Location: o.location})
+}
+
+// FacilityListOut is one page of facilities: {"data": [...], "next_cursor": "..." | null}.
+type FacilityListOut struct {
+	Data       []facilityBody `json:"data"`
+	NextCursor *string        `json:"next_cursor"`
+}
+
+// FacilityList is the 200 answer of a list.
+func FacilityList(page service.FacilityPage) FacilityListOut {
+	out := FacilityListOut{Data: make([]facilityBody, 0, len(page.Facilities))}
+	for _, f := range page.Facilities {
+		out.Data = append(out.Data, facilityBodyOf(f))
+	}
+	if page.NextCode != "" {
+		cursor := cursorOfCode(page.NextCode)
+		out.NextCursor = &cursor
+	}
+	return out
+}
+
+// Send implements Out.
+func (o FacilityListOut) Send(w http.ResponseWriter) error {
+	return handlers.JSON(w, http.StatusOK, o, handlers.JSONOptions{})
 }
 
 func facilityBodyOf(f entity.Facility) facilityBody {

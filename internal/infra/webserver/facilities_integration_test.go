@@ -54,10 +54,14 @@ func newFacilityEnv(t *testing.T) facilityEnv {
 	return env
 }
 
-func (env facilityEnv) do(method, path, key, body string) *httptest.ResponseRecorder {
+// do sends one request with key and, when one is given, ifMatch as the If-Match header.
+func (env facilityEnv) do(method, path, key, body string, ifMatch ...string) *httptest.ResponseRecorder {
 	req := httptest.NewRequestWithContext(context.Background(), method, path, strings.NewReader(body))
 	req.Header.Set("X-API-Key", key)
 	req.Header.Set("Content-Type", "application/json")
+	for _, value := range ifMatch {
+		req.Header.Set("If-Match", value)
+	}
 	rec, _ := serveRequest(env.srv, zapcore.WarnLevel, req)
 	return rec
 }
@@ -114,7 +118,7 @@ func TestCreateFacilityRefusals(t *testing.T) {
 		{"an active name in another case", env.fleetAdmin, warehouseBody("ACME-WH02", "ACME WAREHOUSE 1", env.clientA),
 			http.StatusConflict, "facility.name_taken", nil},
 		{"an unknown owner", env.fleetAdmin, warehouseBody("ACME-WH02", "Acme Warehouse 2", uuid.New()),
-			http.StatusUnprocessableEntity, "validation.failed", []string{"owner_client_id"}},
+			http.StatusUnprocessableEntity, "facility.owner_not_found", []string{"owner_client_id"}},
 		{"missing and invalid fields", env.fleetAdmin, `{"code":"x","name":" ","kind":"castle","longitude":200}`,
 			http.StatusUnprocessableEntity, "validation.failed", []string{"code", "kind", "latitude", "longitude", "name"}},
 		{"an unknown field", env.fleetAdmin, `{"code":"ACME-WH02","colour":"red"}`,
@@ -176,4 +180,152 @@ func problemFields(t *testing.T, problem map[string]any) []string {
 		fields = append(fields, e.(map[string]any)["field"].(string))
 	}
 	return fields
+}
+
+func TestAFleetAdminEditsDeactivatesAndReactivatesAWarehouseWithIfMatch(t *testing.T) {
+	env := newFacilityEnv(t)
+	env.createWarehouseOfA(t)
+	const path = "/api/v1/facilities/ACME-WH01"
+	edit := `{"name":"Acme Main Warehouse","latitude":0}`
+
+	missing := env.do(http.MethodPatch, path, env.fleetAdmin, edit)
+	require.Equal(t, http.StatusPreconditionRequired, missing.Code, missing.Body.String())
+	assert.Equal(t, "precondition.required", decodeProblem(t, missing)["code"])
+
+	edited := env.do(http.MethodPatch, path, env.fleetAdmin, edit, `"1"`)
+	require.Equal(t, http.StatusOK, edited.Code, edited.Body.String())
+	assert.Equal(t, `"2"`, edited.Header().Get("ETag"))
+	body := decodeFacility(t, edited)
+	assert.Equal(t, "Acme Main Warehouse", body["name"])
+	assert.Equal(t, "warehouse", body["kind"], "a field left out stays")
+	assert.InDelta(t, 0, body["latitude"], 1e-9)
+
+	stale := env.do(http.MethodPatch, path, env.fleetAdmin, edit, `"1"`)
+	require.Equal(t, http.StatusPreconditionFailed, stale.Code, stale.Body.String())
+	assert.Equal(t, "precondition.failed", decodeProblem(t, stale)["code"])
+
+	deactivated := env.do(http.MethodPost, path+"/deactivate", env.fleetAdmin, "", `"2"`)
+	require.Equal(t, http.StatusOK, deactivated.Code, deactivated.Body.String())
+	assert.Equal(t, `"3"`, deactivated.Header().Get("ETag"))
+	assert.Equal(t, false, decodeFacility(t, deactivated)["active"])
+
+	again := env.do(http.MethodPost, path+"/deactivate", env.fleetAdmin, "", `"2"`)
+	require.Equal(t, http.StatusOK, again.Code, "a retry after a lost answer: %s", again.Body)
+	assert.Equal(t, `"3"`, again.Header().Get("ETag"), "a second deactivation changes nothing")
+
+	noHeader := env.do(http.MethodPost, path+"/reactivate", env.fleetAdmin, "")
+	require.Equal(t, http.StatusPreconditionRequired, noHeader.Code, noHeader.Body.String())
+
+	reactivated := env.do(http.MethodPost, path+"/reactivate", env.fleetAdmin, "", `"3"`)
+	require.Equal(t, http.StatusOK, reactivated.Code, reactivated.Body.String())
+	assert.Equal(t, `"4"`, reactivated.Header().Get("ETag"))
+	assert.Equal(t, true, decodeFacility(t, reactivated)["active"])
+}
+
+func TestEditFacilityRefusals(t *testing.T) {
+	env := newFacilityEnv(t)
+	env.createWarehouseOfA(t)
+	tests := []struct {
+		name       string
+		key        string
+		path       string
+		body       string
+		wantStatus int
+		wantCode   string
+	}{
+		{"a viewer may not edit", env.viewerA, "/api/v1/facilities/ACME-WH01", `{"name":"X"}`, http.StatusForbidden, "auth.forbidden"},
+		{"an unknown facility", env.fleetAdmin, "/api/v1/facilities/NOPE1", `{"name":"X"}`, http.StatusNotFound, "facility.not_found"},
+		{"the active name of another facility", env.fleetAdmin, "/api/v1/facilities/ACME-WH01", `{"name":"rotterdam"}`, http.StatusConflict, "facility.name_taken"},
+		{"an invalid kind before If-Match", env.fleetAdmin, "/api/v1/facilities/ACME-WH01", `{"kind":"castle"}`, http.StatusUnprocessableEntity, "validation.failed"},
+		{"the code cannot change", env.fleetAdmin, "/api/v1/facilities/ACME-WH01", `{"code":"ACME-WH09"}`, http.StatusBadRequest, "request.malformed"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := env.do(http.MethodPatch, tt.path, tt.key, tt.body, `"1"`)
+
+			require.Equal(t, tt.wantStatus, rec.Code, rec.Body.String())
+			assert.Equal(t, tt.wantCode, decodeProblem(t, rec)["code"])
+		})
+	}
+}
+
+func TestListFacilitiesShowsWhatTheCallerMaySee(t *testing.T) {
+	env := newFacilityEnv(t)
+	env.createWarehouseOfA(t)
+
+	tests := []struct {
+		name      string
+		key       string
+		query     string
+		wantCodes []string
+	}{
+		{"the owner sees its warehouse", env.viewerA, "?kind=warehouse", []string{"ACME-WH01"}},
+		{"another customer does not", env.viewerB, "?kind=warehouse", []string{}},
+		{"internal:read sees it", env.tracker, "?kind=warehouse", []string{"ACME-WH01"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			codes, next := env.listPage(t, tt.key, tt.query)
+
+			assert.Equal(t, tt.wantCodes, codes)
+			assert.Nil(t, next)
+		})
+	}
+}
+
+func TestListFacilitiesPagesByCodeAndHidesInactiveUnlessAsked(t *testing.T) {
+	env := newFacilityEnv(t)
+
+	first, next := env.listPage(t, env.viewerA, "?limit=15")
+	require.Len(t, first, 15)
+	require.NotNil(t, next)
+	second, last := env.listPage(t, env.viewerA, "?limit=15&cursor="+*next)
+	assert.Len(t, second, 5, "the 20 seeded seaports")
+	assert.Nil(t, last)
+	all := append(first, second...)
+	assert.IsIncreasing(t, all, "sorted by code with no repeat")
+
+	deactivated := env.do(http.MethodPost, "/api/v1/facilities/NLRTM/deactivate", env.fleetAdmin, "", `"1"`)
+	require.Equal(t, http.StatusOK, deactivated.Code, deactivated.Body.String())
+	active, _ := env.listPage(t, env.viewerA, "?limit=100")
+	assert.NotContains(t, active, "NLRTM")
+	withInactive, _ := env.listPage(t, env.viewerA, "?limit=100&include_inactive=true")
+	assert.Contains(t, withInactive, "NLRTM")
+}
+
+func TestListFacilitiesRefusesABadQuery(t *testing.T) {
+	env := newFacilityEnv(t)
+	rec := env.do(http.MethodGet, "/api/v1/facilities?limit=500&kind=castle&cursor=!!&include_inactive=maybe", env.viewerA, "")
+
+	require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+	problem := decodeProblem(t, rec)
+	assert.Equal(t, []string{"cursor", "include_inactive", "kind", "limit"}, problemFields(t, problem))
+	assert.NotContains(t, rec.Body.String(), "castle")
+	assert.NotContains(t, rec.Body.String(), "maybe")
+}
+
+// listPage lists facilities with query and returns their codes and the next cursor.
+func (env facilityEnv) listPage(t *testing.T, key, query string) ([]string, *string) {
+	t.Helper()
+	rec := env.do(http.MethodGet, "/api/v1/facilities"+query, key, "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var page struct {
+		Data []struct {
+			Code string `json:"code"`
+		} `json:"data"`
+		NextCursor *string `json:"next_cursor"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &page))
+	codes := make([]string, 0, len(page.Data))
+	for _, f := range page.Data {
+		codes = append(codes, f.Code)
+	}
+	return codes, page.NextCursor
+}
+
+func decodeFacility(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
+	t.Helper()
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body), rec.Body.String())
+	return body
 }

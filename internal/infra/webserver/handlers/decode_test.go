@@ -130,7 +130,7 @@ func TestDecodeAnswers422WithTheFieldsTheClientSent(t *testing.T) {
 			rec, _ := decodeVessel(t, strings.NewReader(tt.body), bigLimit)
 
 			assert.Equal(t, http.StatusUnprocessableEntity, rec.Code)
-			want := wantProblem(422, "Unprocessable Entity", "validation.failed", "The request body has invalid fields.")
+			want := wantProblem(422, "Unprocessable Entity", "validation.failed", "The request has invalid fields.")
 			want["errors"] = tt.want
 			assert.Equal(t, want, problemBody(t, rec))
 			assert.NotContains(t, rec.Body.String(), tt.rejected, "no message may hold the rejected value")

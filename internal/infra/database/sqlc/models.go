@@ -134,9 +134,9 @@ type Facility struct {
 	OwnerClientID pgtype.UUID
 	Version       int64
 	DeactivatedAt pgtype.Timestamptz
-	DeactivatedBy pgtype.Text
+	DeactivatedBy pgtype.UUID
 	CreatedAt     pgtype.Timestamptz
-	CreatedBy     string
+	CreatedBy     pgtype.UUID
 	UpdatedAt     pgtype.Timestamptz
-	UpdatedBy     string
+	UpdatedBy     pgtype.UUID
 }
