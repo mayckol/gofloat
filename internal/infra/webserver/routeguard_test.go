@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mayckol/gofloat/internal/entity"
+	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
 	"github.com/mayckol/gofloat/internal/infra/webserver/middleware"
 )
 
@@ -41,8 +42,8 @@ func unguardedRoutes(t *testing.T, routes chi.Routes) []string {
 // productionRouter is the router built the way cmd/api builds it, with every route cmd/api mounts.
 func productionRouter() chi.Routes {
 	routes := func(r chi.Router) {
-		(&Facilities{}).Routes(r)
-		(&Vessels{}).Routes(r)
+		(&handlers.Facilities{}).Routes(r)
+		(&handlers.Vessels{}).Routes(r)
 	}
 	return newRouter(Options{Routes: routes}, &Readiness{}).(chi.Routes)
 }

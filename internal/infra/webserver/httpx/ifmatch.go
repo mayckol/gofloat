@@ -1,4 +1,4 @@
-package handlers
+package httpx
 
 import (
 	"net/http"

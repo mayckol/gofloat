@@ -1,6 +1,6 @@
-// Package handlers holds what every HTTP handler shares: the problem+json writer, the Handle adapter
+// Package httpx holds what every HTTP handler shares: the problem+json writer, the Handle adapter
 // that turns a returned error into a problem, and the helpers that read and write bodies.
-package handlers
+package httpx
 
 import (
 	"encoding/json"

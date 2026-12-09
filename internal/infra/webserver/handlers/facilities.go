@@ -1,4 +1,4 @@
-package webserver
+package handlers
 
 import (
 	"net/http"
@@ -7,7 +7,7 @@ import (
 
 	"github.com/mayckol/gofloat/internal/dto"
 	"github.com/mayckol/gofloat/internal/entity"
-	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
+	"github.com/mayckol/gofloat/internal/infra/webserver/httpx"
 	"github.com/mayckol/gofloat/internal/infra/webserver/middleware"
 	"github.com/mayckol/gofloat/internal/service"
 )
@@ -25,14 +25,14 @@ func NewFacilities(svc *service.Facilities) *Facilities {
 // Routes mounts the facility routes, each behind its permission.
 func (h *Facilities) Routes(r chi.Router) {
 	read := r.With(middleware.Require(entity.PermFacilitiesRead))
-	read.Get("/facilities", handlers.Handle(h.list))
-	read.Get("/facilities/{code}", handlers.Handle(h.get))
+	read.Get("/facilities", httpx.Handle(h.list))
+	read.Get("/facilities/{code}", httpx.Handle(h.get))
 
 	write := r.With(middleware.Require(entity.PermFacilitiesWrite))
-	write.Post("/facilities", handlers.Handle(h.create))
-	write.Patch("/facilities/{code}", handlers.Handle(h.edit))
-	write.Post("/facilities/{code}/deactivate", handlers.Handle(h.deactivate))
-	write.Post("/facilities/{code}/reactivate", handlers.Handle(h.reactivate))
+	write.Post("/facilities", httpx.Handle(h.create))
+	write.Patch("/facilities/{code}", httpx.Handle(h.edit))
+	write.Post("/facilities/{code}/deactivate", httpx.Handle(h.deactivate))
+	write.Post("/facilities/{code}/reactivate", httpx.Handle(h.reactivate))
 }
 
 func (h *Facilities) list(w http.ResponseWriter, r *http.Request) error {

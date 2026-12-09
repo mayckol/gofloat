@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mayckol/gofloat/internal/entity"
-	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
+	"github.com/mayckol/gofloat/internal/infra/webserver/httpx"
 	"github.com/mayckol/gofloat/internal/service"
 )
 
@@ -55,13 +55,13 @@ type GetFacilityIn struct {
 
 var getFacilitySchema = z.Struct(z.Shape{"Code": facilityCodeRule()})
 
-// Schema implements handlers.RequestBody.
+// Schema implements httpx.RequestBody.
 func (in *GetFacilityIn) Schema() *z.StructSchema { return getFacilitySchema }
 
 // Parse implements In.
 func (in *GetFacilityIn) Parse(r *http.Request) error {
 	in.Code = chi.URLParam(r, "code")
-	return handlers.Validate(in)
+	return httpx.Validate(in)
 }
 
 // ListFacilitiesIn is the query of GET /facilities. Cursor is the next_cursor of the page before.
@@ -84,11 +84,11 @@ var listFacilitiesSchema = z.Struct(z.Shape{
 	"IncludeInactive": z.Bool(),
 })
 
-// Schema implements handlers.RequestBody.
+// Schema implements httpx.RequestBody.
 func (in *ListFacilitiesIn) Schema() *z.StructSchema { return listFacilitiesSchema }
 
 // Parse implements In.
-func (in *ListFacilitiesIn) Parse(r *http.Request) error { return handlers.ParseQuery(r, in) }
+func (in *ListFacilitiesIn) Parse(r *http.Request) error { return httpx.ParseQuery(r, in) }
 
 // Query is the page to list. Call it only after Parse succeeded.
 func (in *ListFacilitiesIn) Query() service.FacilityListQuery {
@@ -136,11 +136,11 @@ var createFacilitySchema = z.Struct(z.Shape{
 	"Longitude": z.Ptr(longitudeRule()).NotNil(z.Message("is required")),
 })
 
-// Schema implements handlers.RequestBody.
+// Schema implements httpx.RequestBody.
 func (in *CreateFacilityIn) Schema() *z.StructSchema { return createFacilitySchema }
 
 // Parse implements In.
-func (in *CreateFacilityIn) Parse(r *http.Request) error { return handlers.Decode(r, in) }
+func (in *CreateFacilityIn) Parse(r *http.Request) error { return httpx.Decode(r, in) }
 
 // Facility is the facility to create. Call it only after Parse succeeded.
 func (in *CreateFacilityIn) Facility() entity.Facility {
@@ -174,17 +174,17 @@ var editFacilitySchema = z.Struct(z.Shape{
 	"Longitude": z.Ptr(longitudeRule()),
 })
 
-// Schema implements handlers.RequestBody.
+// Schema implements httpx.RequestBody.
 func (in *EditFacilityIn) Schema() *z.StructSchema { return editFacilitySchema }
 
 // Parse implements In. The body is checked before If-Match, as the request pipeline orders them.
 func (in *EditFacilityIn) Parse(r *http.Request) error {
 	in.Code = chi.URLParam(r, "code")
-	if err := handlers.Decode(r, in); err != nil {
+	if err := httpx.Decode(r, in); err != nil {
 		return err
 	}
 	var err error
-	in.Version, err = handlers.IfMatch(r)
+	in.Version, err = httpx.IfMatch(r)
 	return err
 }
 
@@ -206,17 +206,17 @@ type FacilityVersionIn struct {
 
 var facilityVersionSchema = z.Struct(z.Shape{"Code": facilityCodeRule()})
 
-// Schema implements handlers.RequestBody.
+// Schema implements httpx.RequestBody.
 func (in *FacilityVersionIn) Schema() *z.StructSchema { return facilityVersionSchema }
 
 // Parse implements In.
 func (in *FacilityVersionIn) Parse(r *http.Request) error {
 	in.Code = chi.URLParam(r, "code")
-	if err := handlers.Validate(in); err != nil {
+	if err := httpx.Validate(in); err != nil {
 		return err
 	}
 	var err error
-	in.Version, err = handlers.IfMatch(r)
+	in.Version, err = httpx.IfMatch(r)
 	return err
 }
 
@@ -253,7 +253,7 @@ func FacilityCreated(f entity.Facility) FacilityOut {
 
 // Send implements Out.
 func (o FacilityOut) Send(w http.ResponseWriter) error {
-	return handlers.JSON(w, o.status, o.body, handlers.JSONOptions{Version: o.body.Version, Location: o.location})
+	return httpx.JSON(w, o.status, o.body, httpx.JSONOptions{Version: o.body.Version, Location: o.location})
 }
 
 // FacilityListOut is one page of facilities: {"data": [...], "next_cursor": "..." | null}.
@@ -277,7 +277,7 @@ func FacilityList(page service.FacilityPage) FacilityListOut {
 
 // Send implements Out.
 func (o FacilityListOut) Send(w http.ResponseWriter) error {
-	return handlers.JSON(w, http.StatusOK, o, handlers.JSONOptions{})
+	return httpx.JSON(w, http.StatusOK, o, httpx.JSONOptions{})
 }
 
 func facilityBodyOf(f entity.Facility) facilityBody {

@@ -19,6 +19,7 @@ import (
 	"github.com/mayckol/gofloat/internal/infra/logger"
 	"github.com/mayckol/gofloat/internal/infra/telemetry"
 	"github.com/mayckol/gofloat/internal/infra/webserver"
+	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
 	"github.com/mayckol/gofloat/internal/infra/webserver/middleware"
 	"github.com/mayckol/gofloat/internal/service"
 )
@@ -91,8 +92,8 @@ func runAPI() {
 	readiness.Register("auth_keys", keys.ReadyCheck)
 	txManager := database.NewTxManager(pool)
 	facilityService := service.NewFacilities(database.NewFacilityRepository(pool), txManager, time.Now)
-	facilities := webserver.NewFacilities(facilityService)
-	vessels := webserver.NewVessels(service.NewVessels(
+	facilities := handlers.NewFacilities(facilityService)
+	vessels := handlers.NewVessels(service.NewVessels(
 		database.NewVesselRepository(pool), facilityService, txManager, time.Now))
 	lc.AddServer(webserver.New(webserver.Options{
 		Listener:  listener,

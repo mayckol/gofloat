@@ -14,7 +14,7 @@ import (
 // Timeout gives every request its own deadline of d, counted from the moment it enters.
 // The deadline goes on the request context and on the connection as its read deadline,
 // because reading a body does not honour the context. The middleware writes no response:
-// handlers.Handle answers 503 request.timeout when a handler returns an error after the deadline.
+// httpx.Handle answers 503 request.timeout when a handler returns an error after the deadline.
 //
 // Requests with no body get no read deadline: net/http already reads their connection in the
 // background, and a deadline that passes there cancels the context of the whole connection,

@@ -1,5 +1,5 @@
 // Package dto holds the HTTP request and response shapes. A request parses and validates itself; a
-// response writes itself. Every error they return is one handlers.Handle already answers, so a handler
+// response writes itself. Every error they return is one httpx.Handle already answers, so a handler
 // only returns it.
 package dto
 

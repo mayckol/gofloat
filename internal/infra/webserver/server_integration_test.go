@@ -17,7 +17,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 
 	"github.com/mayckol/gofloat/internal/infra/webserver"
-	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
+	"github.com/mayckol/gofloat/internal/infra/webserver/httpx"
 )
 
 // start serves a server on a free loopback port until the test ends and returns its address.
@@ -61,7 +61,7 @@ func readResponse(t *testing.T, conn net.Conn, limit time.Duration) reply {
 
 func TestABodyStillArrivingAtTheDeadlineGets503AndFreesTheSlot(t *testing.T) {
 	opts := testOptions(func(r chi.Router) {
-		r.Post("/echo", handlers.Handle(echoRoute))
+		r.Post("/echo", httpx.Handle(echoRoute))
 		r.Get("/ok", okRoute)
 	})
 	opts.RequestTimeout = 200 * time.Millisecond
@@ -96,7 +96,7 @@ func TestARequestThatTimesOutLeavesItsConnectionUsable(t *testing.T) {
 	}
 	decodeThenWait := func(w http.ResponseWriter, r *http.Request) error {
 		var body echoBody
-		if err := handlers.Decode(r, &body); err != nil {
+		if err := httpx.Decode(r, &body); err != nil {
 			return err
 		}
 		return waitForContext(w, r)
@@ -105,7 +105,7 @@ func TestARequestThatTimesOutLeavesItsConnectionUsable(t *testing.T) {
 		if err := r.Context().Err(); err != nil {
 			return err
 		}
-		return handlers.JSON(w, http.StatusOK, map[string]string{"status": "fine"}, handlers.JSONOptions{})
+		return httpx.JSON(w, http.StatusOK, map[string]string{"status": "fine"}, httpx.JSONOptions{})
 	}
 	body := `{"name": "ship"}`
 	tests := []struct {
@@ -121,9 +121,9 @@ func TestARequestThatTimesOutLeavesItsConnectionUsable(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			opts := testOptions(func(r chi.Router) {
-				r.Get("/slow", handlers.Handle(waitForContext))
-				r.Post("/slow-post", handlers.Handle(decodeThenWait))
-				r.Get("/live", handlers.Handle(liveContext))
+				r.Get("/slow", httpx.Handle(waitForContext))
+				r.Post("/slow-post", httpx.Handle(decodeThenWait))
+				r.Get("/live", httpx.Handle(liveContext))
 			})
 			opts.RequestTimeout = 100 * time.Millisecond
 			conn := dial(t, start(t, opts))

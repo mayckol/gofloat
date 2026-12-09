@@ -1,4 +1,4 @@
-package handlers_test
+package httpx_test
 
 import (
 	"context"
@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
+	"github.com/mayckol/gofloat/internal/infra/webserver/httpx"
 	"github.com/mayckol/gofloat/pkg/apperr"
 )
 
@@ -35,7 +35,7 @@ func TestIfMatch(t *testing.T) {
 				r.Header.Set("If-Match", tt.header)
 			}
 
-			version, err := handlers.IfMatch(r)
+			version, err := httpx.IfMatch(r)
 
 			switch tt.wantStatus {
 			case 0:
@@ -44,7 +44,7 @@ func TestIfMatch(t *testing.T) {
 			case http.StatusPreconditionFailed:
 				assert.ErrorIs(t, err, apperr.ErrPreconditionFailed)
 			default:
-				var httpErr *handlers.HTTPError
+				var httpErr *httpx.HTTPError
 				require.ErrorAs(t, err, &httpErr)
 				assert.Equal(t, tt.wantStatus, httpErr.Status)
 				assert.Equal(t, "precondition.required", httpErr.Code)

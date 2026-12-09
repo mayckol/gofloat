@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
+	"github.com/mayckol/gofloat/internal/infra/webserver/httpx"
 	"github.com/mayckol/gofloat/internal/infra/webserver/middleware"
 	"github.com/mayckol/gofloat/internal/infra/webserver/webservertest"
 	"github.com/mayckol/gofloat/pkg/apperr"
@@ -78,7 +78,7 @@ func TestTimeoutAnswersThroughHandleOnlyWhenTheDeadlinePassed(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, reader := webservertest.WithRejectedCounter()
-				h := middleware.Timeout(timeoutWindow)(handlers.Handle(tt.fn))
+				h := middleware.Timeout(timeoutWindow)(httpx.Handle(tt.fn))
 
 				rec := timeoutGet(ctx, h, "/api/v1/vessels")
 
@@ -98,7 +98,7 @@ func TestTimeoutAnswersThroughHandleOnlyWhenTheDeadlinePassed(t *testing.T) {
 func TestTimeoutGivesEachRequestAFreshWindow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, reader := webservertest.WithRejectedCounter()
-		h := middleware.Timeout(timeoutWindow)(handlers.Handle(func(w http.ResponseWriter, r *http.Request) error {
+		h := middleware.Timeout(timeoutWindow)(httpx.Handle(func(w http.ResponseWriter, r *http.Request) error {
 			if r.URL.Path == "/slow" {
 				return waitForContext(w, r)
 			}

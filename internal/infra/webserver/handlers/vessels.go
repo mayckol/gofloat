@@ -1,4 +1,4 @@
-package webserver
+package handlers
 
 import (
 	"net/http"
@@ -7,7 +7,7 @@ import (
 
 	"github.com/mayckol/gofloat/internal/dto"
 	"github.com/mayckol/gofloat/internal/entity"
-	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
+	"github.com/mayckol/gofloat/internal/infra/webserver/httpx"
 	"github.com/mayckol/gofloat/internal/infra/webserver/middleware"
 	"github.com/mayckol/gofloat/internal/service"
 )
@@ -25,18 +25,18 @@ func NewVessels(svc *service.Vessels) *Vessels {
 // Routes mounts the vessel routes, each behind its permission (Q22, Q24).
 func (h *Vessels) Routes(r chi.Router) {
 	read := r.With(middleware.Require(entity.PermVesselsRead))
-	read.Get("/vessels", handlers.Handle(h.list))
-	read.Get("/vessels/{id}", handlers.Handle(h.get))
+	read.Get("/vessels", httpx.Handle(h.list))
+	read.Get("/vessels/{id}", httpx.Handle(h.get))
 
 	write := r.With(middleware.Require(entity.PermVesselsWrite))
-	write.Post("/vessels", handlers.Handle(h.create))
-	write.Patch("/vessels/{id}", handlers.Handle(h.edit))
+	write.Post("/vessels", httpx.Handle(h.create))
+	write.Patch("/vessels/{id}", httpx.Handle(h.edit))
 
-	r.With(middleware.Require(entity.PermVesselsDelete)).Delete("/vessels/{id}", handlers.Handle(h.delete))
+	r.With(middleware.Require(entity.PermVesselsDelete)).Delete("/vessels/{id}", httpx.Handle(h.delete))
 
 	location := r.With(middleware.Require(entity.PermVesselsLocation))
-	location.Put("/vessels/{id}/location", handlers.Handle(h.move))
-	location.Post("/vessels/{id}/positions/{position_id}/correction", handlers.Handle(h.correct))
+	location.Put("/vessels/{id}/location", httpx.Handle(h.move))
+	location.Post("/vessels/{id}/positions/{position_id}/correction", httpx.Handle(h.correct))
 }
 
 func (h *Vessels) list(w http.ResponseWriter, r *http.Request) error {

@@ -19,6 +19,7 @@ import (
 	"github.com/mayckol/gofloat/internal/entity"
 	"github.com/mayckol/gofloat/internal/infra/database"
 	"github.com/mayckol/gofloat/internal/infra/webserver"
+	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
 	"github.com/mayckol/gofloat/internal/service"
 	"github.com/mayckol/gofloat/internal/testdb"
 )
@@ -47,8 +48,8 @@ func newVesselEnv(t *testing.T) vesselEnv {
 
 	tx := database.NewTxManager(pool)
 	facilityService := service.NewFacilities(database.NewFacilityRepository(pool), tx, time.Now)
-	facilities := webserver.NewFacilities(facilityService)
-	vessels := webserver.NewVessels(service.NewVessels(database.NewVesselRepository(pool), facilityService, tx, time.Now))
+	facilities := handlers.NewFacilities(facilityService)
+	vessels := handlers.NewVessels(service.NewVessels(database.NewVesselRepository(pool), facilityService, tx, time.Now))
 	env.srv = webserver.New(dbAuthOptions(snapshot, time.Now, func(r chi.Router) {
 		facilities.Routes(r)
 		vessels.Routes(r)

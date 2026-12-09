@@ -22,7 +22,7 @@ import (
 	"github.com/mayckol/gofloat/internal/infra/lifecycle"
 	"github.com/mayckol/gofloat/internal/infra/logger"
 	"github.com/mayckol/gofloat/internal/infra/webserver"
-	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
+	"github.com/mayckol/gofloat/internal/infra/webserver/httpx"
 	"github.com/mayckol/gofloat/internal/infra/webserver/webservertest"
 )
 
@@ -51,7 +51,7 @@ func (g *gate) open() {
 }
 
 func (g *gate) finish(w http.ResponseWriter) error {
-	return handlers.JSON(w, http.StatusOK, map[string]string{"status": "done"}, handlers.JSONOptions{})
+	return httpx.JSON(w, http.StatusOK, map[string]string{"status": "done"}, httpx.JSONOptions{})
 }
 
 // ignoresItsContext waits for the gate to open and nothing else.
@@ -166,7 +166,7 @@ func await[T any](t *testing.T, ch <-chan T, what string) T {
 
 func TestASignalRefusesNewConnectionsAndLetsAnInFlightRequestFinish(t *testing.T) {
 	g := newGate(t)
-	a := newAPI(t, func(r chi.Router) { r.Get("/slow", handlers.Handle(g.ignoresItsContext)) })
+	a := newAPI(t, func(r chi.Router) { r.Get("/slow", httpx.Handle(g.ignoresItsContext)) })
 	lc := lifecycle.New(lifecycle.Deadlines{Drain: 10 * time.Second, Grace: 100 * time.Millisecond, Closers: time.Second})
 	lc.AddServer(a)
 	stop, result, _ := startRun(t, lc)
@@ -191,7 +191,7 @@ func TestASignalRefusesNewConnectionsAndLetsAnInFlightRequestFinish(t *testing.T
 
 func TestARequestThatHonoursItsContextGets503ShuttingDownWhenTheDrainRunsOut(t *testing.T) {
 	g := newGate(t)
-	a := newAPI(t, func(r chi.Router) { r.Get("/slow", handlers.Handle(g.honoursItsContext)) })
+	a := newAPI(t, func(r chi.Router) { r.Get("/slow", httpx.Handle(g.honoursItsContext)) })
 	lc := lifecycle.New(lifecycle.Deadlines{Drain: 100 * time.Millisecond, Grace: 100 * time.Millisecond, Closers: time.Second})
 	lc.AddServer(a)
 	stop, result, _ := startRun(t, lc)
@@ -210,7 +210,7 @@ func TestARequestThatHonoursItsContextGets503ShuttingDownWhenTheDrainRunsOut(t *
 
 func TestARequestThatIgnoresItsContextIsCutAndCountedAndTheClosersStillRun(t *testing.T) {
 	g := newGate(t)
-	a := newAPI(t, func(r chi.Router) { r.Get("/stuck", handlers.Handle(g.ignoresItsContext)) })
+	a := newAPI(t, func(r chi.Router) { r.Get("/stuck", httpx.Handle(g.ignoresItsContext)) })
 	lc := lifecycle.New(lifecycle.Deadlines{Drain: 100 * time.Millisecond, Grace: 100 * time.Millisecond, Closers: time.Second})
 	lc.AddServer(a)
 	var hasClosed atomic.Bool

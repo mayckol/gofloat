@@ -12,7 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mayckol/gofloat/internal/entity"
-	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
+	"github.com/mayckol/gofloat/internal/infra/webserver/httpx"
 	"github.com/mayckol/gofloat/internal/service"
 )
 
@@ -56,13 +56,13 @@ type VesselIDIn struct {
 
 var vesselIDSchema = z.Struct(z.Shape{"ID": vesselIDRule()})
 
-// Schema implements handlers.RequestBody.
+// Schema implements httpx.RequestBody.
 func (in *VesselIDIn) Schema() *z.StructSchema { return vesselIDSchema }
 
 // Parse implements In.
 func (in *VesselIDIn) Parse(r *http.Request) error {
 	in.ID = chi.URLParam(r, "id")
-	return handlers.Validate(in)
+	return httpx.Validate(in)
 }
 
 // VesselID is the id. Call it only after Parse succeeded.
@@ -86,11 +86,11 @@ var listVesselsSchema = z.Struct(z.Shape{
 	"IncludeDeleted": z.Bool(),
 })
 
-// Schema implements handlers.RequestBody.
+// Schema implements httpx.RequestBody.
 func (in *ListVesselsIn) Schema() *z.StructSchema { return listVesselsSchema }
 
 // Parse implements In.
-func (in *ListVesselsIn) Parse(r *http.Request) error { return handlers.ParseQuery(r, in) }
+func (in *ListVesselsIn) Parse(r *http.Request) error { return httpx.ParseQuery(r, in) }
 
 // Query is the page to list. Call it only after Parse succeeded.
 func (in *ListVesselsIn) Query() service.VesselListQuery {
@@ -134,11 +134,11 @@ var createVesselSchema = z.Struct(z.Shape{
 	"Location":       z.Ptr(locationSchema()),
 })
 
-// Schema implements handlers.RequestBody.
+// Schema implements httpx.RequestBody.
 func (in *CreateVesselIn) Schema() *z.StructSchema { return createVesselSchema }
 
 // Parse implements In.
-func (in *CreateVesselIn) Parse(r *http.Request) error { return handlers.Decode(r, in) }
+func (in *CreateVesselIn) Parse(r *http.Request) error { return httpx.Decode(r, in) }
 
 // TrimmedName is the name as it is stored. Call it only after Parse succeeded.
 func (in *CreateVesselIn) TrimmedName() string { return strings.TrimSpace(in.Name) }
@@ -167,17 +167,17 @@ var editVesselSchema = z.Struct(z.Shape{
 	"CapacityTonnes": z.Ptr(capacityRule()),
 })
 
-// Schema implements handlers.RequestBody.
+// Schema implements httpx.RequestBody.
 func (in *EditVesselIn) Schema() *z.StructSchema { return editVesselSchema }
 
 // Parse implements In. The body is checked before If-Match, as the request pipeline orders them.
 func (in *EditVesselIn) Parse(r *http.Request) error {
 	in.ID = chi.URLParam(r, "id")
-	if err := handlers.Decode(r, in); err != nil {
+	if err := httpx.Decode(r, in); err != nil {
 		return err
 	}
 	var err error
-	in.Version, err = handlers.IfMatch(r)
+	in.Version, err = httpx.IfMatch(r)
 	return err
 }
 
@@ -207,19 +207,19 @@ var moveVesselSchema = z.Struct(z.Shape{
 	"Location": z.Ptr(locationSchema()).NotNil(z.Message("is required")),
 })
 
-// Schema implements handlers.RequestBody.
+// Schema implements httpx.RequestBody.
 func (in *MoveVesselIn) Schema() *z.StructSchema { return moveVesselSchema }
 
 // Parse implements In. A missing or null location fails validation (422).
 func (in *MoveVesselIn) Parse(r *http.Request) error {
 	in.ID = chi.URLParam(r, "id")
-	if err := handlers.Decode(r, in); err != nil {
+	if err := httpx.Decode(r, in); err != nil {
 		return err
 	}
 	if r.Header.Get("If-Match") == "" {
 		return nil
 	}
-	version, err := handlers.IfMatch(r)
+	version, err := httpx.IfMatch(r)
 	in.Version = &version
 	return err
 }
@@ -242,7 +242,7 @@ func (in *DeleteVesselIn) Parse(r *http.Request) error {
 		return err
 	}
 	var err error
-	in.Version, err = handlers.IfMatch(r)
+	in.Version, err = httpx.IfMatch(r)
 	return err
 }
 
@@ -264,14 +264,14 @@ var correctPositionSchema = z.Struct(z.Shape{
 		Max(500, z.Message("must be at most 500 characters")),
 })
 
-// Schema implements handlers.RequestBody.
+// Schema implements httpx.RequestBody.
 func (in *CorrectPositionIn) Schema() *z.StructSchema { return correctPositionSchema }
 
 // Parse implements In.
 func (in *CorrectPositionIn) Parse(r *http.Request) error {
 	in.ID = chi.URLParam(r, "id")
 	in.PositionID = chi.URLParam(r, "position_id")
-	return handlers.Decode(r, in)
+	return httpx.Decode(r, in)
 }
 
 // VesselID and Position are the ids. Call them only after Parse succeeded.
@@ -313,7 +313,7 @@ func VesselCreated(v entity.Vessel) VesselOut {
 
 // Send implements Out.
 func (o VesselOut) Send(w http.ResponseWriter) error {
-	return handlers.JSON(w, o.status, o.body, handlers.JSONOptions{Version: o.body.Version, Location: o.location})
+	return httpx.JSON(w, o.status, o.body, httpx.JSONOptions{Version: o.body.Version, Location: o.location})
 }
 
 // VesselListOut is one page of vessels: {"data": [...], "next_cursor": "..." | null}.
@@ -337,7 +337,7 @@ func VesselList(page service.VesselPage) VesselListOut {
 
 // Send implements Out.
 func (o VesselListOut) Send(w http.ResponseWriter) error {
-	return handlers.JSON(w, http.StatusOK, o, handlers.JSONOptions{})
+	return httpx.JSON(w, http.StatusOK, o, httpx.JSONOptions{})
 }
 
 // PositionOut is the 201 answer of a position correction.
@@ -360,7 +360,7 @@ func PositionCreated(p entity.VesselPosition) PositionOut {
 
 // Send implements Out.
 func (o PositionOut) Send(w http.ResponseWriter) error {
-	return handlers.JSON(w, http.StatusCreated, o, handlers.JSONOptions{})
+	return httpx.JSON(w, http.StatusCreated, o, httpx.JSONOptions{})
 }
 
 func vesselBodyOf(v entity.Vessel) vesselBody {
