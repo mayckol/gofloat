@@ -24,7 +24,7 @@ func IfMatch(r *http.Request) (int64, error) {
 	unquoted, quoted := strings.CutPrefix(value, `"`)
 	unquoted, closed := strings.CutSuffix(unquoted, `"`)
 	version, err := strconv.ParseInt(unquoted, 10, 64)
-	if !quoted || !closed || err != nil || version < 1 {
+	if !quoted || !closed || err != nil || version < 1 || strconv.FormatInt(version, 10) != unquoted {
 		return 0, apperr.ErrPreconditionFailed
 	}
 	return version, nil
