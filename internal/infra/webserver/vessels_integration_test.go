@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -56,7 +55,7 @@ func newVesselEnv(t *testing.T) vesselEnv {
 	tx := database.NewTxManager(pool)
 	facilityService := service.NewFacilities(repository.NewFacilityRepository(pool), tx, time.Now)
 	facilities := handlers.NewFacilities(facilityService)
-	vessels := handlers.NewVessels(service.NewVessels(repository.NewVesselRepository(pool), facilityService, tx, snapshot, time.Now))
+	vessels := handlers.NewVessels(service.NewVessels(repository.NewVesselRepository(pool), facilityService, tx, time.Now))
 	env.srv = webserver.New(dbAuthOptions(snapshot, time.Now, routes.Mount(routes.Handlers{Facilities: facilities, Vessels: vessels})))
 	env.createWarehouseOfA(t)
 	return env
@@ -73,7 +72,6 @@ func (env vesselEnv) createVessel(t *testing.T, body string) map[string]any {
 // seedVesselCargo sets up a booking without mounting the cargo routes.
 func (env vesselEnv) seedVesselCargo(t *testing.T, vesselID, ownerID uuid.UUID, status entity.CargoStatus, weight float64) entity.Cargo {
 	t.Helper()
-	owner := entity.Principal{Kind: entity.PrincipalClient, ID: ownerID, Role: entity.RoleViewer}
 	vessels := repository.NewVesselRepository(env.pool)
 	cargoes := repository.NewCargoRepository(env.pool)
 	var cargo entity.Cargo
@@ -82,7 +80,7 @@ func (env vesselEnv) seedVesselCargo(t *testing.T, vesselID, ownerID uuid.UUID, 
 			return err
 		}
 		var err error
-		cargo, err = cargoes.Insert(ctx, owner, entity.Cargo{
+		cargo, err = cargoes.Insert(ctx, ownerID, entity.Cargo{
 			ID: uuid.Must(uuid.NewV7()), Description: "Crated instruments", WeightTonnes: weight, VesselID: vesselID,
 			Origin: entity.NewLocation(40, -8, nil, nil), Destination: entity.NewLocation(51, 4, nil, nil),
 			CreatedAt: time.Date(2026, 2, 3, 10, 0, 0, 0, time.UTC),
@@ -91,7 +89,7 @@ func (env vesselEnv) seedVesselCargo(t *testing.T, vesselID, ownerID uuid.UUID, 
 			return err
 		}
 		cargo.Status = status
-		cargo, err = cargoes.Update(ctx, owner, cargo)
+		cargo, err = cargoes.Update(ctx, &ownerID, ownerID, cargo)
 		return err
 	})
 	require.NoError(t, err, "seed %s cargo", status)
@@ -102,8 +100,7 @@ func (env vesselEnv) assertVesselCargoUnchanged(t *testing.T, bookings ...entity
 	t.Helper()
 	cargoes := repository.NewCargoRepository(env.pool)
 	for _, want := range bookings {
-		owner := entity.Principal{Kind: entity.PrincipalClient, ID: want.OwnerClientID, Role: entity.RoleViewer}
-		got, err := cargoes.Get(t.Context(), owner, want.ID)
+		got, err := cargoes.Get(t.Context(), &want.OwnerClientID, want.ID)
 		require.NoError(t, err, "%s cargo should remain readable by its owner", want.Status)
 		assert.Equal(t, want, got, "%s cargo should stay unchanged", want.Status)
 	}
@@ -139,52 +136,6 @@ func vesselPath(body map[string]any, suffix ...string) string {
 		path += s
 	}
 	return path
-}
-
-func TestVesselWritesRollBackWhenTheFleetKeyExpiresWhileWaiting(t *testing.T) {
-	for _, action := range []struct{ name, method, body string }{
-		{"capacity patch", http.MethodPatch, `{"capacity_tonnes":5}`},
-		{"delete", http.MethodDelete, ""},
-	} {
-		t.Run(action.name, func(t *testing.T) {
-			for _, wait := range []struct {
-				name        string
-				blockedSave bool
-			}{{"vessel lock", false}, {"write foreign key", true}} {
-				t.Run(wait.name, func(t *testing.T) {
-					env := newCargoEnv(t)
-					created := env.do(http.MethodPost, "/api/v1/vessels", env.admin,
-						`{"name":"Blocked vessel write","capacity_tonnes":10}`)
-					require.Equal(t, http.StatusCreated, created.Code, created.Body.String())
-					vessel := decodeBody(t, created)
-					id := uuid.MustParse(vessel["id"].(string))
-					store := repository.NewVesselRepository(env.observer)
-					before, err := store.Get(t.Context(), id)
-					require.NoError(t, err)
-
-					var blocker pgx.Tx
-					mode := "RowShareLock"
-					if wait.blockedSave {
-						blocker = env.holdClient(t, env.fleetID)
-						mode = "RowExclusiveLock"
-					} else {
-						blocker = env.holdVessel(t, id)
-					}
-					reply := startLockedRequest(t, blocker, func() *httptest.ResponseRecorder {
-						return env.do(action.method, vesselPath(vessel), env.fleetAdmin, action.body, `"1"`)
-					})
-					env.waitForLocks(t, "vessels", mode, 1)
-					env.clock.Store(&env.fleetExpiry)
-					require.NoError(t, blocker.Commit(t.Context()))
-
-					cargoProblem(t, <-reply, http.StatusUnauthorized, "auth.unauthenticated")
-					got, err := store.Get(t.Context(), id)
-					require.NoError(t, err)
-					assert.Equal(t, before, got)
-				})
-			}
-		})
-	}
 }
 
 func TestCreateVesselAtAFacilityTakesItsCoordinates(t *testing.T) {

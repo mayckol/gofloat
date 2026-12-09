@@ -921,6 +921,7 @@ components:
     EditCargo:
       type: object
       additionalProperties: false
+      description: A field that is sent replaces the stored value. A missing or null field keeps it.
       properties:
         description: {$ref: "#/components/schemas/CargoDescriptionInput"}
         weight_tonnes: {$ref: "#/components/schemas/CargoWeight"}

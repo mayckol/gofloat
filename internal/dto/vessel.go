@@ -1,7 +1,6 @@
 package dto
 
 import (
-	"encoding/base64"
 	"net/http"
 	"strings"
 	"time"
@@ -29,10 +28,6 @@ var (
 	_ Out = PositionOut{}
 )
 
-func vesselIDRule() *z.StringSchema[string] {
-	return z.String().Required(z.Message("is required")).UUID(z.Message("must be a UUID"))
-}
-
 // vesselNameRule counts the name after trimming, as it is stored (A11).
 func vesselNameRule() *z.StringSchema[string] {
 	return z.String().Required(z.Message("is required")).TestFunc(func(name *string, _ z.Ctx) bool {
@@ -54,10 +49,8 @@ type VesselIDIn struct {
 	ID string `zog:"id"`
 }
 
-var vesselIDSchema = z.Struct(z.Shape{"ID": vesselIDRule()})
-
 // Schema implements httpx.RequestBody.
-func (in *VesselIDIn) Schema() *z.StructSchema { return vesselIDSchema }
+func (in *VesselIDIn) Schema() *z.StructSchema { return idPathSchema }
 
 // Parse implements In.
 func (in *VesselIDIn) Parse(r *http.Request) error {
@@ -80,7 +73,7 @@ var listVesselsSchema = z.Struct(z.Shape{
 		GTE(1, z.Message("must be at least 1")).
 		LTE(100, z.Message("must be at most 100")),
 	"Cursor": z.String().TestFunc(func(cursor *string, _ z.Ctx) bool {
-		_, _, ok := vesselKeyOfCursor(*cursor)
+		_, _, ok := keyOfCursor(*cursor)
 		return ok
 	}, z.Message("is not a cursor this API returned")),
 	"IncludeDeleted": z.Bool(),
@@ -94,31 +87,8 @@ func (in *ListVesselsIn) Parse(r *http.Request) error { return httpx.ParseQuery(
 
 // Query is the page to list. Call it only after Parse succeeded.
 func (in *ListVesselsIn) Query() service.VesselListQuery {
-	createdAt, id, _ := vesselKeyOfCursor(in.Cursor)
+	createdAt, id, _ := keyOfCursor(in.Cursor)
 	return service.VesselListQuery{AfterCreatedAt: createdAt, AfterID: id, IncludeDeleted: in.IncludeDeleted, Limit: in.Limit}
-}
-
-// A vessel cursor is the sort key of the last vessel of a page, created_at and id, in URL-safe base64.
-func vesselCursor(v entity.Vessel) string {
-	return base64.RawURLEncoding.EncodeToString([]byte(v.CreatedAt.Format(time.RFC3339Nano) + "_" + v.ID.String()))
-}
-
-// vesselKeyOfCursor returns the key cursor holds. The empty cursor, the first page, holds the zero key.
-func vesselKeyOfCursor(cursor string) (time.Time, uuid.UUID, bool) {
-	if cursor == "" {
-		return time.Time{}, uuid.Nil, true
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(cursor)
-	if err != nil {
-		return time.Time{}, uuid.Nil, false
-	}
-	createdAt, id, found := strings.Cut(string(raw), "_")
-	at, timeErr := time.Parse(time.RFC3339Nano, createdAt)
-	parsedID, idErr := uuid.Parse(id)
-	if !found || timeErr != nil || idErr != nil {
-		return time.Time{}, uuid.Nil, false
-	}
-	return at, parsedID, true
 }
 
 // CreateVesselIn is the body of POST /vessels. A missing or null location registers the vessel with none.
@@ -162,7 +132,7 @@ type EditVesselIn struct {
 }
 
 var editVesselSchema = z.Struct(z.Shape{
-	"ID":             vesselIDRule(),
+	"ID":             uuidRule(),
 	"Name":           z.Ptr(vesselNameRule()),
 	"CapacityTonnes": z.Ptr(capacityRule()),
 })
@@ -203,7 +173,7 @@ type MoveVesselIn struct {
 }
 
 var moveVesselSchema = z.Struct(z.Shape{
-	"ID":       vesselIDRule(),
+	"ID":       uuidRule(),
 	"Location": z.Ptr(locationSchema()).NotNil(z.Message("is required")),
 })
 
@@ -256,7 +226,7 @@ type CorrectPositionIn struct {
 }
 
 var correctPositionSchema = z.Struct(z.Shape{
-	"ID":         vesselIDRule(),
+	"ID":         uuidRule(),
 	"PositionID": z.String().Required(z.Message("is required")).UUID(z.Message("must be a UUID")),
 	"Location":   z.Ptr(locationSchema()).NotNil(z.Message("is required")),
 	"Note": z.String().Required(z.Message("is required")).
@@ -329,8 +299,8 @@ func VesselList(page service.VesselPage) VesselListOut {
 		out.Data = append(out.Data, vesselBodyOf(v))
 	}
 	if page.More {
-		cursor := vesselCursor(page.Vessels[len(page.Vessels)-1])
-		out.NextCursor = &cursor
+		last := page.Vessels[len(page.Vessels)-1]
+		out.NextCursor = new(pageCursor(last.CreatedAt, last.ID))
 	}
 	return out
 }

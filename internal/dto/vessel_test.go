@@ -61,7 +61,6 @@ func TestMoveVesselInChecksTheLocation(t *testing.T) {
 		{"an empty location", `{"location":{}}`, []string{"location"}},
 		{"a null location", `{"location":null}`, []string{"location"}},
 		{"no location", `{}`, []string{"location"}},
-		{"a null body", `null`, []string{"location"}},
 		{"a 7th decimal", `{"location":{"latitude":1.2345678,"longitude":1}}`, []string{"location.latitude"}},
 		{"out of range", `{"location":{"latitude":91,"longitude":-181}}`, []string{"location.latitude", "location.longitude"}},
 		{"a bad facility code", `{"location":{"facility_code":"x"}}`, []string{"location.facility_code"}},

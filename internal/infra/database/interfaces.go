@@ -65,18 +65,20 @@ type VesselQuery struct {
 	Limit          int
 }
 
-// CargoStore scopes reads and writes to p's cargo unless p has cargoes:all.
+// CargoStore reads and writes cargo. owner limits a call to the cargo of that client; nil means the
+// cargo of every client. The service decides which one a caller gets (Q28). by is the client that makes
+// the change (Q27).
 type CargoStore interface {
-	Get(ctx context.Context, p entity.Principal, id uuid.UUID) (entity.Cargo, error)
-	// Lock holds a visible cargo row for the rest of the transaction. Call inside WithTx.
-	Lock(ctx context.Context, p entity.Principal, id uuid.UUID) (entity.Cargo, error)
-	List(ctx context.Context, p entity.Principal, q CargoQuery) ([]entity.Cargo, error)
-	// Insert starts a pending booking owned and attributed to p. Call inside WithTx after
+	Get(ctx context.Context, owner *uuid.UUID, id uuid.UUID) (entity.Cargo, error)
+	// Lock holds a cargo row within owner's scope for the rest of the transaction. Call inside WithTx.
+	Lock(ctx context.Context, owner *uuid.UUID, id uuid.UUID) (entity.Cargo, error)
+	List(ctx context.Context, owner *uuid.UUID, q CargoQuery) ([]entity.Cargo, error)
+	// Insert starts a pending booking owned by and attributed to by. Call inside WithTx after
 	// locking the target vessel and checking its capacity.
-	Insert(ctx context.Context, p entity.Principal, c entity.Cargo) (entity.Cargo, error)
-	// Update writes the mutable fields at c.Version and records p as updater. Call inside
-	// WithTx with the cargo and any affected vessel rows locked.
-	Update(ctx context.Context, p entity.Principal, c entity.Cargo) (entity.Cargo, error)
+	Insert(ctx context.Context, by uuid.UUID, c entity.Cargo) (entity.Cargo, error)
+	// Update writes the mutable fields at c.Version and records by as updater. Call inside WithTx
+	// with the cargo and any affected vessel rows locked.
+	Update(ctx context.Context, owner *uuid.UUID, by uuid.UUID, c entity.Cargo) (entity.Cargo, error)
 }
 
 // CargoQuery selects one page of cargo, newest first by (created_at, id). A zero AfterCreatedAt

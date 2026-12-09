@@ -1,7 +1,8 @@
 package dto
 
 import (
-	"math"
+	"strconv"
+	"strings"
 
 	z "github.com/Oudwins/zog"
 
@@ -21,14 +22,13 @@ func longitudeRule() *z.NumberSchema[float64] {
 		TestFunc(atMostDecimals(coordinateDecimals), z.Message("must have at most 6 decimals"))
 }
 
-// atMostDecimals accepts a number written with at most n decimals. A JSON number such as 1.1 is not exact
-// in binary, so the scaled value only has to be within rounding error of a whole number: for the largest
-// values here (1e9 once scaled) that error is about 1e-7, and one more decimal moves it by at least 1e-3.
+// atMostDecimals accepts a number written with at most n decimals. The shortest form strconv writes for a
+// float64 is the decimal the client sent whenever it has at most 15 significant digits, which covers every
+// numeric column here (numeric(9,6) and numeric(12,3)).
 func atMostDecimals(n int) func(value *float64, _ z.Ctx) bool {
-	scale := math.Pow10(n)
 	return func(value *float64, _ z.Ctx) bool {
-		scaled := *value * scale
-		return math.Abs(scaled-math.Round(scaled)) < 1e-4
+		_, fraction, _ := strings.Cut(strconv.FormatFloat(*value, 'f', -1, 64), ".")
+		return len(fraction) <= n
 	}
 }
 

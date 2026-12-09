@@ -29,8 +29,8 @@ func (r *CargoRepository) queries(ctx context.Context) *db.Queries {
 }
 
 // Get returns cargo visible to p, or database.ErrNotFound.
-func (r *CargoRepository) Get(ctx context.Context, p entity.Principal, id uuid.UUID) (entity.Cargo, error) {
-	row, err := r.queries(ctx).GetCargo(ctx, db.GetCargoParams{ID: pgUUID(id), ScopeOwnerID: cargoScopeOwner(p)})
+func (r *CargoRepository) Get(ctx context.Context, owner *uuid.UUID, id uuid.UUID) (entity.Cargo, error) {
+	row, err := r.queries(ctx).GetCargo(ctx, db.GetCargoParams{ID: pgUUID(id), ScopeOwnerID: pgOptionalUUID(owner)})
 	if err != nil {
 		return entity.Cargo{}, database.TranslateError(err)
 	}
@@ -38,8 +38,8 @@ func (r *CargoRepository) Get(ctx context.Context, p entity.Principal, id uuid.U
 }
 
 // Lock returns cargo visible to p and holds its row lock until the transaction ends.
-func (r *CargoRepository) Lock(ctx context.Context, p entity.Principal, id uuid.UUID) (entity.Cargo, error) {
-	row, err := r.queries(ctx).LockCargo(ctx, db.LockCargoParams{ID: pgUUID(id), ScopeOwnerID: cargoScopeOwner(p)})
+func (r *CargoRepository) Lock(ctx context.Context, owner *uuid.UUID, id uuid.UUID) (entity.Cargo, error) {
+	row, err := r.queries(ctx).LockCargo(ctx, db.LockCargoParams{ID: pgUUID(id), ScopeOwnerID: pgOptionalUUID(owner)})
 	if err != nil {
 		return entity.Cargo{}, database.TranslateError(err)
 	}
@@ -49,9 +49,9 @@ func (r *CargoRepository) Lock(ctx context.Context, p entity.Principal, id uuid.
 }
 
 // List returns the visible page q selects.
-func (r *CargoRepository) List(ctx context.Context, p entity.Principal, q database.CargoQuery) ([]entity.Cargo, error) {
+func (r *CargoRepository) List(ctx context.Context, owner *uuid.UUID, q database.CargoQuery) ([]entity.Cargo, error) {
 	rows, err := r.queries(ctx).ListCargoes(ctx, db.ListCargoesParams{
-		ScopeOwnerID:   cargoScopeOwner(p),
+		ScopeOwnerID:   pgOptionalUUID(owner),
 		Status:         db.NullCargoStatus{CargoStatus: db.CargoStatus(q.Status), Valid: q.Status != ""},
 		VesselID:       pgOptionalUUID(q.VesselID),
 		AfterCreatedAt: pgtype.Timestamptz{Time: q.AfterCreatedAt, Valid: !q.AfterCreatedAt.IsZero()},
@@ -68,8 +68,8 @@ func (r *CargoRepository) List(ctx context.Context, p entity.Principal, q databa
 	return cargoes, nil
 }
 
-// Insert stores a pending booking at version 1, owned and created by p. The caller holds the vessel lock.
-func (r *CargoRepository) Insert(ctx context.Context, p entity.Principal, c entity.Cargo) (entity.Cargo, error) {
+// Insert stores a pending booking at version 1, owned and created by the client by. The caller holds the vessel lock.
+func (r *CargoRepository) Insert(ctx context.Context, by uuid.UUID, c entity.Cargo) (entity.Cargo, error) {
 	originLat, originLon, originCode := locationParams(&c.Origin)
 	destLat, destLon, destCode := locationParams(&c.Destination)
 	row, err := r.queries(ctx).InsertCargo(ctx, db.InsertCargoParams{
@@ -83,7 +83,7 @@ func (r *CargoRepository) Insert(ctx context.Context, p entity.Principal, c enti
 		DestinationLatitude:     destLat,
 		DestinationLongitude:    destLon,
 		DestinationFacilityCode: destCode,
-		ActorClientID:           pgUUID(p.ID),
+		ActorClientID:           pgUUID(by),
 		CreatedAt:               pgTime(c.CreatedAt),
 	})
 	if err != nil {
@@ -94,12 +94,12 @@ func (r *CargoRepository) Insert(ctx context.Context, p entity.Principal, c enti
 
 // Update writes a visible cargo at c.Version, returning it at the next version. The caller holds
 // the cargo lock and the vessel locks needed for changes to active load.
-func (r *CargoRepository) Update(ctx context.Context, p entity.Principal, c entity.Cargo) (entity.Cargo, error) {
+func (r *CargoRepository) Update(ctx context.Context, owner *uuid.UUID, by uuid.UUID, c entity.Cargo) (entity.Cargo, error) {
 	originLat, originLon, originCode := locationParams(&c.Origin)
 	destLat, destLon, destCode := locationParams(&c.Destination)
 	row, err := r.queries(ctx).UpdateCargo(ctx, db.UpdateCargoParams{
 		ID:                      pgUUID(c.ID),
-		ScopeOwnerID:            cargoScopeOwner(p),
+		ScopeOwnerID:            pgOptionalUUID(owner),
 		ExpectedVersion:         c.Version,
 		Description:             c.Description,
 		WeightTonnes:            c.WeightTonnes,
@@ -112,11 +112,11 @@ func (r *CargoRepository) Update(ctx context.Context, p entity.Principal, c enti
 		DestinationLongitude:    destLon,
 		DestinationFacilityCode: destCode,
 		UpdatedAt:               pgTime(c.UpdatedAt),
-		ActorClientID:           pgUUID(p.ID),
+		ActorClientID:           pgUUID(by),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Check scope under lock before reporting a version conflict.
-		if _, err := r.Lock(ctx, p, c.ID); err != nil {
+		if _, err := r.Lock(ctx, owner, c.ID); err != nil {
 			return entity.Cargo{}, err
 		}
 		return entity.Cargo{}, database.ErrVersionMismatch
@@ -125,13 +125,6 @@ func (r *CargoRepository) Update(ctx context.Context, p entity.Principal, c enti
 		return entity.Cargo{}, database.TranslateError(err)
 	}
 	return cargoFromRow(row), nil
-}
-
-func cargoScopeOwner(p entity.Principal) pgtype.UUID {
-	if p.Role.Has(entity.PermCargoesAll) {
-		return pgtype.UUID{}
-	}
-	return pgUUID(p.ID)
 }
 
 func cargoFromRow(row db.Cargo) entity.Cargo {

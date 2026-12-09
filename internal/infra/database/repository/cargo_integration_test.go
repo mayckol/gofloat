@@ -33,13 +33,13 @@ func TestCargoRepositoryScopesReadsAndWrites(t *testing.T) {
 	require.Equal(t, b.CreatedAt, b.UpdatedAt)
 
 	ctx := t.Context()
-	visible, err := f.cargoes.List(ctx, f.ownerA, database.CargoQuery{Limit: 10})
+	visible, err := f.cargoes.List(ctx, scopeOf(f.ownerA), database.CargoQuery{Limit: 10})
 	require.NoError(t, err)
 	require.Equal(t, []entity.Cargo{a}, visible)
-	visible, err = f.cargoes.List(ctx, f.tracker, database.CargoQuery{Limit: 10})
+	visible, err = f.cargoes.List(ctx, scopeOf(f.tracker), database.CargoQuery{Limit: 10})
 	require.NoError(t, err)
 	require.Equal(t, []entity.Cargo{b, a}, visible)
-	got, err := f.cargoes.Get(ctx, f.tracker, b.ID)
+	got, err := f.cargoes.Get(ctx, scopeOf(f.tracker), b.ID)
 	require.NoError(t, err)
 	require.Equal(t, b, got)
 
@@ -53,10 +53,10 @@ func TestCargoRepositoryScopesReadsAndWrites(t *testing.T) {
 		{"missing cargo", uuid.UUID{15: 99}, b.Version},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := f.cargoes.Get(t.Context(), f.ownerA, tt.id)
+			_, err := f.cargoes.Get(t.Context(), scopeOf(f.ownerA), tt.id)
 			require.ErrorIs(t, err, database.ErrNotFound)
 			err = f.tx.WithTx(t.Context(), func(ctx context.Context) error {
-				_, err := f.cargoes.Lock(ctx, f.ownerA, tt.id)
+				_, err := f.cargoes.Lock(ctx, scopeOf(f.ownerA), tt.id)
 				return err
 			})
 			require.ErrorIs(t, err, database.ErrNotFound)
@@ -65,14 +65,14 @@ func TestCargoRepositoryScopesReadsAndWrites(t *testing.T) {
 			attempt := b
 			attempt.ID, attempt.Version, attempt.Status = tt.id, tt.version, entity.CargoStatusCancelled
 			err = f.tx.WithTx(t.Context(), func(ctx context.Context) error {
-				_, err := f.cargoes.Update(ctx, f.ownerA, attempt)
+				_, err := f.cargoes.Update(ctx, scopeOf(f.ownerA), f.ownerA.ID, attempt)
 				return err
 			})
 			require.ErrorIs(t, err, database.ErrNotFound)
 		})
 	}
 
-	got, err = f.cargoes.Get(ctx, f.ownerB, b.ID)
+	got, err = f.cargoes.Get(ctx, scopeOf(f.ownerB), b.ID)
 	require.NoError(t, err)
 	require.Equal(t, b, got)
 }
@@ -89,14 +89,14 @@ func TestCargoRepositoryUpdatePreservesOwnershipAndChecksVersion(t *testing.T) {
 
 	var saved entity.Cargo
 	err := f.tx.WithTx(t.Context(), func(ctx context.Context) error {
-		row, err := f.cargoes.Lock(ctx, f.admin, before.ID)
+		row, err := f.cargoes.Lock(ctx, scopeOf(f.admin), before.ID)
 		require.NoError(t, err)
 		wantLocked := before
 		wantLocked.OwnerRole = f.ownerB.Role
 		require.Equal(t, wantLocked, row)
 		_, err = f.vessels.Lock(ctx, before.VesselID)
 		require.NoError(t, err)
-		saved, err = f.cargoes.Update(ctx, f.admin, proposed)
+		saved, err = f.cargoes.Update(ctx, scopeOf(f.admin), f.admin.ID, proposed)
 		return err
 	})
 	require.NoError(t, err)
@@ -108,15 +108,15 @@ func TestCargoRepositoryUpdatePreservesOwnershipAndChecksVersion(t *testing.T) {
 
 	proposed.Description = "Stale edit"
 	err = f.tx.WithTx(t.Context(), func(ctx context.Context) error {
-		_, err := f.cargoes.Lock(ctx, f.ownerB, before.ID)
+		_, err := f.cargoes.Lock(ctx, scopeOf(f.ownerB), before.ID)
 		require.NoError(t, err)
 		_, err = f.vessels.Lock(ctx, before.VesselID)
 		require.NoError(t, err)
-		_, err = f.cargoes.Update(ctx, f.ownerB, proposed)
+		_, err = f.cargoes.Update(ctx, scopeOf(f.ownerB), f.ownerB.ID, proposed)
 		return err
 	})
 	require.ErrorIs(t, err, database.ErrVersionMismatch)
-	got, err := f.cargoes.Get(t.Context(), f.ownerB, before.ID)
+	got, err := f.cargoes.Get(t.Context(), scopeOf(f.ownerB), before.ID)
 	require.NoError(t, err)
 	require.Equal(t, want, got)
 }
@@ -170,7 +170,7 @@ func TestCargoRepositoryPagesFilteredTimestampTies(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			q := database.CargoQuery{Status: tt.status, VesselID: tt.vessel, Limit: 2}
 			for offset := 0; offset < len(tt.order); offset += q.Limit {
-				page, err := f.cargoes.List(t.Context(), f.ownerA, q)
+				page, err := f.cargoes.List(t.Context(), scopeOf(f.ownerA), q)
 				require.NoError(t, err)
 				ids := tt.order[offset:min(offset+q.Limit, len(tt.order))]
 				require.Len(t, page, len(ids))
@@ -180,7 +180,7 @@ func TestCargoRepositoryPagesFilteredTimestampTies(t *testing.T) {
 				last := page[len(page)-1]
 				q.AfterCreatedAt, q.AfterID = last.CreatedAt, last.ID
 			}
-			page, err := f.cargoes.List(t.Context(), f.ownerA, q)
+			page, err := f.cargoes.List(t.Context(), scopeOf(f.ownerA), q)
 			require.NoError(t, err)
 			require.Empty(t, page)
 		})
@@ -209,10 +209,10 @@ func TestVesselActiveLoadUsesAllOwnersAndTheLockedTransaction(t *testing.T) {
 			{6, f.ownerB, f.otherVessel, entity.CargoStatusPending, 8},
 		}
 		for _, b := range bookings {
-			c, err := f.cargoes.Insert(ctx, b.owner, f.booking(b.id, b.vessel, b.weight))
+			c, err := f.cargoes.Insert(ctx, b.owner.ID, f.booking(b.id, b.vessel, b.weight))
 			require.NoError(t, err)
 			c.Status = b.status
-			_, err = f.cargoes.Update(ctx, b.owner, c)
+			_, err = f.cargoes.Update(ctx, scopeOf(b.owner), b.owner.ID, c)
 			require.NoError(t, err)
 		}
 
@@ -242,7 +242,7 @@ func TestVesselActiveLoadUsesAllOwnersAndTheLockedTransaction(t *testing.T) {
 			{7, 10000},
 			{8, 10001},
 		} {
-			_, err := f.cargoes.Insert(ctx, f.ownerB, f.booking(tt.id, f.vessel, 0.001))
+			_, err := f.cargoes.Insert(ctx, f.ownerB.ID, f.booking(tt.id, f.vessel, 0.001))
 			require.NoError(t, err, "insert booking %d", tt.id)
 			load, err := f.vessels.ActiveLoad(ctx, f.vessel, nil)
 			require.NoError(t, err, "load after inserting booking %d", tt.id)
@@ -311,9 +311,17 @@ func (f cargoFixture) insert(t *testing.T, p entity.Principal, c entity.Cargo) e
 	err := f.tx.WithTx(t.Context(), func(ctx context.Context) error {
 		_, err := f.vessels.Lock(ctx, c.VesselID)
 		require.NoError(t, err)
-		saved, err = f.cargoes.Insert(ctx, p, c)
+		saved, err = f.cargoes.Insert(ctx, p.ID, c)
 		return err
 	})
 	require.NoError(t, err)
 	return saved
+}
+
+// scopeOf is the owner filter the cargo service passes for p (Q28).
+func scopeOf(p entity.Principal) *uuid.UUID {
+	if p.Role.Has(entity.PermCargoesAll) {
+		return nil
+	}
+	return &p.ID
 }

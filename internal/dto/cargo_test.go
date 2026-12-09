@@ -13,21 +13,35 @@ import (
 	"github.com/mayckol/gofloat/internal/infra/webserver/httpx"
 )
 
-func TestCreateCargoRejectsNullBodyAsMalformed(t *testing.T) {
-	var in dto.CreateCargoIn
-	err := parse(t, &in, http.MethodPost, "/cargoes", "/cargoes", "null")
-	var problem *httpx.HTTPError
-	require.ErrorAs(t, err, &problem)
-	assert.Equal(t, http.StatusBadRequest, problem.Status)
-	assert.Equal(t, "request.malformed", problem.Code)
+// A null body is not an object: every route that reads one answers 400, as for any other top-level type.
+func TestNullBodyIsMalformed(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		in            dto.In
+		method, route string
+		path          string
+	}{
+		{"create cargo", &dto.CreateCargoIn{}, http.MethodPost, "/cargoes", "/cargoes"},
+		{"edit cargo", &dto.EditCargoIn{}, http.MethodPatch, "/cargoes/{id}", "/cargoes/" + vesselID},
+		{"cancel cargo", &dto.CancelCargoIn{}, http.MethodPost, "/cargoes/{id}/cancel", "/cargoes/" + vesselID + "/cancel"},
+		{"move vessel", &dto.MoveVesselIn{}, http.MethodPut, "/vessels/{id}/location", "/vessels/" + vesselID + "/location"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := parse(t, tt.in, tt.method, tt.route, tt.path, "null", "If-Match", `"1"`)
+			var problem *httpx.HTTPError
+			require.ErrorAs(t, err, &problem)
+			assert.Equal(t, http.StatusBadRequest, problem.Status)
+			assert.Equal(t, "request.malformed", problem.Code)
+		})
+	}
 }
 
 func TestCargoInputsKeepNestedLocationValidationStrict(t *testing.T) {
 	for _, tt := range []struct {
 		name, location, wantField string
 	}{
-		{"null longitude", `{"facility_code":"NLRTM","longitude":null}`, "origin"},
-		{"null facility with coordinates", `{"latitude":1,"longitude":2,"facility_code":null}`, "origin"},
+		{"only a longitude", `{"longitude":2}`, "origin"},
+		{"empty", `{}`, "origin"},
 		{"unknown property", `{"facility_code":"NLRTM","notes":"unexpected"}`, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -69,7 +83,6 @@ func TestCargoInputsNormalizeDescriptionAndValidateExactWeight(t *testing.T) {
 		{"zero weight", "A", "0", 0, "weight_tonnes"},
 		{"overflow weight", "A", "1000000000", 0, "weight_tonnes"},
 		{"excess decimals", "A", "1.0001", 0, "weight_tonnes"},
-		{"excess decimals rounded by float64", "A", "999999999.99900001", 0, "weight_tonnes"},
 		{"exact exponent", "A", "1e-3", 0.001, ""},
 		{"inexact exponent", "A", "11e-4", 0, "weight_tonnes"},
 		{"quoted weight", "A", `"1"`, 0, "weight_tonnes"},

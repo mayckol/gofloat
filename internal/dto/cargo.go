@@ -1,12 +1,7 @@
 package dto
 
 import (
-	"bytes"
-	"encoding/base64"
-	"encoding/json"
 	"net/http"
-	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -19,80 +14,14 @@ import (
 	"github.com/mayckol/gofloat/internal/infra/database"
 	"github.com/mayckol/gofloat/internal/infra/webserver/httpx"
 	"github.com/mayckol/gofloat/internal/service"
-	"github.com/mayckol/gofloat/pkg/apperr"
 )
 
-// cargoNumber keeps the decimal token until its precision has been validated.
-type cargoNumber string
-
-func (n *cargoNumber) UnmarshalJSON(raw []byte) error {
-	*n = cargoNumber(raw)
-	return nil
-}
-
-func (n cargoNumber) float64() float64 {
-	value, _ := strconv.ParseFloat(string(n), 64)
-	return value
-}
-
-func (n cargoNumber) float64Ptr() *float64 {
-	value := n.float64()
-	return &value
-}
-
-func cargoNumberRule(decimals int, minimum, maximum float64, message string) *z.Custom[cargoNumber] {
-	return z.CustomFunc(func(n *cargoNumber, _ z.Ctx) bool {
-		mantissa, exponent, hasExponent := strings.Cut(strings.ToLower(string(*n)), "e")
-		shift := int64(0)
-		if hasExponent {
-			parsed, err := strconv.ParseInt(exponent, 10, 32)
-			if err != nil {
-				return false
-			}
-			shift = parsed
-		}
-		_, fraction, _ := strings.Cut(mantissa, ".")
-		value, err := strconv.ParseFloat(string(*n), 64)
-		return err == nil && int64(len(fraction))-shift <= int64(decimals) && value >= minimum && value <= maximum
-	}, z.Message(message))
-}
-
-// cargoLocationIn uses the shared location shape with exact decimal input for coordinates.
-type cargoLocationIn struct {
-	Latitude     *cargoNumber `json:"latitude" zog:"latitude"`
-	Longitude    *cargoNumber `json:"longitude" zog:"longitude"`
-	FacilityCode *string      `json:"facility_code" zog:"facility_code"`
-	nullFields   []string
-}
-
-func (in *cargoLocationIn) UnmarshalJSON(raw []byte) error {
-	type location cargoLocationIn
-	var err error
-	in.nullFields, err = decodeCargoFields(raw, (*location)(in))
-	return err
-}
-
-func (in cargoLocationIn) Location() entity.Location {
-	l := entity.Location{FacilityCode: in.FacilityCode}
-	if in.Latitude != nil {
-		l.Latitude = in.Latitude.float64Ptr()
-	}
-	if in.Longitude != nil {
-		l.Longitude = in.Longitude.float64Ptr()
-	}
-	return l
-}
-
-func cargoLocationSchema() *z.StructSchema {
-	return locationSchema().Extend(z.Shape{
-		"Latitude": z.Ptr(cargoNumberRule(coordinateDecimals, -90, 90,
-			"must be between -90 and 90 with at most 6 decimals")),
-		"Longitude": z.Ptr(cargoNumberRule(coordinateDecimals, -180, 180,
-			"must be between -180 and 180 with at most 6 decimals")),
-	}).TestFunc(func(value any, _ z.Ctx) bool {
-		in, ok := value.(*cargoLocationIn)
-		return !ok || len(in.nullFields) == 0
-	}, z.Message("must not contain null properties"))
+// weightRule is Required because Zog skips the rules of a zero number that is not: a weight of 0 must fail
+// GT(0). numeric(12,3) in the database.
+func weightRule() *z.NumberSchema[float64] {
+	message := z.Message("must be positive, at most 999999999.999, with at most 3 decimals")
+	return z.Float64().Required(message).GT(0, message).LTE(999_999_999.999, message).
+		TestFunc(atMostDecimals(3), message)
 }
 
 func cargoDescriptionRule() *z.StringSchema[string] {
@@ -102,17 +31,12 @@ func cargoDescriptionRule() *z.StringSchema[string] {
 	}, z.Message("must be 1 to 500 characters, excluding surrounding whitespace"))
 }
 
-func cargoWeightRule() *z.Custom[cargoNumber] {
-	return cargoNumberRule(3, 0.001, 999_999_999.999,
-		"must be positive, at most 999999999.999, with at most 3 decimals")
-}
-
 // CargoIDIn is the path parameter for a booking.
 type CargoIDIn struct {
 	ID string `zog:"id"`
 }
 
-func (in *CargoIDIn) Schema() *z.StructSchema { return vesselIDSchema }
+func (in *CargoIDIn) Schema() *z.StructSchema { return idPathSchema }
 
 func (in *CargoIDIn) Parse(r *http.Request) error {
 	in.ID = chi.URLParam(r, "id")
@@ -123,95 +47,60 @@ func (in CargoIDIn) CargoID() uuid.UUID { return uuid.MustParse(in.ID) }
 
 // CreateCargoIn is the request for a new booking.
 type CreateCargoIn struct {
-	Description  string           `json:"description" zog:"description"`
-	WeightTonnes *cargoNumber     `json:"weight_tonnes" zog:"weight_tonnes"`
-	VesselID     string           `json:"vessel_id" zog:"vessel_id"`
-	Origin       *cargoLocationIn `json:"origin" zog:"origin"`
-	Destination  *cargoLocationIn `json:"destination" zog:"destination"`
+	Description  string      `json:"description" zog:"description"`
+	WeightTonnes *float64    `json:"weight_tonnes" zog:"weight_tonnes"`
+	VesselID     string      `json:"vessel_id" zog:"vessel_id"`
+	Origin       *LocationIn `json:"origin" zog:"origin"`
+	Destination  *LocationIn `json:"destination" zog:"destination"`
 }
 
 var createCargoSchema = z.Struct(z.Shape{
 	"Description":  cargoDescriptionRule(),
-	"WeightTonnes": z.Ptr(cargoWeightRule()).NotNil(z.Message("is required")),
-	"VesselID":     vesselIDRule(),
-	"Origin":       z.Ptr(cargoLocationSchema()).NotNil(z.Message("is required")),
-	"Destination":  z.Ptr(cargoLocationSchema()).NotNil(z.Message("is required")),
+	"WeightTonnes": z.Ptr(weightRule()).NotNil(z.Message("is required")),
+	"VesselID":     uuidRule(),
+	"Origin":       z.Ptr(locationSchema()).NotNil(z.Message("is required")),
+	"Destination":  z.Ptr(locationSchema()).NotNil(z.Message("is required")),
 })
 
 func (in *CreateCargoIn) Schema() *z.StructSchema { return createCargoSchema }
 
-func (in *CreateCargoIn) Parse(r *http.Request) error { return httpx.DecodeObject(r, in) }
+func (in *CreateCargoIn) Parse(r *http.Request) error { return httpx.Decode(r, in) }
 
 // Booking returns validated input for the booking service.
 func (in CreateCargoIn) Booking() service.CargoBooking {
 	return service.CargoBooking{
-		Description: strings.TrimSpace(in.Description), WeightTonnes: in.WeightTonnes.float64(),
+		Description: strings.TrimSpace(in.Description), WeightTonnes: *in.WeightTonnes,
 		VesselID: uuid.MustParse(in.VesselID), Origin: in.Origin.Location(), Destination: in.Destination.Location(),
 	}
 }
 
-// EditCargoIn is the conditional PATCH request. Its fields replace the corresponding values when supplied.
+// EditCargoIn is the conditional PATCH request. A field that is sent replaces the stored value; a missing or
+// null field keeps it.
 type EditCargoIn struct {
-	ID           string           `json:"-" zog:"id"`
-	Version      int64            `json:"-"`
-	Description  *string          `json:"description" zog:"description"`
-	WeightTonnes *cargoNumber     `json:"weight_tonnes" zog:"weight_tonnes"`
-	VesselID     *string          `json:"vessel_id" zog:"vessel_id"`
-	Origin       *cargoLocationIn `json:"origin" zog:"origin"`
-	Destination  *cargoLocationIn `json:"destination" zog:"destination"`
-	nullFields   []string
+	ID           string      `json:"-" zog:"id"`
+	Version      int64       `json:"-"`
+	Description  *string     `json:"description" zog:"description"`
+	WeightTonnes *float64    `json:"weight_tonnes" zog:"weight_tonnes"`
+	VesselID     *string     `json:"vessel_id" zog:"vessel_id"`
+	Origin       *LocationIn `json:"origin" zog:"origin"`
+	Destination  *LocationIn `json:"destination" zog:"destination"`
 }
 
 var editCargoSchema = z.Struct(z.Shape{
-	"ID":           vesselIDRule(),
+	"ID":           uuidRule(),
 	"Description":  z.Ptr(cargoDescriptionRule()),
-	"WeightTonnes": z.Ptr(cargoWeightRule()),
-	"VesselID":     z.Ptr(vesselIDRule()),
-	"Origin":       z.Ptr(cargoLocationSchema()),
-	"Destination":  z.Ptr(cargoLocationSchema()),
+	"WeightTonnes": z.Ptr(weightRule()),
+	"VesselID":     z.Ptr(uuidRule()),
+	"Origin":       z.Ptr(locationSchema()),
+	"Destination":  z.Ptr(locationSchema()),
 })
 
 func (in *EditCargoIn) Schema() *z.StructSchema { return editCargoSchema }
 
-// UnmarshalJSON distinguishes omitted fields from explicit nulls in the patch.
-func (in *EditCargoIn) UnmarshalJSON(raw []byte) error {
-	type patch EditCargoIn
-	var err error
-	in.nullFields, err = decodeCargoFields(raw, (*patch)(in))
-	return err
-}
-
-func decodeCargoFields(raw []byte, dst any) ([]string, error) {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(dst); err != nil {
-		return nil, err
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return nil, err
-	}
-	var nullFields []string
-	for field, value := range fields {
-		if string(value) == "null" {
-			nullFields = append(nullFields, strings.ToLower(field))
-		}
-	}
-	return nullFields, nil
-}
-
 func (in *EditCargoIn) Parse(r *http.Request) error {
 	in.ID = chi.URLParam(r, "id")
-	if err := httpx.DecodeObject(r, in); err != nil {
+	if err := httpx.Decode(r, in); err != nil {
 		return err
-	}
-	if len(in.nullFields) > 0 {
-		slices.Sort(in.nullFields)
-		fields := make([]apperr.FieldError, 0, len(in.nullFields))
-		for _, field := range in.nullFields {
-			fields = append(fields, apperr.FieldError{Field: field, Message: "must not be null"})
-		}
-		return &apperr.Error{Kind: apperr.ErrValidation, Code: "validation.failed", Detail: "The request has invalid fields.", Fields: fields}
 	}
 	var err error
 	in.Version, err = httpx.IfMatch(r)
@@ -222,25 +111,18 @@ func (in EditCargoIn) CargoID() uuid.UUID { return uuid.MustParse(in.ID) }
 
 // Changes returns validated, normalized edits.
 func (in EditCargoIn) Changes() service.CargoChanges {
-	var changes service.CargoChanges
+	changes := service.CargoChanges{WeightTonnes: in.WeightTonnes}
 	if in.Description != nil {
-		description := strings.TrimSpace(*in.Description)
-		changes.Description = &description
-	}
-	if in.WeightTonnes != nil {
-		changes.WeightTonnes = in.WeightTonnes.float64Ptr()
+		changes.Description = new(strings.TrimSpace(*in.Description))
 	}
 	if in.VesselID != nil {
-		id := uuid.MustParse(*in.VesselID)
-		changes.VesselID = &id
+		changes.VesselID = new(uuid.MustParse(*in.VesselID))
 	}
 	if in.Origin != nil {
-		origin := in.Origin.Location()
-		changes.Origin = &origin
+		changes.Origin = new(in.Origin.Location())
 	}
 	if in.Destination != nil {
-		destination := in.Destination.Location()
-		changes.Destination = &destination
+		changes.Destination = new(in.Destination.Location())
 	}
 	return changes
 }
@@ -251,11 +133,11 @@ type CancelCargoIn struct {
 	Version int64  `json:"-"`
 }
 
-func (in *CancelCargoIn) Schema() *z.StructSchema { return vesselIDSchema }
+func (in *CancelCargoIn) Schema() *z.StructSchema { return idPathSchema }
 
 func (in *CancelCargoIn) Parse(r *http.Request) error {
 	in.ID = chi.URLParam(r, "id")
-	if err := httpx.DecodeOptionalObject(r, in); err != nil {
+	if err := httpx.DecodeOptional(r, in); err != nil {
 		return err
 	}
 	var err error
@@ -276,7 +158,7 @@ type ListCargoesIn struct {
 var listCargoesSchema = z.Struct(z.Shape{
 	"Limit": z.Int().Default(20).GTE(1, z.Message("must be at least 1")).LTE(100, z.Message("must be at most 100")),
 	"Cursor": z.String().TestFunc(func(cursor *string, _ z.Ctx) bool {
-		_, _, ok := vesselKeyOfCursor(*cursor)
+		_, _, ok := keyOfCursor(*cursor)
 		return ok
 	}, z.Message("is not a cursor this API returned")),
 	"Status": z.String().OneOf([]string{
@@ -291,7 +173,7 @@ func (in *ListCargoesIn) Schema() *z.StructSchema { return listCargoesSchema }
 func (in *ListCargoesIn) Parse(r *http.Request) error { return httpx.ParseQuery(r, in) }
 
 func (in ListCargoesIn) Query() database.CargoQuery {
-	at, id, _ := vesselKeyOfCursor(in.Cursor)
+	at, id, _ := keyOfCursor(in.Cursor)
 	q := database.CargoQuery{AfterCreatedAt: at, AfterID: id, Limit: in.Limit, Status: entity.CargoStatus(in.Status)}
 	if in.VesselID != "" {
 		vesselID := uuid.MustParse(in.VesselID)
@@ -356,8 +238,7 @@ func CargoList(page service.CargoPage) CargoListOut {
 	}
 	if page.More {
 		last := out.Data[len(out.Data)-1]
-		cursor := base64.RawURLEncoding.EncodeToString([]byte(last.CreatedAt.Format(time.RFC3339Nano) + "_" + last.ID.String()))
-		out.NextCursor = &cursor
+		out.NextCursor = new(pageCursor(last.CreatedAt, last.ID))
 	}
 	return out
 }

@@ -77,36 +77,26 @@ type Cargoes struct {
 	vessels    database.VesselStore
 	facilities cargoFacilityLookup
 	tx         database.TxManager
-	keys       entity.KeyStore
 	now        func() time.Time
 }
 
 // NewCargoes returns the booking service.
-func NewCargoes(store database.CargoStore, vessels database.VesselStore, facilities cargoFacilityLookup, tx database.TxManager, keys entity.KeyStore, now func() time.Time) *Cargoes {
-	return &Cargoes{store: store, vessels: vessels, facilities: facilities, tx: tx, keys: keys, now: now}
+func NewCargoes(store database.CargoStore, vessels database.VesselStore, facilities cargoFacilityLookup, tx database.TxManager, now func() time.Time) *Cargoes {
+	return &Cargoes{store: store, vessels: vessels, facilities: facilities, tx: tx, now: now}
 }
 
 // Get finds one booking within p's scope.
 func (s *Cargoes) Get(ctx context.Context, p entity.Principal, id uuid.UUID) (entity.Cargo, error) {
-	c, err := s.store.Get(ctx, p, id)
-	if err != nil {
-		return c, cargoStoreError(err)
-	}
-	if err := checkCredential(s.keys, p, s.now()); err != nil {
-		return entity.Cargo{}, err
-	}
-	return c, nil
+	c, err := s.store.Get(ctx, cargoScope(p), id)
+	return c, cargoStoreError(err)
 }
 
 // List returns up to q.Limit bookings visible to p, in repository sort order.
 func (s *Cargoes) List(ctx context.Context, p entity.Principal, q database.CargoQuery) (CargoPage, error) {
 	limit := q.Limit
 	q.Limit++ // Read one extra row to establish whether there is a next page.
-	cargoes, err := s.store.List(ctx, p, q)
+	cargoes, err := s.store.List(ctx, cargoScope(p), q)
 	if err != nil {
-		return CargoPage{}, err
-	}
-	if err := checkCredential(s.keys, p, s.now()); err != nil {
 		return CargoPage{}, err
 	}
 	return CargoPage{Cargoes: cargoes[:min(limit, len(cargoes))], More: len(cargoes) > limit}, nil
@@ -134,14 +124,8 @@ func (s *Cargoes) Book(ctx context.Context, p entity.Principal, b CargoBooking) 
 		if err := s.checkCapacity(ctx, v, c.WeightTonnes, nil); err != nil {
 			return err
 		}
-		if err := checkCredential(s.keys, p, s.now()); err != nil {
-			return err
-		}
-		persisted, err = s.store.Insert(ctx, p, c)
-		if err != nil {
-			return err
-		}
-		return checkCredential(s.keys, p, s.now())
+		persisted, err = s.store.Insert(ctx, p.ID, c)
+		return err
 	})
 	if err != nil {
 		return entity.Cargo{}, err
@@ -157,7 +141,7 @@ func (s *Cargoes) Edit(ctx context.Context, p entity.Principal, id uuid.UUID, ve
 			return s.editPending(ctx, p, c, changes)
 		case entity.CargoStatusInTransit:
 			if changes.WeightTonnes == nil && changes.VesselID == nil && changes.Origin == nil && changes.Destination == nil {
-				c.Description = cargoValue(changes.Description, c.Description)
+				c.Description = valueOr(changes.Description, c.Description)
 				return nil
 			}
 		}
@@ -182,12 +166,9 @@ func (s *Cargoes) Cancel(ctx context.Context, p entity.Principal, id uuid.UUID, 
 func (s *Cargoes) change(ctx context.Context, p entity.Principal, id uuid.UUID, version int64, apply func(context.Context, *entity.Cargo) error) (entity.Cargo, error) {
 	var persisted entity.Cargo
 	err := s.tx.WithTx(ctx, func(ctx context.Context) error {
-		c, err := s.store.Lock(ctx, p, id)
+		c, err := s.store.Lock(ctx, cargoScope(p), id)
 		if err != nil {
 			return cargoStoreError(err)
-		}
-		if err := checkCredential(s.keys, p, s.now()); err != nil {
-			return err
 		}
 		if c.Version != version {
 			return errCargoStale
@@ -196,14 +177,8 @@ func (s *Cargoes) change(ctx context.Context, p entity.Principal, id uuid.UUID, 
 			return err
 		}
 		c.UpdatedAt = s.now().UTC()
-		if err := checkCredential(s.keys, p, c.UpdatedAt); err != nil {
-			return err
-		}
-		persisted, err = s.store.Update(ctx, p, c)
-		if err != nil {
-			return cargoStoreError(err)
-		}
-		return checkCredential(s.keys, p, s.now())
+		persisted, err = s.store.Update(ctx, cargoScope(p), p.ID, c)
+		return cargoStoreError(err)
 	})
 	if err != nil {
 		return entity.Cargo{}, err
@@ -216,16 +191,16 @@ func (s *Cargoes) editPending(ctx context.Context, p entity.Principal, c *entity
 	if err := s.replaceEndpoints(ctx, p, owner, c, changes.Origin, changes.Destination); err != nil {
 		return err
 	}
-	c.Description = cargoValue(changes.Description, c.Description)
+	c.Description = valueOr(changes.Description, c.Description)
 	if changes.VesselID == nil && changes.WeightTonnes == nil {
 		return nil
 	}
-	target := cargoValue(changes.VesselID, c.VesselID)
+	target := valueOr(changes.VesselID, c.VesselID)
 	v, err := s.lockTransfer(ctx, c.VesselID, target)
 	if err != nil {
 		return err
 	}
-	weight := cargoValue(changes.WeightTonnes, c.WeightTonnes)
+	weight := valueOr(changes.WeightTonnes, c.WeightTonnes)
 	if err := s.checkCapacity(ctx, v, weight, &c.ID); err != nil {
 		return err
 	}
@@ -260,8 +235,8 @@ func (s *Cargoes) replaceEndpoints(ctx context.Context, p, owner entity.Principa
 				}
 				facility = &row
 			}
-			location = entity.NewLocation(cargoValue(location.Latitude, facility.Latitude),
-				cargoValue(location.Longitude, facility.Longitude), &facility.Code, nil)
+			location = entity.NewLocation(valueOr(location.Latitude, facility.Latitude),
+				valueOr(location.Longitude, facility.Longitude), &facility.Code, nil)
 		}
 		*endpoint.saved = location
 	}
@@ -319,11 +294,21 @@ func (s *Cargoes) checkCapacity(ctx context.Context, v entity.Vessel, weight flo
 	return nil
 }
 
-func cargoValue[T any](change *T, current T) T {
+// valueOr is *change, or current when change is nil.
+func valueOr[T any](change *T, current T) T {
 	if change == nil {
 		return current
 	}
 	return *change
+}
+
+// cargoScope is the owner whose cargo p may see and change (Q28): its own, or every client's
+// (nil) with cargoes:all.
+func cargoScope(p entity.Principal) *uuid.UUID {
+	if p.Role.Has(entity.PermCargoesAll) {
+		return nil
+	}
+	return &p.ID
 }
 
 func cargoStoreError(err error) error {

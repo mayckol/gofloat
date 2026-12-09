@@ -3,7 +3,6 @@
 package webserver_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,10 +21,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/mayckol/gofloat/internal/entity"
 	"github.com/mayckol/gofloat/internal/infra/database"
@@ -50,10 +48,7 @@ type cargoEnv struct {
 	operatorA, operatorB, admin string
 	adminID                     uuid.UUID
 	clock                       *atomic.Pointer[time.Time]
-	operatorAExpiry             time.Time
-	fleetExpiry                 time.Time
 	fleetID                     uuid.UUID
-	keys                        *database.KeySnapshot
 }
 
 func newCargoEnv(t *testing.T) cargoEnv {
@@ -68,21 +63,20 @@ func newCargoEnv(t *testing.T) cargoEnv {
 		observer:  observer, ownerB: b.ID, adminID: admin.ID,
 	}
 	operatorA, keyA := dbAuthKey(t, auth, a.ID)
-	env.operatorA, env.operatorAExpiry = operatorA, keyA.ExpiresAt
+	env.operatorA = operatorA
 	env.operatorB, _ = dbAuthKey(t, auth, b.ID)
 	env.admin, _ = dbAuthKey(t, auth, admin.ID)
 	env.viewerA, _ = dbAuthKey(t, auth, dbAuthClient(t, auth, "viewer", entity.RoleViewer).ID)
 	env.tracker, _ = dbAuthKey(t, auth, dbAuthClient(t, auth, "tracker", entity.RoleTracker).ID)
 	env.fleetID = dbAuthClient(t, auth, "fleet", entity.RoleFleetAdmin).ID
-	fleetAdmin, fleetKey := dbAuthKey(t, auth, env.fleetID)
-	env.fleetAdmin, env.fleetExpiry = fleetAdmin, fleetKey.ExpiresAt
-	env.keys = dbAuthSnapshot(t, auth, dbAuthInterval, 2*time.Minute)
-	// Keep timestamps tied for pagination and let lock tests advance time without sleeping.
+	env.fleetAdmin, _ = dbAuthKey(t, auth, env.fleetID)
+	keys := dbAuthSnapshot(t, auth, dbAuthInterval, 2*time.Minute)
+	// Keep timestamps tied for pagination.
 	env.clock = new(atomic.Pointer[time.Time])
 	start := keyA.ExpiresAt.Add(-time.Minute)
 	env.clock.Store(&start)
 	now := func() time.Time { return *env.clock.Load() }
-	opts, spans, _ := withTelemetry(dbAuthOptions(env.keys, now, nil))
+	opts, spans, _ := withTelemetry(dbAuthOptions(keys, now, nil))
 	pool, err := database.NewPool(database.PoolOptions{URL: url, MaxConns: 4, TracerProvider: opts.TracerProvider})
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
@@ -92,8 +86,8 @@ func newCargoEnv(t *testing.T) cargoEnv {
 	vessels := repository.NewVesselRepository(pool)
 	opts.Routes = routes.Mount(routes.Handlers{
 		Facilities: handlers.NewFacilities(facilities),
-		Vessels:    handlers.NewVessels(service.NewVessels(vessels, facilities, tx, env.keys, now)),
-		Cargoes:    handlers.NewCargoes(service.NewCargoes(repository.NewCargoRepository(pool), vessels, facilities, tx, env.keys, now)),
+		Vessels:    handlers.NewVessels(service.NewVessels(vessels, facilities, tx, now)),
+		Cargoes:    handlers.NewCargoes(service.NewCargoes(repository.NewCargoRepository(pool), vessels, facilities, tx, now)),
 	})
 	env.srv = webserver.New(opts)
 	return env
@@ -147,55 +141,6 @@ func cargoProblem(t *testing.T, rec *httptest.ResponseRecorder, status int, code
 	return body
 }
 
-func TestCargoReadsRejectAKeyThatExpiresWhileWaitingForAConnection(t *testing.T) {
-	for _, tt := range []struct {
-		name       string
-		collection bool
-	}{{"get", false}, {"list", true}} {
-		t.Run(tt.name, func(t *testing.T) {
-			env := newCargoEnv(t)
-			vessel := env.createVessel(t, `{"name":"Blocked read","capacity_tonnes":10}`)
-			path := env.book(t, env.operatorA, vessel["id"], "7")
-			if tt.collection {
-				path = cargoPath
-			}
-
-			conns := make([]*pgxpool.Conn, env.pool.Config().MaxConns)
-			for i := range conns {
-				conn, err := env.pool.Acquire(t.Context())
-				require.NoError(t, err)
-				defer conn.Release()
-				conns[i] = conn
-			}
-			env.spans.Reset()
-			reply := make(chan *httptest.ResponseRecorder, 1)
-			go func() {
-				defer close(reply)
-				reply <- env.do(http.MethodGet, path, env.operatorA, "")
-			}()
-			t.Cleanup(func() { <-reply })
-
-			// With every connection held, the acquire span marks an authenticated read entering the pool.
-			require.Eventually(t, func() bool {
-				return slices.ContainsFunc(env.spans.Started(), func(span sdktrace.ReadWriteSpan) bool {
-					return span.Name() == "pool.acquire"
-				})
-			}, 3*time.Second, 10*time.Millisecond, "cargo read never reached the connection pool")
-			env.clock.Store(&env.operatorAExpiry)
-			conns[0].Release()
-
-			rec := <-reply
-			body := cargoProblem(t, rec, http.StatusUnauthorized, "auth.unauthenticated")
-			assert.Equal(t, `ApiKey realm="gofloat"`, rec.Header().Get("WWW-Authenticate"))
-			assert.Equal(t, map[string]any{
-				"type": "about:blank", "title": "Unauthorized", "status": float64(http.StatusUnauthorized),
-				"detail": "Authentication is required.", "code": "auth.unauthenticated",
-				"request_id": rec.Header().Get("X-Request-ID"),
-			}, body)
-		})
-	}
-}
-
 func TestCargoValidatesBothEndpointsAndPreservesSnapshots(t *testing.T) {
 	env := newCargoEnv(t)
 	vessel := env.createVessel(t, `{"name":"Snapshot","capacity_tonnes":30}`)
@@ -206,7 +151,6 @@ func TestCargoValidatesBothEndpointsAndPreservesSnapshots(t *testing.T) {
 			{"null", "null", "validation.failed"},
 			{"empty", "{}", "validation.failed"},
 			{"half-pair", `{"latitude":0}`, "validation.failed"},
-			{"facility with null latitude", `{"facility_code":"ACME-WH01","latitude":null}`, "validation.failed"},
 			{"bad latitude", `{"latitude":-90.000001,"longitude":0}`, "validation.failed"},
 			{"bad longitude", `{"latitude":0,"longitude":180.000001}`, "validation.failed"},
 			{"tiny excess precision", `{"latitude":0.000000000001,"longitude":0}`, "validation.failed"},
@@ -238,10 +182,7 @@ func TestCargoValidatesBothEndpointsAndPreservesSnapshots(t *testing.T) {
 	assert.Equal(t, map[string]any{"latitude": -90.0, "longitude": 180.0, "facility_code": "ACME-WH01"}, booking["origin"])
 	assert.Equal(t, map[string]any{"latitude": 51.9, "longitude": 4.1, "facility_code": "ACME-WH01"}, booking["destination"])
 	for _, field := range []string{"origin", "destination"} {
-		for _, invalid := range []string{
-			"null",
-			`{"facility_code":"ACME-WH01","latitude":null}`,
-		} {
+		for _, invalid := range []string{`{"latitude":0}`, `{}`} {
 			rejected := env.do(http.MethodPatch, path, env.operatorA, fmt.Sprintf(`{%q:%s}`, field, invalid), `"1"`)
 			cargoProblem(t, rejected, http.StatusUnprocessableEntity, "validation.failed")
 			assert.Equal(t, booking, env.cargo(t, path, env.operatorA), "%s %s", field, invalid)
@@ -278,14 +219,12 @@ func TestCargoHidesForeignBookingsAndPrivateEndpoints(t *testing.T) {
 	} {
 		rec := env.do(tt.method, pathB+tt.suffix, env.operatorA, tt.body, `"99"`)
 		foreign := cargoProblem(t, rec, http.StatusNotFound, "cargo.not_found")
-		assert.Equal(t, "private, no-store", rec.Header().Get("Cache-Control"))
 		assert.Equal(t, notFound["detail"], foreign["detail"])
 	}
 	pageA := env.do(http.MethodGet, cargoPath, env.operatorA, "")
 	itemA := env.do(http.MethodGet, pathA, env.operatorA, "")
 	for _, rec := range []*httptest.ResponseRecorder{pageA, itemA} {
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-		assert.Equal(t, "private, no-store", rec.Header().Get("Cache-Control"))
 	}
 	bookingA := decodeBody(t, itemA)
 	assert.Equal(t, []any{bookingA}, decodeBody(t, pageA)["data"])
@@ -363,14 +302,14 @@ func TestCargoTelemetryExcludesCoordinatesFromAcceptedAndRejectedRequests(t *tes
 		req := httptest.NewRequestWithContext(t.Context(), tt.method, tt.path, strings.NewReader(tt.body))
 		req.Header.Set("X-API-Key", env.operatorA)
 		req.Header.Set("If-Match", tt.tag)
-		var logs bytes.Buffer
-		log := zap.New(logger.NewCore(zapcore.DebugLevel, &logs))
+		core, observed := observer.New(zapcore.DebugLevel)
 		rec := httptest.NewRecorder()
-		env.srv.Handler().ServeHTTP(rec, req.WithContext(logger.WithContext(req.Context(), log)))
+		env.srv.Handler().ServeHTTP(rec, req.WithContext(logger.WithContext(req.Context(), zap.New(core))))
 		require.Equal(t, tt.status, rec.Code, rec.Body.String())
-		require.NotEmpty(t, logs.String(), "request produced an access log")
+		logs := fmt.Sprintf("%+v", observed.All())
+		require.Contains(t, logs, "request", "request produced an access log")
 		for _, value := range []string{"12.345678", "-98.765432", "-198.765432"} {
-			assert.NotContains(t, logs.String(), value)
+			assert.NotContains(t, logs, value)
 			if tt.status == http.StatusUnprocessableEntity {
 				assert.NotContains(t, rec.Body.String(), value)
 			}
@@ -627,16 +566,6 @@ func (env cargoEnv) holdVessel(t *testing.T, vesselID any) pgx.Tx {
 	return tx
 }
 
-func (env cargoEnv) holdClient(t *testing.T, clientID uuid.UUID) pgx.Tx {
-	t.Helper()
-	tx, err := env.observer.Begin(t.Context())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) })
-	_, err = tx.Exec(t.Context(), "SELECT id FROM api_clients WHERE id = $1 FOR UPDATE", clientID)
-	require.NoError(t, err)
-	return tx
-}
-
 func startLockedRequest(t *testing.T, blocker pgx.Tx, request func() *httptest.ResponseRecorder) <-chan *httptest.ResponseRecorder {
 	t.Helper()
 	reply := make(chan *httptest.ResponseRecorder, 1)
@@ -664,88 +593,6 @@ func (env cargoEnv) waitForLocks(t *testing.T, relation, mode string, want int) 
 			assert.Equal(collect, want, waiting)
 		}
 	}, 3*time.Second, 10*time.Millisecond, "expected %d transactions waiting on %s with %s", want, relation, mode)
-}
-
-func TestCargoCancellationRejectsAKeyInvalidatedWhileWaiting(t *testing.T) {
-	expire := func(_ *testing.T, env cargoEnv) { env.clock.Store(&env.operatorAExpiry) }
-	for _, tt := range []struct {
-		name       string
-		duringSave bool
-		invalidate func(*testing.T, cargoEnv)
-	}{
-		{"expired while locking vessel", false, expire},
-		{"expired during update", true, expire},
-		{"revoked while locking vessel", false, func(t *testing.T, env cargoEnv) {
-			key, err := entity.ParseKey(env.operatorA)
-			require.NoError(t, err)
-			_, revoked, err := repository.NewAPIAccessRepository(env.observer).RevokeKey(t.Context(), key.KeyID, "test")
-			require.NoError(t, err)
-			require.True(t, revoked)
-			require.EventuallyWithT(t, func(collect *assert.CollectT) {
-				_, found, err := env.keys.Lookup(key.KeyID)
-				assert.NoError(collect, err)
-				assert.False(collect, found)
-			}, 3*time.Second, 10*time.Millisecond, "the running snapshot must learn of the revocation")
-		}},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			env := newCargoEnv(t)
-			vessel := env.createVessel(t, `{"name":"Blocked cancellation","capacity_tonnes":10}`)
-			path := env.book(t, env.operatorA, vessel["id"], "7")
-			tag := `"1"`
-			var tx pgx.Tx
-			relation, mode := "vessels", "RowShareLock"
-			if tt.duringSave {
-				// Changing updated_by back to the operator makes the cancellation check its reference.
-				edit := env.do(http.MethodPatch, path, env.admin, `{"description":"Revised manifest"}`, tag)
-				require.Equal(t, http.StatusOK, edit.Code, edit.Body.String())
-				tag = edit.Header().Get("ETag")
-				tx = env.holdClient(t, env.clientA)
-				relation, mode = "cargoes", "RowExclusiveLock"
-			} else {
-				tx = env.holdVessel(t, vessel["id"])
-			}
-			id := uuid.MustParse(strings.TrimPrefix(path, cargoPath+"/"))
-			store := repository.NewCargoRepository(env.observer)
-			owner := entity.Principal{ID: env.clientA, Role: entity.RoleOperator}
-			before, err := store.Get(t.Context(), owner, id)
-			require.NoError(t, err)
-
-			reply := startLockedRequest(t, tx, func() *httptest.ResponseRecorder {
-				return env.do(http.MethodPost, path+"/cancel", env.operatorA, "", tag)
-			})
-			env.waitForLocks(t, relation, mode, 1)
-			tt.invalidate(t, env)
-			require.NoError(t, tx.Commit(t.Context()))
-
-			cargoProblem(t, <-reply, http.StatusUnauthorized, "auth.unauthenticated")
-			after, err := store.Get(t.Context(), owner, id)
-			require.NoError(t, err)
-			assert.Equal(t, before, after)
-			env.load(t, vessel["id"], "7.000")
-		})
-	}
-}
-
-func TestCargoBookingRollsBackWhenTheKeyExpiresDuringInsert(t *testing.T) {
-	env := newCargoEnv(t)
-	vessel := env.createVessel(t, `{"name":"Blocked insert","capacity_tonnes":10}`)
-	tx := env.holdClient(t, env.clientA)
-	reply := startLockedRequest(t, tx, func() *httptest.ResponseRecorder {
-		return env.do(http.MethodPost, cargoPath, env.operatorA, cargoRequest(vessel["id"], "7"))
-	})
-	env.waitForLocks(t, "cargoes", "RowExclusiveLock", 1)
-	env.clock.Store(&env.operatorAExpiry)
-	require.NoError(t, tx.Commit(t.Context()))
-
-	rec := <-reply
-	cargoProblem(t, rec, http.StatusUnauthorized, "auth.unauthenticated")
-	assert.Empty(t, rec.Header().Get("Location"))
-	owner := entity.Principal{ID: env.clientA, Role: entity.RoleOperator}
-	bookings, err := repository.NewCargoRepository(env.observer).List(t.Context(), owner, database.CargoQuery{Limit: 10})
-	require.NoError(t, err)
-	assert.Empty(t, bookings)
-	env.load(t, vessel["id"], "0.000")
 }
 
 func TestCargoBookingLocksSwappedEndpointsInTheSameOrderAndSeesDeactivation(t *testing.T) {
@@ -878,7 +725,7 @@ func TestCargoWriteResponsesWaitForCommit(t *testing.T) {
 	observedStore := repository.NewCargoRepository(env.observer)
 	actor := entity.Principal{ID: env.clientA, Role: entity.RoleOperator}
 	query := database.CargoQuery{Limit: 10}
-	before, err := observedStore.List(t.Context(), actor, query)
+	before, err := observedStore.List(t.Context(), scopeOf(actor), query)
 	require.NoError(t, err)
 	require.Len(t, before, 1)
 	_, err = env.pool.Exec(t.Context(), `
@@ -903,7 +750,7 @@ func TestCargoWriteResponsesWaitForCommit(t *testing.T) {
 			assert.Empty(t, rec.Header().Get("Location"))
 			env.load(t, source["id"], "6.000")
 			env.load(t, target["id"], "0.000")
-			persisted, err := observedStore.List(t.Context(), actor, query)
+			persisted, err := observedStore.List(t.Context(), scopeOf(actor), query)
 			require.NoError(t, err)
 			assert.Equal(t, before, persisted)
 		})
@@ -1077,4 +924,12 @@ func TestCargoOppositeTransfersBothCommit(t *testing.T) {
 	assert.Equal(t, lowerID, env.cargo(t, pathB, env.operatorB)["vessel_id"])
 	env.load(t, lowerID, "5.000")
 	env.load(t, higherID, "4.000")
+}
+
+// scopeOf is the owner filter the cargo service passes for p (Q28).
+func scopeOf(p entity.Principal) *uuid.UUID {
+	if p.Role.Has(entity.PermCargoesAll) {
+		return nil
+	}
+	return &p.ID
 }

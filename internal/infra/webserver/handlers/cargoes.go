@@ -1,34 +1,21 @@
 package handlers
 
 import (
-	"context"
 	"net/http"
-
-	"github.com/google/uuid"
 
 	"github.com/mayckol/gofloat/internal/dto"
 	"github.com/mayckol/gofloat/internal/entity"
-	"github.com/mayckol/gofloat/internal/infra/database"
 	"github.com/mayckol/gofloat/internal/service"
 )
 
-type cargoService interface {
-	List(context.Context, entity.Principal, database.CargoQuery) (service.CargoPage, error)
-	Get(context.Context, entity.Principal, uuid.UUID) (entity.Cargo, error)
-	Book(context.Context, entity.Principal, service.CargoBooking) (entity.Cargo, error)
-	Edit(context.Context, entity.Principal, uuid.UUID, int64, service.CargoChanges) (entity.Cargo, error)
-	Cancel(context.Context, entity.Principal, uuid.UUID, int64) (entity.Cargo, error)
-}
-
 // Cargoes serves the booking routes.
 type Cargoes struct {
-	svc cargoService
+	svc *service.Cargoes
 }
 
-func NewCargoes(svc cargoService) *Cargoes { return &Cargoes{svc: svc} }
+func NewCargoes(svc *service.Cargoes) *Cargoes { return &Cargoes{svc: svc} }
 
 func (h *Cargoes) List(w http.ResponseWriter, r *http.Request) error {
-	w.Header().Set("Cache-Control", "private, no-store")
 	var in dto.ListCargoesIn
 	if err := in.Parse(r); err != nil {
 		return err
@@ -42,7 +29,6 @@ func (h *Cargoes) List(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *Cargoes) Get(w http.ResponseWriter, r *http.Request) error {
-	w.Header().Set("Cache-Control", "private, no-store")
 	var in dto.CargoIDIn
 	if err := in.Parse(r); err != nil {
 		return err
@@ -56,7 +42,6 @@ func (h *Cargoes) Get(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *Cargoes) Create(w http.ResponseWriter, r *http.Request) error {
-	w.Header().Set("Cache-Control", "private, no-store")
 	var in dto.CreateCargoIn
 	if err := in.Parse(r); err != nil {
 		return err
@@ -70,7 +55,6 @@ func (h *Cargoes) Create(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *Cargoes) Edit(w http.ResponseWriter, r *http.Request) error {
-	w.Header().Set("Cache-Control", "private, no-store")
 	var in dto.EditCargoIn
 	if err := in.Parse(r); err != nil {
 		return err
@@ -84,7 +68,6 @@ func (h *Cargoes) Edit(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *Cargoes) Cancel(w http.ResponseWriter, r *http.Request) error {
-	w.Header().Set("Cache-Control", "private, no-store")
 	var in dto.CancelCargoIn
 	if err := in.Parse(r); err != nil {
 		return err

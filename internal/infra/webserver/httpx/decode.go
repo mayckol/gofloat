@@ -30,28 +30,18 @@ type RequestBody interface {
 var errSecondValue = errors.New("the body holds more than one JSON value")
 
 // Decode reads the JSON body of r into dst, then checks dst against its schema.
-// Malformed JSON, an empty body, a second value, an unknown field and a wrong top-level type give a 400.
+// Malformed JSON, an empty body, a second value, an unknown field and a top-level value that is not an
+// object (null included) give a 400.
 // A body over the limit gives a 413. A field of the wrong JSON type or a broken schema rule gives a 422
 // with one {field, message} per invalid field, and no message holds the rejected value.
 // A body read cut by the read deadline is returned as is, for Handle to answer 503.
 // Only the first problem of the decoder is reported, and the schema is not run on a body that failed to decode.
 func Decode(r *http.Request, dst RequestBody) error {
-	if err := readJSON(r.Body, dst); err != nil {
-		return decodeError(err)
-	}
-	return Validate(dst)
+	return decode(r.Body, dst)
 }
 
-// DecodeObject reads a request object and rejects a top-level JSON null.
-func DecodeObject(r *http.Request, dst RequestBody) error {
-	return decodeObject(r.Body, dst)
-}
-
-// DecodeOptionalObject validates dst alone when the bounded request stream contains no bytes.
-func DecodeOptionalObject(r *http.Request, dst RequestBody) error {
-	if r.Body == nil {
-		return Validate(dst)
-	}
+// DecodeOptional is Decode for a body the client may leave out: an empty body checks dst as it is.
+func DecodeOptional(r *http.Request, dst RequestBody) error {
 	body := bufio.NewReader(r.Body)
 	_, err := body.Peek(1)
 	if errors.Is(err, io.EOF) {
@@ -60,12 +50,12 @@ func DecodeOptionalObject(r *http.Request, dst RequestBody) error {
 	if err != nil {
 		return decodeError(err)
 	}
-	return decodeObject(body, dst)
+	return decode(body, dst)
 }
 
-func decodeObject(body io.Reader, dst RequestBody) error {
-	// Decoding through the interface preserves the prefilled DTO for an object
-	// and clears the interface for null.
+// decode reads into &dst, not dst: a top-level null then clears the interface instead of leaving dst
+// untouched, so null is refused like any other body that is not an object.
+func decode(body io.Reader, dst RequestBody) error {
 	if err := readJSON(body, &dst); err != nil {
 		return decodeError(err)
 	}
