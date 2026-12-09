@@ -28,10 +28,10 @@ var clientNamePattern = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 
 var errTTLOutOfRange = fmt.Errorf("%w: the TTL must be above 0 and at most 90d", apperr.ErrValidation)
 
-// checkWriteCredential rechecks the request's key in the live snapshot before a write can commit.
-func checkWriteCredential(keys entity.KeyStore, p entity.Principal, now time.Time) error {
+// checkCredential rechecks the request's key in the live snapshot.
+func checkCredential(keys entity.KeyStore, p entity.Principal, now time.Time) error {
 	if p.CredentialID == "" {
-		return nil
+		return apperr.ErrUnauthenticated
 	}
 	record, found, err := keys.Lookup(p.CredentialID)
 	if err != nil {
