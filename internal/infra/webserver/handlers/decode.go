@@ -37,7 +37,7 @@ func Decode(r *http.Request, dst RequestBody) error {
 	if err := readJSON(r.Body, dst); err != nil {
 		return decodeError(err)
 	}
-	return validate(dst)
+	return Validate(dst)
 }
 
 func readJSON(body io.Reader, dst any) error {
@@ -126,7 +126,10 @@ func expectedType(t reflect.Type) string {
 	return cmp.Or(expectedTypes[t.Kind()], "has the wrong type")
 }
 
-func validate(dst RequestBody) error {
+// Validate checks dst against its schema. Decode calls it after reading the body; call it alone for
+// input read from the path or the query. Every issue becomes one {field, message} of a 422, sorted by
+// field, and no message holds the rejected value.
+func Validate(dst RequestBody) error {
 	issues := dst.Schema().Validate(dst)
 	if len(issues) == 0 {
 		return nil

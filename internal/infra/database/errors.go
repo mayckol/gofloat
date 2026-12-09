@@ -42,3 +42,10 @@ func TranslateError(err error) error {
 	}
 	return fmt.Errorf("%w: %w", translated, err)
 }
+
+// IsConstraint reports whether err is a Postgres error raised by the constraint or unique index
+// called name, for a table with more than one unique key.
+func IsConstraint(err error, name string) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.ConstraintName == name
+}
