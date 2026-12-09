@@ -226,7 +226,7 @@ func TestCargoHidesForeignBookingsAndPrivateEndpoints(t *testing.T) {
 	assert.Equal(t, env.ownerB.String(), changed["owner_client_id"])
 	assert.Equal(t, env.ownerB.String(), changed["created_by"])
 	assert.Equal(t, env.adminID.String(), changed["updated_by"])
-	cancel := env.do(http.MethodPost, pathB+"/cancel", env.admin, "", `"2"`)
+	cancel := env.do(http.MethodPost, pathB+"/cancel", env.admin, "{}", `"2"`)
 	require.Equal(t, http.StatusOK, cancel.Code, cancel.Body.String())
 	assert.Equal(t, "cancelled", decodeBody(t, cancel)["status"])
 	assert.Equal(t, env.ownerB.String(), decodeBody(t, cancel)["owner_client_id"])
@@ -439,6 +439,27 @@ func TestCargoCancellationIsReasonFreeAndOnlyPendingCanCancel(t *testing.T) {
 		env.setStatus(t, path, status)
 		cargoProblem(t, env.do(http.MethodPost, path+"/cancel", env.operatorA, "", `"1"`), http.StatusConflict, "cargo.invalid_transition")
 		assert.Equal(t, string(status), env.cargo(t, path, env.operatorA)["status"])
+	}
+}
+
+func TestCargoConditionalWritesRejectNullBodies(t *testing.T) {
+	env := newCargoEnv(t)
+	for _, tt := range []struct{ name, method, suffix string }{
+		{"edit", http.MethodPatch, ""},
+		{"cancel", http.MethodPost, "/cancel"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			vessel := env.createVessel(t, fmt.Sprintf(`{"name":%q,"capacity_tonnes":10}`, "Null body "+tt.name))
+			path := env.book(t, env.operatorA, vessel["id"], "7")
+			before := env.cargo(t, path, env.operatorA)
+			rejected := env.do(tt.method, path+tt.suffix, env.operatorA, "null", `"1"`)
+			cargoProblem(t, rejected, http.StatusBadRequest, "request.malformed")
+			persisted := env.do(http.MethodGet, path, env.operatorA, "")
+			require.Equal(t, http.StatusOK, persisted.Code, persisted.Body.String())
+			assert.Equal(t, `"1"`, persisted.Header().Get("ETag"))
+			assert.Equal(t, before, decodeBody(t, persisted))
+			env.load(t, vessel["id"], "7.000")
+		})
 	}
 }
 
@@ -712,19 +733,25 @@ func TestCargoOppositeTransfersBothCommit(t *testing.T) {
 	env := newCargoEnv(t)
 	a := env.createVessel(t, `{"name":"First","capacity_tonnes":10}`)
 	b := env.createVessel(t, `{"name":"Second","capacity_tonnes":10}`)
-	pathA := env.book(t, env.operatorA, a["id"], "4")
-	pathB := env.book(t, env.operatorB, b["id"], "5")
-	first, second := raceCargoRequests(func() *httptest.ResponseRecorder {
-		return env.do(http.MethodPatch, pathA, env.operatorA, fmt.Sprintf(`{"vessel_id":%q}`, b["id"]), `"1"`)
+	lowerID, higherID := a["id"].(string), b["id"].(string)
+	if lowerID > higherID {
+		lowerID, higherID = higherID, lowerID
+	}
+	pathA := env.book(t, env.operatorA, lowerID, "4")
+	pathB := env.book(t, env.operatorB, higherID, "5")
+	// Queue the transfer from the lower ID first. If the opposite transfer
+	// locks its source before waiting, it will already hold the higher ID.
+	first, second := env.raceVesselWrites(t, lowerID, true, func() *httptest.ResponseRecorder {
+		return env.do(http.MethodPatch, pathA, env.operatorA, fmt.Sprintf(`{"vessel_id":%q}`, higherID), `"1"`)
 	}, func() *httptest.ResponseRecorder {
-		return env.do(http.MethodPatch, pathB, env.operatorB, fmt.Sprintf(`{"vessel_id":%q}`, a["id"]), `"1"`)
+		return env.do(http.MethodPatch, pathB, env.operatorB, fmt.Sprintf(`{"vessel_id":%q}`, lowerID), `"1"`)
 	})
 	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
 	require.Equal(t, http.StatusOK, second.Code, second.Body.String())
 	assert.Equal(t, `"2"`, first.Header().Get("ETag"))
 	assert.Equal(t, `"2"`, second.Header().Get("ETag"))
-	assert.Equal(t, b["id"], env.cargo(t, pathA, env.operatorA)["vessel_id"])
-	assert.Equal(t, a["id"], env.cargo(t, pathB, env.operatorB)["vessel_id"])
-	env.load(t, a["id"], "5.000")
-	env.load(t, b["id"], "4.000")
+	assert.Equal(t, higherID, env.cargo(t, pathA, env.operatorA)["vessel_id"])
+	assert.Equal(t, lowerID, env.cargo(t, pathB, env.operatorB)["vessel_id"])
+	env.load(t, lowerID, "5.000")
+	env.load(t, higherID, "4.000")
 }

@@ -129,7 +129,7 @@ var createCargoSchema = z.Struct(z.Shape{
 
 func (in *CreateCargoIn) Schema() *z.StructSchema { return createCargoSchema }
 
-func (in *CreateCargoIn) Parse(r *http.Request) error { return httpx.Decode(r, in) }
+func (in *CreateCargoIn) Parse(r *http.Request) error { return httpx.DecodeObject(r, in) }
 
 // Booking returns validated input for the booking service.
 func (in CreateCargoIn) Booking() service.CargoBooking {
@@ -184,7 +184,7 @@ func (in *EditCargoIn) UnmarshalJSON(raw []byte) error {
 
 func (in *EditCargoIn) Parse(r *http.Request) error {
 	in.ID = chi.URLParam(r, "id")
-	if err := httpx.Decode(r, in); err != nil {
+	if err := httpx.DecodeObject(r, in); err != nil {
 		return err
 	}
 	if len(in.nullFields) > 0 {
@@ -239,7 +239,7 @@ func (in *CancelCargoIn) Parse(r *http.Request) error {
 	in.ID = chi.URLParam(r, "id")
 	validate := httpx.Validate(in)
 	if r.ContentLength != 0 {
-		validate = httpx.Decode(r, in)
+		validate = httpx.DecodeObject(r, in)
 	}
 	if validate != nil {
 		return validate

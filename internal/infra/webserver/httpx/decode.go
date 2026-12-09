@@ -41,6 +41,19 @@ func Decode(r *http.Request, dst RequestBody) error {
 	return Validate(dst)
 }
 
+// DecodeObject reads a request object and rejects a top-level JSON null.
+func DecodeObject(r *http.Request, dst RequestBody) error {
+	// Decoding through the interface preserves the prefilled DTO for an object
+	// and clears the interface for null.
+	if err := readJSON(r.Body, &dst); err != nil {
+		return decodeError(err)
+	}
+	if dst == nil {
+		return malformed(nil, "The request body must be an object.")
+	}
+	return Validate(dst)
+}
+
 func readJSON(body io.Reader, dst any) error {
 	dec := json.NewDecoder(body)
 	dec.DisallowUnknownFields()

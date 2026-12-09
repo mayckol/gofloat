@@ -10,7 +10,17 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mayckol/gofloat/internal/dto"
+	"github.com/mayckol/gofloat/internal/infra/webserver/httpx"
 )
+
+func TestCreateCargoRejectsNullBodyAsMalformed(t *testing.T) {
+	var in dto.CreateCargoIn
+	err := parse(t, &in, http.MethodPost, "/cargoes", "/cargoes", "null")
+	var problem *httpx.HTTPError
+	require.ErrorAs(t, err, &problem)
+	assert.Equal(t, http.StatusBadRequest, problem.Status)
+	assert.Equal(t, "request.malformed", problem.Code)
+}
 
 func TestCargoInputsNormalizeDescriptionAndValidateExactWeight(t *testing.T) {
 	multibyte := strings.Repeat("船", 500)
