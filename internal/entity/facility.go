@@ -6,17 +6,8 @@ import (
 	"github.com/google/uuid"
 )
 
-// FacilityKind is what a facility is. Its values match the facility_kind database enum.
+// FacilityKind is what a facility is: one of FacilityKinds, the values of the facility_kind database enum.
 type FacilityKind string
-
-// The kinds of facility.
-const (
-	FacilitySeaport   FacilityKind = "seaport"
-	FacilityAirport   FacilityKind = "airport"
-	FacilityTerminal  FacilityKind = "terminal"
-	FacilityWarehouse FacilityKind = "warehouse"
-	FacilityDepot     FacilityKind = "depot"
-)
 
 // FacilityKinds lists every kind, in the order of the enum.
 var FacilityKinds = []string{"seaport", "airport", "terminal", "warehouse", "depot"}
