@@ -231,6 +231,8 @@ paths:
       description: >-
         A field left out stays as it is. The location changes only through PUT /vessels/{id}/location.
         A deleted vessel is 409 vessel.deleted. Needs vessels:write.
+        A capacity decrease may equal the total weight of pending and in_transit cargo across all
+        owners. A decrease below that load is 422 vessel.capacity_below_load.
       tags: [Vessels]
       parameters:
         - $ref: "#/components/parameters/IfMatch"
@@ -247,7 +249,11 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
         "412": {$ref: "#/components/responses/PreconditionFailed"}
-        "422": {$ref: "#/components/responses/ValidationFailed"}
+        "422":
+          description: A field is invalid (validation.failed), or capacity would fall below the active load (vessel.capacity_below_load).
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/ValidationProblem"}
         "428": {$ref: "#/components/responses/PreconditionRequired"}
     delete:
       operationId: deleteVessel
@@ -256,6 +262,8 @@ paths:
         The vessel stays readable by id, with deleted_at and deleted_by, and its history is kept; its
         name may be used again. The same DELETE sent again by the client that deleted it gets 204 again;
         any other DELETE of a deleted vessel gets 404. Needs vessels:delete.
+        Pending or in_transit cargo of any owner blocks deletion. Delivered and cancelled bookings
+        remain readable after deletion.
       tags: [Vessels]
       parameters:
         - $ref: "#/components/parameters/IfMatch"
@@ -265,6 +273,11 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
+        "409":
+          description: The vessel carries pending or in_transit cargo (vessel.has_active_cargo).
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
         "412": {$ref: "#/components/responses/PreconditionFailed"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
         "428": {$ref: "#/components/responses/PreconditionRequired"}
@@ -328,6 +341,162 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
+  /cargoes:
+    get:
+      operationId: listCargoes
+      summary: List visible cargo bookings
+      description: >-
+        Needs cargoes:read (all roles). The list is limited to the caller's own bookings unless the
+        key has cargoes:all (tracker, fleet_admin, admin). Includes cancelled cargo. Ordered by
+        created_at descending, then id descending. If both filters are sent, each result must
+        match both. The owner scope and filters apply on every page.
+      tags: [Cargoes]
+      parameters:
+        - name: status
+          in: query
+          schema: {$ref: "#/components/schemas/CargoStatus"}
+        - name: vessel_id
+          in: query
+          schema: {type: string, format: uuid}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+        - name: cursor
+          in: query
+          description: Opaque next_cursor from the previous page.
+          schema: {type: string}
+      responses:
+        "200":
+          description: One page of cargo bookings with their stored origin and destination.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/CargoList"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "422": {$ref: "#/components/responses/ValidationFailed"}
+    post:
+      operationId: createCargo
+      summary: Book vessel capacity for cargo
+      description: >-
+        Needs cargoes:write (operator and admin). The caller becomes the immutable owner and creator.
+        The booking starts pending at version 1. Sending owner_client_id or status gives 400
+        request.malformed. Origin and destination may be equal. The weight must fit alongside the
+        pending and in_transit cargo of all owners. Success confirms the reservation after commit.
+      tags: [Cargoes]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/CreateCargo"}
+      responses:
+        "201":
+          description: The cargo, at version 1, with its stored origin and destination.
+          headers:
+            Location:
+              required: true
+              description: The path to GET the created cargo.
+              schema: {type: string, example: /api/v1/cargoes/0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b}
+            ETag: {$ref: "#/components/headers/CargoETag"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Cargo"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "422": {$ref: "#/components/responses/CargoValidationFailed"}
+  /cargoes/{id}:
+    parameters:
+      - $ref: "#/components/parameters/CargoID"
+    get:
+      operationId: getCargo
+      summary: Read one cargo booking
+      description: >-
+        Needs cargoes:read (all roles). A booking is visible to its owner or to a key with
+        cargoes:all (tracker, fleet_admin, admin). An out-of-scope id gives the same 404 as a missing
+        booking. Cancelled cargo stays readable.
+      tags: [Cargoes]
+      responses:
+        "200": {$ref: "#/components/responses/CargoAnswer"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/CargoNotFound"}
+        "422": {$ref: "#/components/responses/ValidationFailed"}
+    patch:
+      operationId: editCargo
+      summary: Edit a cargo booking
+      description: >-
+        Needs cargoes:write. An operator can edit only its own cargo. An admin can edit across
+        owners through cargoes:all. An out-of-scope id gives the same 404 as a missing booking,
+        including with a stale, well-formed If-Match.
+        Pending cargo allows edits to description, weight, vessel, origin and destination.
+        In_transit cargo allows description edits only. Delivered and cancelled cargo are final.
+        Any forbidden field rejects the entire edit. Omitted fields keep their stored values,
+        including location snapshots. Revising weight or vessel checks active load across all owners.
+        After commit, the returned cargo has the next version, a new updated_at and the caller as
+        updated_by. The owner and creator are immutable.
+      tags: [Cargoes]
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/EditCargo"}
+      responses:
+        "200": {$ref: "#/components/responses/CargoAnswer"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/CargoNotFound"}
+        "409":
+          description: The current cargo status forbids one or more requested edits (cargo.not_editable).
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
+        "412": {$ref: "#/components/responses/CargoPreconditionFailed"}
+        "422": {$ref: "#/components/responses/CargoValidationFailed"}
+        "428": {$ref: "#/components/responses/PreconditionRequired"}
+  /cargoes/{id}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/CargoID"
+    post:
+      operationId: cancelCargo
+      summary: Cancel a pending cargo booking
+      description: >-
+        Needs cargoes:write. An operator can cancel only its own cargo. An admin can cancel across
+        owners through cargoes:all. An out-of-scope id gives the same 404 as a missing booking,
+        including with a stale, well-formed If-Match.
+        Wave 2.2 accepts no cancellation reason (D-0016). After commit, capacity is immediately
+        available for another booking. The cargo remains readable as cancelled with both endpoints
+        retained, the next version, a new updated_at and the caller as updated_by. Wave 2.3 adds the cancellation
+        tracking entry and outbox row.
+      tags: [Cargoes]
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: false
+        description: Send without a body or with an empty JSON object.
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false}
+      responses:
+        "200": {$ref: "#/components/responses/CargoAnswer"}
+        "400":
+          description: Malformed JSON or an unexpected field, including note or reason even if empty (request.malformed).
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/CargoNotFound"}
+        "409":
+          description: Only pending cargo can be cancelled, so a repeat cancellation with the current ETag is refused (cargo.invalid_transition).
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
+        "412": {$ref: "#/components/responses/CargoPreconditionFailed"}
+        "422": {$ref: "#/components/responses/ValidationFailed"}
+        "428": {$ref: "#/components/responses/PreconditionRequired"}
 components:
   parameters:
     FacilityCode:
@@ -336,6 +505,11 @@ components:
       required: true
       schema: {type: string, pattern: "^[A-Z0-9][A-Z0-9-]{2,15}$", example: NLRTM}
     VesselID:
+      name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    CargoID:
       name: id
       in: path
       required: true
@@ -357,6 +531,10 @@ components:
     ETag:
       description: The version of the resource, quoted.
       schema: {type: string, example: '"1"'}
+    CargoETag:
+      required: true
+      description: The current version of the booking, as a quoted integer.
+      schema: {type: string, pattern: '^"[1-9][0-9]*"$', example: '"1"'}
     Location:
       description: The path of the created resource.
       schema: {type: string, example: /api/v1/facilities/ACME-WH01}
@@ -382,6 +560,33 @@ components:
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Facility"}
+    CargoAnswer:
+      description: The cargo with its current version and both stored endpoints.
+      headers:
+        ETag: {$ref: "#/components/headers/CargoETag"}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Cargo"}
+    CargoNotFound:
+      description: No booking with that id is visible to the caller (cargo.not_found).
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    CargoPreconditionFailed:
+      description: If-Match is unquoted, otherwise invalid, or names a stale version of the cargo (precondition.failed).
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    CargoValidationFailed:
+      description: >-
+        An invalid field or parameter (validation.failed), a missing target vessel (cargo.vessel_not_found),
+        a soft-deleted target vessel (vessel.deleted), or insufficient vessel capacity (vessel.over_capacity).
+        A supplied facility code unknown or invisible to the actor or owner gives
+        location.facility_not_found. A facility visible to both but deactivated gives
+        location.facility_inactive. Validation messages omit the submitted values.
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/ValidationProblem"}
     BadRequest:
       description: The body is not valid JSON, is empty, or has an unknown field (code request.malformed).
       content:
@@ -635,3 +840,90 @@ components:
         recorded_at: {type: string, format: date-time}
         corrects_id: {type: [string, "null"], format: uuid}
         note: {type: [string, "null"]}
+    CargoStatus:
+      type: string
+      enum: [pending, in_transit, delivered, cancelled]
+    CargoWeight:
+      type: number
+      exclusiveMinimum: 0
+      maximum: 999999999.999
+      multipleOf: 0.001
+      description: Positive weight in tonnes, with at most three decimal places.
+    CargoLocationInput:
+      type: object
+      additionalProperties: false
+      description: >-
+        Send a coordinate pair, an active facility code, or both. A facility-only location
+        snapshots the facility's current coordinates. With both, the submitted coordinates are
+        kept. A supplied facility code must be visible to the caller and the booking's owner,
+        including when coordinates accompany it. A customer owner can use public facilities
+        and its own private facilities. Coordinates have at most six decimal places.
+      properties:
+        latitude: {type: number, minimum: -90, maximum: 90, multipleOf: 0.000001}
+        longitude: {type: number, minimum: -180, maximum: 180, multipleOf: 0.000001}
+        facility_code: {type: string, pattern: "^[A-Z0-9][A-Z0-9-]{2,15}$"}
+      oneOf:
+        - required: [latitude, longitude]
+        - required: [facility_code]
+          not:
+            anyOf:
+              - required: [latitude]
+              - required: [longitude]
+    CargoLocation:
+      type: object
+      description: The stored coordinate snapshot. Later changes to the facility leave it unchanged.
+      required: [latitude, longitude, facility_code]
+      properties:
+        latitude: {type: number, minimum: -90, maximum: 90}
+        longitude: {type: number, minimum: -180, maximum: 180}
+        facility_code: {type: [string, "null"], description: Null for a coordinate-only location.}
+    Cargo:
+      type: object
+      required: [id, description, weight_tonnes, status, vessel_id, origin, destination, owner_client_id, version, created_at, created_by, updated_at, updated_by]
+      properties:
+        id: {type: string, format: uuid, description: Server-generated UUIDv7.}
+        description: {type: string, minLength: 1, maxLength: 500}
+        weight_tonnes: {$ref: "#/components/schemas/CargoWeight"}
+        status: {$ref: "#/components/schemas/CargoStatus"}
+        vessel_id: {type: string, format: uuid}
+        origin: {$ref: "#/components/schemas/CargoLocation"}
+        destination: {$ref: "#/components/schemas/CargoLocation"}
+        owner_client_id: {type: string, format: uuid, description: The immutable owner of the booking.}
+        version: {type: integer, minimum: 1}
+        created_at: {type: string, format: date-time, pattern: "Z$", description: RFC 3339 timestamp in UTC.}
+        created_by: {type: string, format: uuid, description: The client that created the booking.}
+        updated_at: {type: string, format: date-time, pattern: "Z$", description: RFC 3339 timestamp in UTC.}
+        updated_by: {type: string, format: uuid, description: The client that last wrote the booking.}
+    CargoList:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items: {$ref: "#/components/schemas/Cargo"}
+        next_cursor:
+          type: [string, "null"]
+          description: Pass as cursor for the next page. Null on the last page.
+    CargoDescriptionInput:
+      type: string
+      minLength: 1
+      description: The server trims leading and trailing whitespace before validating and storing 1–500 Unicode characters.
+    CreateCargo:
+      type: object
+      additionalProperties: false
+      required: [description, weight_tonnes, vessel_id, origin, destination]
+      properties:
+        description: {$ref: "#/components/schemas/CargoDescriptionInput"}
+        weight_tonnes: {$ref: "#/components/schemas/CargoWeight"}
+        vessel_id: {type: string, format: uuid}
+        origin: {$ref: "#/components/schemas/CargoLocationInput"}
+        destination: {$ref: "#/components/schemas/CargoLocationInput"}
+    EditCargo:
+      type: object
+      additionalProperties: false
+      properties:
+        description: {$ref: "#/components/schemas/CargoDescriptionInput"}
+        weight_tonnes: {$ref: "#/components/schemas/CargoWeight"}
+        vessel_id: {type: string, format: uuid}
+        origin: {$ref: "#/components/schemas/CargoLocationInput"}
+        destination: {$ref: "#/components/schemas/CargoLocationInput"}

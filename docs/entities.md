@@ -136,7 +136,7 @@ The table answers three questions for each entity: why it exists, whether a row 
 | Field | Type | Rules |
 |---|---|---|
 | `id` | uuid | Primary key |
-| `description` | text | Required, 1–500 characters |
+| `description` | text | Required, 1–500 Unicode characters after trimming |
 | `weight_tonnes` | numeric(12,3) | Required, > 0 |
 | `status` | enum `cargo_status` | `pending` → `in_transit` → `delivered`, or `pending` → `cancelled` (Q3) |
 | `vessel_id` | uuid | FK → Vessel, required, `ON DELETE RESTRICT` (Q4) |
@@ -144,7 +144,7 @@ The table answers three questions for each entity: why it exists, whether a row 
 | `destination_latitude`, `destination_longitude`, `destination_facility_code` | as in Vessel | Where the cargo is delivered (Q35); same rules; may equal the origin |
 | `owner_client_id` | uuid | FK → ApiClient, required: the client whose key created it; never changed. Clients without `cargoes:all` see only cargo they own (Q28) |
 | `version` | integer | Optimistic locking, exposed as `ETag` (Q13) |
-| `created_at`, `updated_at` | timestamptz | Set by the server |
+| `created_at`, `updated_at` | timestamptz | Set by the server, returned as UTC RFC 3339 timestamps |
 | `created_by`, `updated_by` | uuid | FK → ApiClient: the client that created it and the last one that changed it (Q27) |
 
 **Lifecycle:**
@@ -165,9 +165,9 @@ pending ──► in_transit ──► delivered
 
 **Rules:**
 - Owned by the client that created it (Q28). A client without `cargoes:all` gets `404` for any cargo it doesn't own, on every cargo route, tracking included. `?vessel_id=` with such a client also shows only its own cargo.
-- Never deleted (A3). A booking that falls through is cancelled with `POST /cargoes/{id}/cancel` (permission `cargoes:write`, `If-Match`, optional `note`), only from `pending`.
-- Creating a cargo writes a `created` tracking entry at its origin; marking it `delivered` writes the entry at its destination (Q35); each status change, cancellation included, writes a `status_change` tracking entry and an `OutboxMessage`, all in one transaction.
-- The sum of `weight_tonnes` of `pending` and `in_transit` cargo on a vessel never exceeds that vessel's capacity (A5); cancelling or delivering frees it.
+- Never deleted (A3). `POST /cargoes/{id}/cancel` requires `cargoes:write` and the current `If-Match`, and applies only to `pending` cargo. Wave 2.2 accepts no cancellation reason (D-0016).
+- Wave 2.3 adds the cancellation tracking entry and outbox row to the same transaction. In that wave, creation also writes a `created` tracking entry at the cargo's origin. Other status changes write a `status_change` tracking entry and an `OutboxMessage` in the same transaction. The `delivered` entry uses the cargo's destination (Q35).
+- The sum of `weight_tonnes` of `pending` and `in_transit` cargo across all owners never exceeds that vessel's capacity (A5). Cancelling or delivering frees the capacity upon commit.
 
 **Indexes:** `(owner_client_id, created_at, id)` and `(owner_client_id, status, created_at, id)` (lists of a client that sees only its own cargo), `(vessel_id, created_at, id)` (list by vessel), `(status, created_at, id)`, `(created_at, id)`, and the partial `(vessel_id) INCLUDE (weight_tonnes) WHERE status IN ('pending', 'in_transit')` for the capacity check and the vessel delete check.
 

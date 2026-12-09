@@ -149,14 +149,14 @@ All paths are under `/api/v1`.
 - **Preconditions:** the target vessel exists
 
 **Main flow**
-1. Client sends `POST /cargoes` with `description`, `weight_tonnes`, `vessel_id`, `origin` and `destination` (each a facility, coordinates, or both) (optionally `Idempotency-Key`).
+1. Client sends `POST /cargoes` with `description`, `weight_tonnes`, `vessel_id`, `origin` and `destination` (each a facility, coordinates, or both).
 2. The system validates the input.
 3. In one transaction, the system locks the vessel row and checks that the vessel's `pending` and `in_transit` load plus this weight stays within capacity, and that the vessel is not deleted (`422 vessel.deleted`).
-4. The system creates the cargo as `pending` (version 1), owned by the calling client (`owner_client_id`, Q28), and a `created` tracking entry at the cargo's origin.
+4. The system creates the cargo as `pending` (version 1), owned by the calling client (`owner_client_id`, Q28). Starting in Wave 2.3, the same transaction adds a `created` tracking entry at the cargo's origin.
 5. After the transaction commits, the system returns `201` with the cargo, `Location` and `ETag: "1"`.
 
 **Alternate flows**
-- 1a. Retry with the same `Idempotency-Key` → as in UC-09.
+- 1a. Starting in Wave 2.4, retry with the same optional `Idempotency-Key` as in UC-09.
 - 3a. Two creates race for the last capacity of a vessel → the vessel lock serialises them; the second sees the first's weight and may fail with `422`.
 
 **Errors**
@@ -165,10 +165,12 @@ All paths are under `/api/v1`.
 |---|---|
 | Validation failure | `422` |
 | `vessel_id` doesn't exist | `422` `cargo.vessel_not_found` |
-| Missing origin or destination, or a facility that doesn't exist or isn't visible | `422` (`location.facility_not_found`) |
+| Missing or invalid origin or destination | `422` `validation.failed` |
+| Facility unknown or invisible to the caller or owner | `422` `location.facility_not_found` |
+| Facility visible to both and deactivated | `422` `location.facility_inactive` |
 | Weight over the vessel's remaining capacity | `422` `vessel.over_capacity` |
 
-**Postconditions:** the cargo exists as `pending`; its history starts with one `created` entry.
+**Postconditions:** the cargo exists as `pending` and its capacity is reserved.
 
 ---
 
@@ -214,7 +216,7 @@ All paths are under `/api/v1`.
 - **Preconditions:** the cargo exists; the client has its current `ETag`
 
 **Main flow**
-1. Client sends `PATCH /cargoes/{id}` with `If-Match` and any of `description`, `weight_tonnes`, `vessel_id`.
+1. Client sends `PATCH /cargoes/{id}` with `If-Match` and the fields to edit: `description`, `weight_tonnes`, `vessel_id`, `origin` or `destination`.
 2. The system validates the input.
 3. In one transaction, the system locks the cargo and checks the version and which fields its status allows.
 4. If weight or vessel changes, the system locks the (new) vessel and checks its capacity.
@@ -227,9 +229,10 @@ All paths are under `/api/v1`.
 | Cargo not found | `404` |
 | Validation failure | `422` |
 | No `If-Match` / stale version | `428` / `412` |
-| Weight or vessel change when not `pending` | `409` `cargo.not_editable` |
-| Description change when `delivered` | `409` `cargo.not_editable` |
+| Weight, vessel or endpoint change outside `pending` | `409` `cargo.not_editable` |
+| Description change on closed cargo (`delivered` or `cancelled`) | `409` `cargo.not_editable` |
 | New vessel doesn't exist | `422` `cargo.vessel_not_found` |
+| New vessel is soft-deleted | `422` `vessel.deleted` |
 | Over capacity on the (new) vessel | `422` `vessel.over_capacity` |
 
 **Postconditions:** the cargo is updated; earlier tracking entries still show the vessel that carried it at the time.
@@ -295,7 +298,7 @@ All paths are under `/api/v1`.
 
 - **Actor:** any API role allowed to make the original POST
 - **Permission:** the original route's permission, checked again on every retry
-- **Goal:** retry `POST /cargoes` or `POST /cargoes/{id}/tracking` after a timeout or network error without creating a duplicate (other routes ignore the key, Q16)
+- **Goal:** starting in Wave 2.4, retry `POST /cargoes` or `POST /cargoes/{id}/tracking` after a timeout or network error without creating a duplicate (Q16). Cargo cancellation uses the version check in UC-13.
 - **Requirements:** FR-27
 - **Preconditions:** the first attempt was sent with an `Idempotency-Key` that the client generated for this one operation
 
@@ -351,26 +354,30 @@ All paths are under `/api/v1`.
 ## UC-13 Cancel a cargo
 
 - **Actor:** `operator` or `admin`
-- **Permission:** `cargoes:write`
+- **Permission:** `cargoes:write`. An operator can cancel its own cargo. An admin's `cargoes:all` allows cancellation across owners.
 - **Goal:** drop a booking that won't ship, and free the ship's capacity
 - **Requirements:** FR-14, FR-26, FR-34, FR-36
 - **Preconditions:** the cargo exists and is `pending`; the client has its current `ETag`
 
 **Main flow**
-1. Client sends `POST /cargoes/{id}/cancel` with `If-Match` and an optional `note` (the reason).
+1. Client sends `POST /cargoes/{id}/cancel` with `If-Match`. Wave 2.2 accepts no cancellation reason (D-0016).
 2. In one transaction, the system locks the cargo, checks the version and that the status is `pending`.
-3. The system sets the status to `cancelled` (version + 1, `updated_by`), writes a `status_change` tracking entry and an outbox event (`old_status: pending`, `new_status: cancelled`).
-4. After commit, the system returns `200` with the cargo and the new `ETag`. An immediate replacement booking can use the freed capacity while the cancellation event awaits publication.
+3. The system sets the status to `cancelled`, increments the version and sets `updated_by` to the calling client.
+4. After commit, the system returns `200` with the cargo and the new `ETag`. An immediate replacement booking can use the freed capacity.
+
+Wave 2.3 adds the cancellation tracking entry and outbox row to the same transaction.
 
 **Errors**
 
 | When | Result |
 |---|---|
-| Cargo not found | `404` |
-| No `If-Match` / stale version | `428` / `412` |
+| Cargo missing or outside the caller's owner scope | `404` |
+| Missing `If-Match` | `428` `precondition.required` |
+| Invalid or stale `If-Match` | `412` `precondition.failed` |
+| A `note` or `reason` field, even empty | `400` `request.malformed` |
 | Cargo is not `pending` | `409` `cargo.invalid_transition` |
 
-**Postconditions:** the cargo is final; its weight no longer counts against the vessel's capacity; it still appears in lists (filter `status=cancelled`) and keeps its history.
+**Postconditions:** the final cargo stays readable with both endpoints and appears in lists filtered by `status=cancelled`. Its weight is available for another booking.
 
 ---
 
