@@ -47,6 +47,16 @@ func (r *VesselRepository) Lock(ctx context.Context, id uuid.UUID) (entity.Vesse
 	return vesselFromRow(row, pgtype.UUID{}), nil
 }
 
+// ActiveLoad returns the exact all-owner load in thousandths of a tonne. The caller must pass
+// the transaction context from WithTx and already hold the row lock on vesselID.
+func (r *VesselRepository) ActiveLoad(ctx context.Context, vesselID uuid.UUID, excludeCargoID *uuid.UUID) (int64, error) {
+	load, err := r.queries(ctx).ActiveVesselLoad(ctx, db.ActiveVesselLoadParams{
+		VesselID:       pgUUID(vesselID),
+		ExcludeCargoID: pgOptionalUUID(excludeCargoID),
+	})
+	return load, database.TranslateError(err)
+}
+
 // List returns the page q selects.
 func (r *VesselRepository) List(ctx context.Context, q database.VesselQuery) ([]entity.Vessel, error) {
 	params := db.ListVesselsParams{

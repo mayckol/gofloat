@@ -11,6 +11,28 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const activeVesselLoad = `-- name: ActiveVesselLoad :one
+SELECT (COALESCE(SUM(weight_tonnes), 0) * 1000)::bigint AS load_milli_tonnes
+FROM cargoes
+WHERE vessel_id = $1
+  AND status IN ('pending', 'in_transit')
+  AND ($2::uuid IS NULL OR id <> $2::uuid)
+`
+
+type ActiveVesselLoadParams struct {
+	VesselID       pgtype.UUID
+	ExcludeCargoID pgtype.UUID
+}
+
+// ActiveVesselLoad sums all owners' active bookings after the caller has locked the vessel.
+// Sum in numeric first and convert to thousandths of a tonne without a floating-point cast.
+func (q *Queries) ActiveVesselLoad(ctx context.Context, arg ActiveVesselLoadParams) (int64, error) {
+	row := q.db.QueryRow(ctx, activeVesselLoad, arg.VesselID, arg.ExcludeCargoID)
+	var load_milli_tonnes int64
+	err := row.Scan(&load_milli_tonnes)
+	return load_milli_tonnes, err
+}
+
 const getLatestVesselPosition = `-- name: GetLatestVesselPosition :one
 SELECT id, vessel_id, latitude, longitude, facility_code, recorded_at, corrects_id, note, created_by FROM vessel_positions
 WHERE vessel_id = $1

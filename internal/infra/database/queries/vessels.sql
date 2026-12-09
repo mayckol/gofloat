@@ -11,6 +11,15 @@ WHERE v.id = $1;
 -- name: LockVessel :one
 SELECT * FROM vessels WHERE id = $1 FOR UPDATE;
 
+-- ActiveVesselLoad sums all owners' active bookings after the caller has locked the vessel.
+-- Sum in numeric first and convert to thousandths of a tonne without a floating-point cast.
+-- name: ActiveVesselLoad :one
+SELECT (COALESCE(SUM(weight_tonnes), 0) * 1000)::bigint AS load_milli_tonnes
+FROM cargoes
+WHERE vessel_id = @vessel_id
+  AND status IN ('pending', 'in_transit')
+  AND (sqlc.narg(exclude_cargo_id)::uuid IS NULL OR id <> sqlc.narg(exclude_cargo_id)::uuid);
+
 -- ListVessels pages through the vessels in service, newest first, after the key (after_created_at, after_id).
 -- name: ListVessels :many
 SELECT sqlc.embed(v), f.owner_client_id AS facility_owner_client_id
