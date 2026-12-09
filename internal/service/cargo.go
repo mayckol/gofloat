@@ -68,7 +68,7 @@ type CargoPage struct {
 }
 
 type cargoFacilityLookup interface {
-	LookupForOwner(ctx context.Context, actor, owner entity.Principal, code string) (entity.Facility, error)
+	LockForOwner(ctx context.Context, actor, owner entity.Principal, code string) (entity.Facility, error)
 }
 
 // Cargoes manages bookings and serializes changes to active load using the vessel row locks.
@@ -124,6 +124,9 @@ func (s *Cargoes) Book(ctx context.Context, p entity.Principal, b CargoBooking) 
 		if err := s.checkCapacity(ctx, v, c.WeightTonnes, nil); err != nil {
 			return err
 		}
+		if err := cargoCredentialError(p, s.now()); err != nil {
+			return err
+		}
 		persisted, err = s.store.Insert(ctx, p, c)
 		return err
 	})
@@ -177,6 +180,9 @@ func (s *Cargoes) change(ctx context.Context, p entity.Principal, id uuid.UUID, 
 			return err
 		}
 		c.UpdatedAt = s.now().UTC()
+		if err := cargoCredentialError(p, c.UpdatedAt); err != nil {
+			return err
+		}
 		persisted, err = s.store.Update(ctx, p, c)
 		return cargoStoreError(err)
 	})
@@ -184,6 +190,13 @@ func (s *Cargoes) change(ctx context.Context, p entity.Principal, id uuid.UUID, 
 		return entity.Cargo{}, err
 	}
 	return persisted, nil
+}
+
+func cargoCredentialError(p entity.Principal, now time.Time) error {
+	if !p.CredentialExpiresAt.IsZero() && !now.Before(p.CredentialExpiresAt) {
+		return apperr.ErrUnauthenticated
+	}
+	return nil
 }
 
 func (s *Cargoes) editPending(ctx context.Context, p entity.Principal, c *entity.Cargo, changes CargoChanges) error {
@@ -209,37 +222,45 @@ func (s *Cargoes) editPending(ctx context.Context, p entity.Principal, c *entity
 }
 
 func (s *Cargoes) replaceEndpoints(ctx context.Context, p, owner entity.Principal, c *entity.Cargo, origin, destination *entity.Location) error {
-	for _, endpoint := range []struct {
+	endpoints := []struct {
 		field string
 		input *entity.Location
 		saved *entity.Location
 	}{
 		{"origin", origin, &c.Origin},
 		{"destination", destination, &c.Destination},
-	} {
+	}
+	// Lock distinct facilities in code order, even when two edits swap their endpoints.
+	if cargoFacilityCode(origin) > cargoFacilityCode(destination) {
+		endpoints[0], endpoints[1] = endpoints[1], endpoints[0]
+	}
+	var facility *entity.Facility
+	for _, endpoint := range endpoints {
 		if endpoint.input == nil {
 			continue
 		}
-		location, err := s.resolveEndpoint(ctx, p, owner, *endpoint.input)
-		if err != nil {
-			return cargoEndpointError(endpoint.field, err)
+		location := *endpoint.input
+		if location.FacilityCode != nil {
+			if facility == nil || facility.Code != *location.FacilityCode {
+				row, err := s.facilities.LockForOwner(ctx, p, owner, *location.FacilityCode)
+				if err != nil {
+					return cargoEndpointError(endpoint.field, err)
+				}
+				facility = &row
+			}
+			location = entity.NewLocation(cargoValue(location.Latitude, facility.Latitude),
+				cargoValue(location.Longitude, facility.Longitude), &facility.Code, facility.OwnerClientID)
 		}
 		*endpoint.saved = location
 	}
 	return nil
 }
 
-func (s *Cargoes) resolveEndpoint(ctx context.Context, p, owner entity.Principal, location entity.Location) (entity.Location, error) {
-	if location.FacilityCode == nil {
-		return location, nil
+func cargoFacilityCode(location *entity.Location) string {
+	if location == nil || location.FacilityCode == nil {
+		return ""
 	}
-	f, err := s.facilities.LookupForOwner(ctx, p, owner, *location.FacilityCode)
-	if err != nil {
-		return entity.Location{}, err
-	}
-	latitude := cargoValue(location.Latitude, f.Latitude)
-	longitude := cargoValue(location.Longitude, f.Longitude)
-	return entity.NewLocation(latitude, longitude, &f.Code, f.OwnerClientID), nil
+	return *location.FacilityCode
 }
 
 func (s *Cargoes) lockVessel(ctx context.Context, id uuid.UUID) (entity.Vessel, error) {
