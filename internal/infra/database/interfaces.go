@@ -2,6 +2,9 @@ package database
 
 import (
 	"context"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/mayckol/gofloat/internal/entity"
 )
@@ -21,4 +24,52 @@ type FacilityStore interface {
 	List(ctx context.Context, q FacilityQuery) ([]entity.Facility, error)
 	Insert(ctx context.Context, f entity.Facility) (entity.Facility, error)
 	Update(ctx context.Context, f entity.Facility) (entity.Facility, error)
+}
+
+// VesselStore reads and writes vessels and their position log. VesselRepository implements it.
+type VesselStore interface {
+	Get(ctx context.Context, id uuid.UUID) (entity.Vessel, error)
+	Lock(ctx context.Context, id uuid.UUID) (entity.Vessel, error)
+	List(ctx context.Context, q VesselQuery) ([]entity.Vessel, error)
+	Insert(ctx context.Context, v entity.Vessel) error
+	Update(ctx context.Context, v entity.Vessel) error
+	InsertPosition(ctx context.Context, p entity.VesselPosition) error
+	Position(ctx context.Context, vesselID, id uuid.UUID) (entity.VesselPosition, error)
+	LatestPosition(ctx context.Context, vesselID uuid.UUID) (entity.VesselPosition, error)
+	// ActiveLoad returns the exact load in thousandths of a tonne across all owners. A non-nil
+	// excludeCargoID omits that cargo. Call inside WithTx after Lock on the same vessel.
+	ActiveLoad(ctx context.Context, vesselID uuid.UUID, excludeCargoID *uuid.UUID) (int64, error)
+}
+
+// VesselQuery selects one page of vessels, newest first, after the vessel (AfterCreatedAt, AfterID).
+// A zero AfterCreatedAt starts at the newest.
+type VesselQuery struct {
+	AfterCreatedAt time.Time
+	AfterID        uuid.UUID
+	IncludeDeleted bool
+	Limit          int
+}
+
+// CargoStore scopes reads and writes to p's cargo unless p has cargoes:all.
+type CargoStore interface {
+	Get(ctx context.Context, p entity.Principal, id uuid.UUID) (entity.Cargo, error)
+	// Lock holds a visible cargo row for the rest of the transaction. Call inside WithTx.
+	Lock(ctx context.Context, p entity.Principal, id uuid.UUID) (entity.Cargo, error)
+	List(ctx context.Context, p entity.Principal, q CargoQuery) ([]entity.Cargo, error)
+	// Insert starts a pending booking owned and attributed to p. Call inside WithTx after
+	// locking the target vessel and checking its capacity.
+	Insert(ctx context.Context, p entity.Principal, c entity.Cargo) (entity.Cargo, error)
+	// Update writes the mutable fields at c.Version and records p as updater. Call inside
+	// WithTx with the cargo and any affected vessel rows locked.
+	Update(ctx context.Context, p entity.Principal, c entity.Cargo) (entity.Cargo, error)
+}
+
+// CargoQuery selects one page of cargo, newest first by (created_at, id). A zero AfterCreatedAt
+// starts at the newest row. A nil VesselID or empty Status leaves that filter unset.
+type CargoQuery struct {
+	AfterCreatedAt time.Time
+	AfterID        uuid.UUID
+	Status         entity.CargoStatus
+	VesselID       *uuid.UUID
+	Limit          int
 }
