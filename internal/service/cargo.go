@@ -326,10 +326,10 @@ func cargoStoreError(err error) error {
 
 func cargoEndpointError(field string, err error) error {
 	var locationErr *apperr.Error
-	switch err {
-	case errLocationFacilityNotFound:
+	switch {
+	case errors.Is(err, errLocationFacilityNotFound):
 		locationErr = errLocationFacilityNotFound
-	case errLocationFacilityInactive:
+	case errors.Is(err, errLocationFacilityInactive):
 		locationErr = errLocationFacilityInactive
 	default:
 		return err
