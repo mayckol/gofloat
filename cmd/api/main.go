@@ -94,12 +94,14 @@ func runAPI() {
 	txManager := database.NewTxManager(pool)
 	facilityService := service.NewFacilities(repository.NewFacilityRepository(pool), txManager, time.Now)
 	facilities := handlers.NewFacilities(facilityService)
-	vessels := handlers.NewVessels(service.NewVessels(
-		repository.NewVesselRepository(pool), facilityService, txManager, time.Now))
+	vesselStore := repository.NewVesselRepository(pool)
+	vessels := handlers.NewVessels(service.NewVessels(vesselStore, facilityService, txManager, time.Now))
+	cargoes := handlers.NewCargoes(service.NewCargoes(
+		repository.NewCargoRepository(pool), vesselStore, facilityService, txManager, time.Now))
 	lc.AddServer(webserver.New(webserver.Options{
 		Listener:       listener,
 		Readiness:      readiness,
-		Routes:         routes.Mount(routes.Handlers{Facilities: facilities, Vessels: vessels}),
+		Routes:         routes.Mount(routes.Handlers{Facilities: facilities, Vessels: vessels, Cargoes: cargoes}),
 		Authenticator:  middleware.NewAPIKeyAuthenticator(keys, time.Now),
 		RequestTimeout: cfg.HTTPRequestTimeout,
 		MaxBodyBytes:   cfg.HTTPMaxBodyBytes,

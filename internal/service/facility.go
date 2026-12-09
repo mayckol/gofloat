@@ -105,12 +105,20 @@ func (s *Facilities) List(ctx context.Context, p entity.Principal, q FacilityLis
 // Lookup returns the facility a new location names, for the waves that store locations. An unknown
 // facility, or one p may not see, is location.facility_not_found; a deactivated one location.facility_inactive.
 func (s *Facilities) Lookup(ctx context.Context, p entity.Principal, code string) (entity.Facility, error) {
+	return s.LookupForOwner(ctx, p, p, code)
+}
+
+// LookupForOwner checks both the actor and the client that will receive the location.
+func (s *Facilities) LookupForOwner(ctx context.Context, p, owner entity.Principal, code string) (entity.Facility, error) {
 	f, err := s.Get(ctx, p, code)
 	if errors.Is(err, apperr.ErrNotFound) {
 		return entity.Facility{}, errLocationFacilityNotFound
 	}
 	if err != nil {
 		return entity.Facility{}, err
+	}
+	if !f.VisibleTo(owner) {
+		return entity.Facility{}, errLocationFacilityNotFound
 	}
 	if !f.Active() {
 		return entity.Facility{}, errLocationFacilityInactive
