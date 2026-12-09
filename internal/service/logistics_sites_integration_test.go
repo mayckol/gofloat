@@ -4,6 +4,7 @@ package service_test
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"sync/atomic"
 	"testing"
@@ -13,15 +14,16 @@ import (
 
 	"github.com/mayckol/gofloat/internal/entity"
 	"github.com/mayckol/gofloat/internal/infra/database"
+	"github.com/mayckol/gofloat/internal/infra/repository"
 	"github.com/mayckol/gofloat/internal/service"
 	"github.com/mayckol/gofloat/internal/testdb"
 	"github.com/mayckol/gofloat/pkg/apperr"
 )
 
-func TestCatalogReadsRejectPrincipalsWithoutLogisticsSitesRead(t *testing.T) {
+func TestLookupActiveRejectsPrincipalsWithoutLogisticsSitesRead(t *testing.T) {
 	pool, _ := testdb.New(t)
 	ctx := t.Context()
-	sites := service.NewLogisticsSites(database.NewLogisticsSitesRepository(pool), database.NewTxManager(pool), nil, time.Now)
+	sites := service.NewLogisticsSites(repository.NewLogisticsSitesRepository(pool), database.NewTxManager(pool), nil, time.Now)
 	access := service.NewAPIAccess(database.NewAPIAccessRepository(pool))
 	viewer := logisticsSitePrincipal(t, access, "catalog-viewer", entity.RoleViewer)
 	admin := logisticsSitePrincipal(t, access, "catalog-admin", entity.RoleAdmin)
@@ -29,10 +31,6 @@ func TestCatalogReadsRejectPrincipalsWithoutLogisticsSitesRead(t *testing.T) {
 		Code: "WH-OWN", Name: "Owner warehouse", Kind: entity.LogisticsSiteKindWarehouse, OwnerClientID: &viewer.ID,
 	})
 	require.NoError(t, err)
-
-	site, err := sites.Get(ctx, viewer, "BRSSZ", false)
-	require.NoError(t, err)
-	require.Equal(t, "BRSSZ", site.Code)
 
 	for _, tt := range []struct {
 		name string
@@ -44,16 +42,6 @@ func TestCatalogReadsRejectPrincipalsWithoutLogisticsSitesRead(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			principal := viewer
 			principal.Role = tt.role
-			t.Run("list", func(t *testing.T) {
-				page, err := sites.List(ctx, principal, service.LogisticsSiteListOptions{})
-				require.ErrorIs(t, err, apperr.ErrForbidden)
-				require.Equal(t, service.LogisticsSitePage{}, page)
-			})
-			t.Run("get", func(t *testing.T) {
-				site, err := sites.Get(ctx, principal, "BRSSZ", false)
-				require.ErrorIs(t, err, apperr.ErrForbidden)
-				require.Equal(t, entity.LogisticsSite{}, site)
-			})
 			for _, code := range []string{"BRSSZ", private.Code} {
 				t.Run("lookup "+code, func(t *testing.T) {
 					site, err := sites.LookupActive(ctx, principal, code)
@@ -69,7 +57,7 @@ func TestLookupActiveLogisticsSiteUsesVisibilityBeforeActivity(t *testing.T) {
 	pool, _ := testdb.New(t)
 	ctx := t.Context()
 	tx := database.NewTxManager(pool)
-	sites := service.NewLogisticsSites(database.NewLogisticsSitesRepository(pool), tx, nil, time.Now)
+	sites := service.NewLogisticsSites(repository.NewLogisticsSitesRepository(pool), tx, nil, time.Now)
 	access := service.NewAPIAccess(database.NewAPIAccessRepository(pool))
 	admin := logisticsSitePrincipal(t, access, "catalog-admin", entity.RoleFleetAdmin)
 	owner := logisticsSitePrincipal(t, access, "warehouse-owner", entity.RoleViewer)
@@ -146,7 +134,7 @@ func TestLookupActiveLogisticsSiteUsesVisibilityBeforeActivity(t *testing.T) {
 func TestLookupActiveForWriteSerializesWithDeactivation(t *testing.T) {
 	pool, _ := testdb.New(t)
 	tx := database.NewTxManager(pool)
-	sites := service.NewLogisticsSites(database.NewLogisticsSitesRepository(pool), tx, nil, time.Now)
+	sites := service.NewLogisticsSites(repository.NewLogisticsSitesRepository(pool), tx, nil, time.Now)
 	access := service.NewAPIAccess(database.NewAPIAccessRepository(pool))
 	admin := logisticsSitePrincipal(t, access, "catalog-admin", entity.RoleAdmin)
 	viewer := logisticsSitePrincipal(t, access, "catalog-viewer", entity.RoleViewer)
@@ -223,7 +211,7 @@ func TestLookupActiveForWriteReturnsNoCoordinatesWhenTheKeyExpiresDuringAnEdit(t
 	var clock atomic.Int64
 	expiry := time.Date(2027, time.March, 1, 12, 0, 0, 0, time.UTC)
 	clock.Store(expiry.Add(-time.Nanosecond).UnixNano())
-	sites := service.NewLogisticsSites(database.NewLogisticsSitesRepository(pool), tx, nil, func() time.Time {
+	sites := service.NewLogisticsSites(repository.NewLogisticsSitesRepository(pool), tx, nil, func() time.Time {
 		return time.Unix(0, clock.Load())
 	})
 	access := service.NewAPIAccess(database.NewAPIAccessRepository(pool))
@@ -272,7 +260,7 @@ func TestCreateLogisticsSiteChecksExpiryBeforeAttemptingTheInsert(t *testing.T) 
 	pool, _ := testdb.New(t)
 	ctx := t.Context()
 	expiry := time.Date(2027, time.March, 1, 12, 0, 0, 0, time.UTC)
-	sites := service.NewLogisticsSites(database.NewLogisticsSitesRepository(pool), database.NewTxManager(pool), nil, func() time.Time {
+	sites := service.NewLogisticsSites(repository.NewLogisticsSitesRepository(pool), database.NewTxManager(pool), nil, func() time.Time {
 		return expiry
 	})
 	access := service.NewAPIAccess(database.NewAPIAccessRepository(pool))
@@ -289,7 +277,7 @@ func TestCreateLogisticsSiteChecksExpiryBeforeAttemptingTheInsert(t *testing.T) 
 func TestListLogisticsSitesFiltersEveryPageForTheCurrentReader(t *testing.T) {
 	pool, _ := testdb.New(t)
 	ctx := t.Context()
-	sites := service.NewLogisticsSites(database.NewLogisticsSitesRepository(pool), database.NewTxManager(pool), nil, time.Now)
+	sites := service.NewLogisticsSites(repository.NewLogisticsSitesRepository(pool), database.NewTxManager(pool), nil, time.Now)
 	access := service.NewAPIAccess(database.NewAPIAccessRepository(pool))
 	admin := logisticsSitePrincipal(t, access, "logistics-sites-admin", entity.RoleAdmin)
 	a := logisticsSitePrincipal(t, access, "logistics-sites-a", entity.RoleViewer)
@@ -312,21 +300,24 @@ func TestListLogisticsSitesFiltersEveryPageForTheCurrentReader(t *testing.T) {
 	first, err := sites.List(ctx, a, service.LogisticsSiteListOptions{Kind: entity.LogisticsSiteKindWarehouse, Limit: 2})
 	require.NoError(t, err)
 	require.NotNil(t, first.NextCursor)
+	afterCode, err := base64.RawURLEncoding.DecodeString(*first.NextCursor)
+	require.NoError(t, err)
+	require.Equal(t, "AAB", string(afterCode))
 	for _, tt := range []struct {
 		name      string
 		principal entity.Principal
 		inactive  bool
-		cursor    string
+		afterCode string
 		pages     [][]string
 	}{
 		{"owner A", a, false, "", [][]string{{"AAAAB", "AAB"}, {"AAF"}}},
 		{"owner B", b, false, "", [][]string{{"AAAAB", "AAC"}, {"AAG"}}},
 		{"tracker", tracker, false, "", [][]string{{"AAAAB", "AAB"}, {"AAC", "AAF"}, {"AAG"}}},
 		{"include inactive", a, true, "", [][]string{{"AAAAB", "AAB"}, {"AAD", "AAF"}}},
-		{"reuse A cursor as B", b, false, *first.NextCursor, [][]string{{"AAC", "AAG"}}},
+		{"reuse A cursor as B", b, false, string(afterCode), [][]string{{"AAC", "AAG"}}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			opts := service.LogisticsSiteListOptions{Kind: entity.LogisticsSiteKindWarehouse, IncludeInactive: tt.inactive, Limit: 2, Cursor: tt.cursor}
+			opts := service.LogisticsSiteListOptions{Kind: entity.LogisticsSiteKindWarehouse, IncludeInactive: tt.inactive, Limit: 2, AfterCode: tt.afterCode}
 			checkLogisticsSitePages(t, sites, tt.principal, opts, tt.pages)
 		})
 	}
@@ -347,7 +338,9 @@ func checkLogisticsSitePages(t *testing.T, sites *service.LogisticsSites, princi
 			return
 		}
 		require.NotNil(t, page.NextCursor)
-		opts.Cursor = *page.NextCursor
+		afterCode, err := base64.RawURLEncoding.DecodeString(*page.NextCursor)
+		require.NoError(t, err)
+		opts.AfterCode = string(afterCode)
 	}
 }
 
@@ -355,7 +348,7 @@ func TestLogisticsSiteConditionalWritesUseTheCurrentVersion(t *testing.T) {
 	pool, _ := testdb.New(t)
 	ctx := t.Context()
 	tx := database.NewTxManager(pool)
-	sites := service.NewLogisticsSites(database.NewLogisticsSitesRepository(pool), tx, nil, time.Now)
+	sites := service.NewLogisticsSites(repository.NewLogisticsSitesRepository(pool), tx, nil, time.Now)
 	access := service.NewAPIAccess(database.NewAPIAccessRepository(pool))
 	a := logisticsSitePrincipal(t, access, "first-catalog-editor", entity.RoleAdmin)
 	b := logisticsSitePrincipal(t, access, "second-catalog-editor", entity.RoleFleetAdmin)

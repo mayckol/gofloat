@@ -1,6 +1,6 @@
 //go:build integration
 
-package database_test
+package repository_test
 
 import (
 	"context"
@@ -15,8 +15,61 @@ import (
 
 	"github.com/mayckol/gofloat/internal/entity"
 	"github.com/mayckol/gofloat/internal/infra/database"
+	"github.com/mayckol/gofloat/internal/infra/repository"
 	"github.com/mayckol/gofloat/internal/testdb"
 )
+
+func TestLogisticsSitesLockAndInsertRequireATransaction(t *testing.T) {
+	pool, _ := testdb.New(t)
+	ctx := t.Context()
+	repo := repository.NewLogisticsSitesRepository(pool)
+	actor := uuid.MustParse("019af0d0-0000-7000-8000-000000000020")
+	code := "USZZ9"
+	in := entity.NewLogisticsSite{Code: code, Unlocode: &code, Name: "Uncommitted depot", Kind: entity.LogisticsSiteKindDepot}
+
+	_, err := repo.Lock(ctx, "BRSSZ")
+	require.ErrorContains(t, err, "requires a transaction")
+
+	_, err = repo.Insert(ctx, in, actor)
+	require.ErrorContains(t, err, "requires a transaction")
+	_, err = repo.GetVisible(ctx, entity.Principal{Role: entity.RoleViewer}, code, true)
+	require.ErrorIs(t, err, database.ErrNotFound)
+}
+
+func TestLogisticsSiteInsertReportsAConcurrentDuplicateUnderARepeatableReadDefault(t *testing.T) {
+	pool, _ := testdb.New(t)
+	ctx := t.Context()
+	cfg := pool.Config()
+	cfg.ConnConfig.RuntimeParams["default_transaction_isolation"] = "repeatable read"
+	repeatableReadPool, err := pgxpool.NewWithConfig(ctx, cfg)
+	require.NoError(t, err)
+	t.Cleanup(repeatableReadPool.Close)
+
+	tx := database.NewTxManager(repeatableReadPool)
+	repo := repository.NewLogisticsSitesRepository(repeatableReadPool)
+	actor := uuid.MustParse("019af0d0-0000-7000-8000-000000000020")
+	viewer := entity.Principal{Role: entity.RoleViewer}
+	code := "USZZ9"
+	in := entity.NewLogisticsSite{Code: code, Unlocode: &code, Name: "Winning depot", Kind: entity.LogisticsSiteKindDepot}
+	var winner entity.LogisticsSite
+	err = tx.WithTx(ctx, func(loserCtx context.Context) error {
+		// Pin the loser's snapshot if the transaction inherits REPEATABLE READ.
+		_, err := repo.GetVisible(loserCtx, viewer, code, true)
+		require.ErrorIs(t, err, database.ErrNotFound)
+		require.NoError(t, tx.WithTx(ctx, func(winnerCtx context.Context) error {
+			var err error
+			winner, err = repo.Insert(winnerCtx, in, actor)
+			return err
+		}))
+		in.Name = "Competing depot"
+		_, err = repo.Insert(loserCtx, in, actor)
+		return err
+	})
+	require.ErrorIs(t, err, repository.ErrLogisticsSiteCodeTaken)
+	stored, err := repo.GetVisible(ctx, viewer, code, true)
+	require.NoError(t, err)
+	require.Equal(t, winner, stored)
+}
 
 func TestLogisticsSitesContinuationSeeksInTheCodeAndOwnerIndexes(t *testing.T) {
 	pool, _ := testdb.New(t)
@@ -39,7 +92,7 @@ func TestLogisticsSitesContinuationSeeksInTheCodeAndOwnerIndexes(t *testing.T) {
 	tracedPool, err := pgxpool.NewWithConfig(ctx, cfg)
 	require.NoError(t, err)
 	t.Cleanup(tracedPool.Close)
-	repo := database.NewLogisticsSitesRepository(tracedPool)
+	repo := repository.NewLogisticsSitesRepository(tracedPool)
 	for _, tt := range []struct {
 		role      entity.Role
 		want      []string

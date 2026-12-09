@@ -1,4 +1,4 @@
-package database
+package repository
 
 import (
 	"context"
@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mayckol/gofloat/internal/entity"
+	"github.com/mayckol/gofloat/internal/infra/database"
 	db "github.com/mayckol/gofloat/internal/infra/database/sqlc"
 )
 
@@ -21,39 +22,44 @@ var (
 	ErrLogisticsSiteOwnerNotFound = errors.New("database: site owner not found")
 )
 
-type LogisticsSitesRepository struct {
+var logisticsSiteConstraintErrors = map[string]error{
+	"logistics_sites_active_name_key":      ErrLogisticsSiteNameTaken,
+	"logistics_sites_owner_client_id_fkey": ErrLogisticsSiteOwnerNotFound,
+}
+
+type PostgresLogisticsSites struct {
 	pool *pgxpool.Pool
 }
 
-func NewLogisticsSitesRepository(pool *pgxpool.Pool) *LogisticsSitesRepository {
-	return &LogisticsSitesRepository{pool: pool}
+func NewLogisticsSitesRepository(pool *pgxpool.Pool) *PostgresLogisticsSites {
+	return &PostgresLogisticsSites{pool: pool}
 }
 
-func (r *LogisticsSitesRepository) queries(ctx context.Context) *db.Queries {
-	return db.New(QuerierFrom(ctx, r.pool))
+func (r *PostgresLogisticsSites) queries(ctx context.Context) *db.Queries {
+	return db.New(database.QuerierFrom(ctx, r.pool))
 }
 
-func (r *LogisticsSitesRepository) GetVisible(ctx context.Context, principal entity.Principal, code string, includeInactive bool) (entity.LogisticsSite, error) {
+func (r *PostgresLogisticsSites) GetVisible(ctx context.Context, principal entity.Principal, code string, includeInactive bool) (entity.LogisticsSite, error) {
 	row, err := r.queries(ctx).GetVisibleLogisticsSite(ctx, db.GetVisibleLogisticsSiteParams{
-		Code: code, ClientID: pgUUID(principal.ID), InternalRead: principal.Role.Has(entity.PermInternalRead),
+		Code: code, ClientID: pgtype.UUID{Bytes: principal.ID, Valid: true}, InternalRead: principal.Role.Has(entity.PermInternalRead),
 		IncludeInactive: includeInactive,
 	})
 	return logisticsSiteResult(row, err)
 }
 
 // LockVisible keeps the visible row stable until the caller's transaction ends.
-func (r *LogisticsSitesRepository) LockVisible(ctx context.Context, principal entity.Principal, code string) (entity.LogisticsSite, error) {
-	tx, ok := QuerierFrom(ctx, r.pool).(pgx.Tx)
+func (r *PostgresLogisticsSites) LockVisible(ctx context.Context, principal entity.Principal, code string) (entity.LogisticsSite, error) {
+	tx, ok := database.QuerierFrom(ctx, r.pool).(pgx.Tx)
 	if !ok {
 		return entity.LogisticsSite{}, errors.New("database: locking a visible site requires a transaction")
 	}
 	row, err := db.New(tx).LockVisibleLogisticsSite(ctx, db.LockVisibleLogisticsSiteParams{
-		Code: code, ClientID: pgUUID(principal.ID), InternalRead: principal.Role.Has(entity.PermInternalRead),
+		Code: code, ClientID: pgtype.UUID{Bytes: principal.ID, Valid: true}, InternalRead: principal.Role.Has(entity.PermInternalRead),
 	})
 	return logisticsSiteResult(row, err)
 }
 
-func (r *LogisticsSitesRepository) ListVisible(ctx context.Context, principal entity.Principal, filter entity.LogisticsSiteFilter) ([]entity.LogisticsSite, error) {
+func (r *PostgresLogisticsSites) ListVisible(ctx context.Context, principal entity.Principal, filter entity.LogisticsSiteFilter) ([]entity.LogisticsSite, error) {
 	q := r.queries(ctx)
 	kind := db.NullLogisticsSiteKind{LogisticsSiteKind: db.LogisticsSiteKind(filter.Kind), Valid: filter.Kind != ""}
 	var rows []db.LogisticsSite
@@ -65,11 +71,11 @@ func (r *LogisticsSitesRepository) ListVisible(ctx context.Context, principal en
 	} else {
 		rows, err = q.ListClientLogisticsSites(ctx, db.ListClientLogisticsSitesParams{
 			AfterCode: filter.AfterCode, Kind: kind, IncludeInactive: filter.IncludeInactive, PageSize: filter.Limit,
-			ClientID: pgUUID(principal.ID),
+			ClientID: pgtype.UUID{Bytes: principal.ID, Valid: true},
 		})
 	}
 	if err != nil {
-		return nil, TranslateError(err)
+		return nil, database.TranslateError(err)
 	}
 	sites := make([]entity.LogisticsSite, 0, len(rows))
 	for _, row := range rows {
@@ -78,25 +84,29 @@ func (r *LogisticsSitesRepository) ListVisible(ctx context.Context, principal en
 	return sites, nil
 }
 
-// Insert runs in the caller's transaction. An insert skipped by either unique constraint
-// checks the immutable code in a fresh statement, so a duplicate code takes precedence.
-func (r *LogisticsSitesRepository) Insert(ctx context.Context, in entity.NewLogisticsSite, actor uuid.UUID) (entity.LogisticsSite, error) {
-	q := r.queries(ctx)
+// Insert requires a READ COMMITTED transaction. After a skipped insert, the conflict
+// probe needs a fresh snapshot to see a concurrently committed code.
+func (r *PostgresLogisticsSites) Insert(ctx context.Context, in entity.NewLogisticsSite, actor uuid.UUID) (entity.LogisticsSite, error) {
+	tx, ok := database.QuerierFrom(ctx, r.pool).(pgx.Tx)
+	if !ok {
+		return entity.LogisticsSite{}, errors.New("database: inserting a site requires a transaction")
+	}
+	q := db.New(tx)
 	params := db.InsertLogisticsSiteParams{
 		Code: in.Code, Name: in.Name, Kind: db.LogisticsSiteKind(in.Kind),
-		Latitude: in.Latitude, Longitude: in.Longitude, ActorID: pgUUID(actor),
+		Latitude: in.Latitude, Longitude: in.Longitude, ActorID: pgtype.UUID{Bytes: actor, Valid: true},
 	}
 	if in.Unlocode != nil {
 		params.Unlocode = pgtype.Text{String: *in.Unlocode, Valid: true}
 	}
 	if in.OwnerClientID != nil {
-		params.OwnerClientID = pgUUID(*in.OwnerClientID)
+		params.OwnerClientID = pgtype.UUID{Bytes: *in.OwnerClientID, Valid: true}
 	}
 	row, err := q.InsertLogisticsSite(ctx, params)
 	if errors.Is(err, pgx.ErrNoRows) {
 		exists, err := q.LogisticsSiteCodeExists(ctx, in.Code)
 		if err != nil {
-			return entity.LogisticsSite{}, TranslateError(err)
+			return entity.LogisticsSite{}, database.TranslateError(err)
 		}
 		if exists {
 			return entity.LogisticsSite{}, ErrLogisticsSiteCodeTaken
@@ -107,29 +117,33 @@ func (r *LogisticsSitesRepository) Insert(ctx context.Context, in entity.NewLogi
 }
 
 // Lock acquires the row lock in the caller's write transaction.
-func (r *LogisticsSitesRepository) Lock(ctx context.Context, code string) (entity.LogisticsSite, error) {
-	row, err := r.queries(ctx).LockLogisticsSite(ctx, code)
+func (r *PostgresLogisticsSites) Lock(ctx context.Context, code string) (entity.LogisticsSite, error) {
+	tx, ok := database.QuerierFrom(ctx, r.pool).(pgx.Tx)
+	if !ok {
+		return entity.LogisticsSite{}, errors.New("database: locking a site requires a transaction")
+	}
+	row, err := db.New(tx).LockLogisticsSite(ctx, code)
 	return logisticsSiteResult(row, err)
 }
 
-func (r *LogisticsSitesRepository) Update(ctx context.Context, site entity.LogisticsSite, actor uuid.UUID) (entity.LogisticsSite, error) {
+func (r *PostgresLogisticsSites) Update(ctx context.Context, site entity.LogisticsSite, actor uuid.UUID) (entity.LogisticsSite, error) {
 	row, err := r.queries(ctx).UpdateLogisticsSite(ctx, db.UpdateLogisticsSiteParams{
-		Code: site.Code, ExpectedVersion: site.Version, ActorID: pgUUID(actor),
+		Code: site.Code, ExpectedVersion: site.Version, ActorID: pgtype.UUID{Bytes: actor, Valid: true},
 		Name: site.Name, Kind: db.LogisticsSiteKind(site.Kind), Latitude: site.Latitude, Longitude: site.Longitude,
 	})
 	return logisticsSiteWriteResult(row, err)
 }
 
-func (r *LogisticsSitesRepository) SetActive(ctx context.Context, code string, version int32, active bool, actor uuid.UUID) (entity.LogisticsSite, error) {
+func (r *PostgresLogisticsSites) SetActive(ctx context.Context, code string, version int32, active bool, actor uuid.UUID) (entity.LogisticsSite, error) {
 	row, err := r.queries(ctx).SetLogisticsSiteActive(ctx, db.SetLogisticsSiteActiveParams{
-		Code: code, ExpectedVersion: version, Active: active, ActorID: pgUUID(actor),
+		Code: code, ExpectedVersion: version, Active: active, ActorID: pgtype.UUID{Bytes: actor, Valid: true},
 	})
 	return logisticsSiteWriteResult(row, err)
 }
 
 func logisticsSiteWriteResult(row db.LogisticsSite, err error) (entity.LogisticsSite, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
-		return entity.LogisticsSite{}, ErrVersionMismatch
+		return entity.LogisticsSite{}, database.ErrVersionMismatch
 	}
 	return logisticsSiteResult(row, err)
 }
@@ -141,13 +155,8 @@ func logisticsSiteResult(row db.LogisticsSite, err error) (entity.LogisticsSite,
 	return logisticsSiteFromRow(row), nil
 }
 
-var logisticsSiteConstraintErrors = map[string]error{
-	"logistics_sites_active_name_key":      ErrLogisticsSiteNameTaken,
-	"logistics_sites_owner_client_id_fkey": ErrLogisticsSiteOwnerNotFound,
-}
-
 func translateLogisticsSiteError(err error) error {
-	err = TranslateError(err)
+	err = database.TranslateError(err)
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
 		if kind := logisticsSiteConstraintErrors[pgErr.ConstraintName]; kind != nil {
@@ -162,14 +171,19 @@ func logisticsSiteFromRow(row db.LogisticsSite) entity.LogisticsSite {
 	if row.Unlocode.Valid {
 		unlocode = &row.Unlocode.String
 	}
-	return entity.LogisticsSite{
+	site := entity.LogisticsSite{
 		Code: row.Code, Unlocode: unlocode, Name: row.Name, Kind: entity.LogisticsSiteKind(row.Kind),
 		Latitude: row.Latitude, Longitude: row.Longitude, Version: row.Version,
 		OwnerClientID: optionalLogisticsSiteUUID(row.OwnerClientID),
 		CreatedAt:     row.CreatedAt.Time.UTC(), UpdatedAt: row.UpdatedAt.Time.UTC(),
 		CreatedBy: uuid.UUID(row.CreatedBy.Bytes), UpdatedBy: uuid.UUID(row.UpdatedBy.Bytes),
-		DeactivatedAt: optionalTime(row.DeactivatedAt), DeactivatedBy: optionalLogisticsSiteUUID(row.DeactivatedBy),
+		DeactivatedBy: optionalLogisticsSiteUUID(row.DeactivatedBy),
 	}
+	if row.DeactivatedAt.Valid {
+		at := row.DeactivatedAt.Time.UTC()
+		site.DeactivatedAt = &at
+	}
+	return site
 }
 
 func optionalLogisticsSiteUUID(id pgtype.UUID) *uuid.UUID {

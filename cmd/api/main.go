@@ -16,6 +16,7 @@ import (
 	"github.com/mayckol/gofloat/internal/infra/database"
 	"github.com/mayckol/gofloat/internal/infra/lifecycle"
 	"github.com/mayckol/gofloat/internal/infra/logger"
+	"github.com/mayckol/gofloat/internal/infra/repository"
 	"github.com/mayckol/gofloat/internal/infra/telemetry"
 	"github.com/mayckol/gofloat/internal/infra/webserver"
 	"github.com/mayckol/gofloat/internal/infra/webserver/middleware"
@@ -88,7 +89,7 @@ func runAPI() {
 	readiness := &webserver.Readiness{}
 	readiness.Register("postgres", database.PingCheck(pool))
 	readiness.Register("auth_keys", keys.ReadyCheck)
-	sites := service.NewLogisticsSites(database.NewLogisticsSitesRepository(pool), database.NewTxManager(pool), keys, time.Now)
+	sites := service.NewLogisticsSites(repository.NewLogisticsSitesRepository(pool), database.NewTxManager(pool), keys, time.Now)
 	lc.AddServer(webserver.New(webserver.Options{
 		Listener:       listener,
 		Readiness:      readiness,

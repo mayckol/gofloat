@@ -44,7 +44,7 @@ func (m *PostgresTxManager) WithTx(ctx context.Context, fn func(ctx context.Cont
 	if _, inTx := ctx.Value(txKey{}).(pgx.Tx); inTx {
 		return fn(ctx)
 	}
-	tx, err := m.pool.Begin(ctx)
+	tx, err := m.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return fmt.Errorf("database: begin: %w", err)
 	}

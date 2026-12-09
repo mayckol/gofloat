@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"encoding"
 	"encoding/json"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -19,68 +18,49 @@ import (
 	"github.com/mayckol/gofloat/pkg/apperr"
 )
 
-// RequestBody is a request type that Decode fills and checks. Schema declares the Zog rules for its fields.
-// Tag every field with the same name for both packages, `json:"capacity_tonnes" zog:"capacity_tonnes"`,
-// so that the field of an error is the name the client sent and never the Go field name.
-type RequestBody interface {
-	Schema() *z.StructSchema
-}
-
 var (
 	errSecondValue    = errors.New("the body holds more than one JSON value")
 	errExpectedObject = errors.New("the body must begin with a JSON object")
 )
 
-// Decode reads the JSON body of r into dst, then checks dst against its schema.
+// Decode reads the JSON body of r into dst.
 // Malformed JSON, an empty body, a second value, an unknown field and a wrong top-level type give a 400.
-// A body over the limit gives a 413. A field of the wrong JSON type or a broken schema rule gives a 422
-// with one {field, message} per invalid field, and no message holds the rejected value.
+// A body over the limit gives a 413. A field of the wrong JSON type gives a 422.
 // A body read cut by the read deadline is returned as is, for Handle to answer 503.
-// Only the first problem of the decoder is reported, and the schema is not run on a body that failed to decode.
-func Decode(r *http.Request, dst RequestBody) error {
-	return decode(r.Body, dst, false)
-}
-
-// DecodeObject applies Decode's body and field rules and requires a top-level JSON object.
-// A literal null body or a field whose name does not match exactly gives a 400 before field validation.
-func DecodeObject(r *http.Request, dst RequestBody) error {
-	return decode(r.Body, dst, true)
-}
-
-func decode(body io.Reader, dst RequestBody, requireObject bool) error {
-	if err := readJSON(body, dst, requireObject); err != nil {
-		return decodeError(err)
-	}
-	return validate(dst)
-}
-
-func readJSON(body io.Reader, dst any, requireObject bool) error {
-	dec := json.NewDecoder(body)
-	if requireObject {
-		return readJSONObject(dec, dst)
-	}
+func Decode(r *http.Request, dst any) error {
+	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
-		return err
-	}
-	return readJSONEnd(dec)
-}
-
-func readJSONObject(dec *json.Decoder, dst any) error {
-	// Read the complete first value through the capped body before checking its type.
-	var value json.RawMessage
-	if err := dec.Decode(&value); err != nil {
-		return err
+		return decodeError(err)
 	}
 	if err := readJSONEnd(dec); err != nil {
-		return err
+		return decodeError(err)
 	}
-	if value[0] != '{' {
-		return errExpectedObject
-	}
+	return nil
+}
 
-	// Keep the existing field decoding and error semantics while matching names exactly.
-	return jsonv2.Unmarshal(value, dst, json.DefaultOptionsV1(), jsonv2.MatchCaseInsensitiveNames(false), jsonv2.RejectUnknownMembers(true))
+// DecodeObject reads exactly one object with the given JSON field names.
+// Numbers retain their original precision for field validation.
+func DecodeObject(r *http.Request, allowedFields ...string) (map[string]any, error) {
+	dec := json.NewDecoder(r.Body)
+	dec.UseNumber()
+	var value any
+	if err := dec.Decode(&value); err != nil {
+		return nil, decodeError(err)
+	}
+	if err := readJSONEnd(dec); err != nil {
+		return nil, decodeError(err)
+	}
+	object, ok := value.(map[string]any)
+	if !ok {
+		return nil, malformed(errExpectedObject, "The request body must be an object.")
+	}
+	for field := range object {
+		if !slices.Contains(allowedFields, field) {
+			return nil, malformed(nil, fmt.Sprintf("Unknown field %q.", field))
+		}
+	}
+	return object, nil
 }
 
 func readJSONEnd(dec *json.Decoder) error {
@@ -105,8 +85,6 @@ func decodeError(err error) error {
 		return fmt.Errorf("read request body: %w", err)
 	case errors.As(err, &wrongType):
 		return wrongTypeError(wrongType)
-	case errors.Is(err, errExpectedObject):
-		return malformed(err, "The request body must be an object.")
 	}
 	return malformed(err, malformedDetail(err))
 }
@@ -131,7 +109,7 @@ func wrongTypeError(e *json.UnmarshalTypeError) error {
 	if e.Field == "" {
 		return malformed(e, "The request body "+message+".")
 	}
-	return validationError(apperr.FieldError{Field: e.Field, Message: message})
+	return invalidBodyFields(apperr.FieldError{Field: e.Field, Message: message})
 }
 
 var textUnmarshaler = reflect.TypeFor[encoding.TextUnmarshaler]()
@@ -166,8 +144,8 @@ func expectedType(t reflect.Type) string {
 	return cmp.Or(expectedTypes[t.Kind()], "has the wrong type")
 }
 
-func validate(dst RequestBody) error {
-	issues := dst.Schema().Validate(dst)
+// ValidationError turns schema issues into the API's field-validation problem.
+func ValidationError(issues z.ZogIssueList) error {
 	if len(issues) == 0 {
 		return nil
 	}
@@ -177,9 +155,9 @@ func validate(dst RequestBody) error {
 	}
 	// Zog walks its shape in map order, so the same body would list its fields in a different order each time.
 	slices.SortFunc(fields, func(a, b apperr.FieldError) int { return strings.Compare(a.Field, b.Field) })
-	return validationError(fields...)
+	return invalidBodyFields(fields...)
 }
 
-func validationError(fields ...apperr.FieldError) error {
+func invalidBodyFields(fields ...apperr.FieldError) error {
 	return &apperr.Error{Kind: apperr.ErrValidation, Code: "validation.failed", Detail: "The request body has invalid fields.", Fields: fields}
 }

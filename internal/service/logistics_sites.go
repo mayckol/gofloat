@@ -1,43 +1,35 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/mayckol/gofloat/internal/entity"
 	"github.com/mayckol/gofloat/internal/infra/database"
+	"github.com/mayckol/gofloat/internal/infra/repository"
 	"github.com/mayckol/gofloat/pkg/apperr"
 )
 
-type LogisticsSitesRepository interface {
-	GetVisible(context.Context, entity.Principal, string, bool) (entity.LogisticsSite, error)
-	LockVisible(context.Context, entity.Principal, string) (entity.LogisticsSite, error)
-	ListVisible(context.Context, entity.Principal, entity.LogisticsSiteFilter) ([]entity.LogisticsSite, error)
-	Insert(context.Context, entity.NewLogisticsSite, uuid.UUID) (entity.LogisticsSite, error)
-	Lock(context.Context, string) (entity.LogisticsSite, error)
-	Update(context.Context, entity.LogisticsSite, uuid.UUID) (entity.LogisticsSite, error)
-	SetActive(context.Context, string, int32, bool, uuid.UUID) (entity.LogisticsSite, error)
-}
-
 type LogisticsSites struct {
-	repo LogisticsSitesRepository
+	repo repository.LogisticsSitesRepository
 	tx   database.TxManager
 	keys entity.KeyStore
 	now  func() time.Time
 }
 
-func NewLogisticsSites(repo LogisticsSitesRepository, tx database.TxManager, keys entity.KeyStore, now func() time.Time) *LogisticsSites {
+func NewLogisticsSites(repo repository.LogisticsSitesRepository, tx database.TxManager, keys entity.KeyStore, now func() time.Time) *LogisticsSites {
 	return &LogisticsSites{repo: repo, tx: tx, keys: keys, now: now}
 }
+
+const MaxLogisticsSitePageSize = 100
 
 type LogisticsSiteListOptions struct {
 	Kind            entity.LogisticsSiteKind
 	IncludeInactive bool
-	Cursor          string
+	AfterCode       string
 	Limit           int // zero selects the default
 }
 
@@ -47,13 +39,7 @@ type LogisticsSitePage struct {
 }
 
 func (s *LogisticsSites) List(ctx context.Context, principal entity.Principal, opts LogisticsSiteListOptions) (LogisticsSitePage, error) {
-	if !principal.Role.Has(entity.PermLogisticsSitesRead) {
-		return LogisticsSitePage{}, apperr.ErrForbidden
-	}
-	filter, err := opts.filter()
-	if err != nil {
-		return LogisticsSitePage{}, err
-	}
+	filter := opts.filter()
 	sites, err := s.repo.ListVisible(ctx, principal, filter)
 	if err != nil {
 		return LogisticsSitePage{}, err
@@ -68,43 +54,16 @@ func (s *LogisticsSites) List(ctx context.Context, principal entity.Principal, o
 	return page, nil
 }
 
-func (opts LogisticsSiteListOptions) filter() (entity.LogisticsSiteFilter, error) {
-	limit := opts.Limit
-	if limit == 0 {
-		limit = 20
-	}
-	var fields []apperr.FieldError
-	if limit < 1 || limit > 100 {
-		fields = append(fields, apperr.FieldError{Field: "limit", Message: "must be between 1 and 100"})
-	}
-	if opts.Kind != "" && !opts.Kind.Valid() {
-		fields = append(fields, apperr.FieldError{Field: "kind", Message: "must be seaport, airport, terminal, warehouse or depot"})
-	}
-	afterCode, valid := logisticsSiteCursor(opts.Cursor)
-	if !valid {
-		fields = append(fields, apperr.FieldError{Field: "cursor", Message: "must be a valid catalog cursor"})
-	}
-	if len(fields) != 0 {
-		return entity.LogisticsSiteFilter{}, &apperr.Error{Kind: apperr.ErrValidation, Code: "validation.failed", Detail: "One or more fields are invalid.", Fields: fields}
-	}
+func (opts LogisticsSiteListOptions) filter() entity.LogisticsSiteFilter {
+	limit := cmp.Or(opts.Limit, 20)
+	// Bound the fetch for service callers as well. HTTP rejects out-of-range values at the handler.
+	limit = min(max(limit, 1), MaxLogisticsSitePageSize)
 	return entity.LogisticsSiteFilter{
-		Kind: opts.Kind, IncludeInactive: opts.IncludeInactive, AfterCode: afterCode, Limit: int32(limit + 1),
-	}, nil
-}
-
-func logisticsSiteCursor(cursor string) (string, bool) {
-	if cursor == "" {
-		return "", true
+		Kind: opts.Kind, IncludeInactive: opts.IncludeInactive, AfterCode: opts.AfterCode, Limit: int32(limit + 1),
 	}
-	code, err := base64.RawURLEncoding.DecodeString(cursor)
-	return string(code), err == nil && entity.ValidLogisticsSiteCode(string(code)) &&
-		base64.RawURLEncoding.EncodeToString(code) == cursor
 }
 
 func (s *LogisticsSites) Get(ctx context.Context, principal entity.Principal, code string, includeInactive bool) (entity.LogisticsSite, error) {
-	if !principal.Role.Has(entity.PermLogisticsSitesRead) {
-		return entity.LogisticsSite{}, apperr.ErrForbidden
-	}
 	site, err := s.repo.GetVisible(ctx, principal, code, includeInactive)
 	return site, catalogError(err)
 }
@@ -149,12 +108,6 @@ func (s *LogisticsSites) lookupActive(ctx context.Context, principal entity.Prin
 }
 
 func (s *LogisticsSites) Create(ctx context.Context, principal entity.Principal, in entity.NewLogisticsSite) (entity.LogisticsSite, error) {
-	if !principal.Role.Has(entity.PermLogisticsSitesWrite) {
-		return entity.LogisticsSite{}, apperr.ErrForbidden
-	}
-	if err := in.Validate(); err != nil {
-		return entity.LogisticsSite{}, err
-	}
 	if in.OwnerClientID == nil && in.Unlocode == nil {
 		in.Unlocode = &in.Code
 	}
@@ -177,12 +130,6 @@ func (s *LogisticsSites) Create(ctx context.Context, principal entity.Principal,
 }
 
 func (s *LogisticsSites) Patch(ctx context.Context, principal entity.Principal, code string, version int32, patch entity.LogisticsSitePatch) (entity.LogisticsSite, error) {
-	if !principal.Role.Has(entity.PermLogisticsSitesWrite) {
-		return entity.LogisticsSite{}, apperr.ErrForbidden
-	}
-	if err := patch.Validate(); err != nil {
-		return entity.LogisticsSite{}, err
-	}
 	return s.change(ctx, principal, code, version, func(ctx context.Context, current entity.LogisticsSite) (entity.LogisticsSite, error) {
 		next := current
 		next.Name = valueOr(patch.Name, current.Name)
@@ -205,9 +152,6 @@ func (s *LogisticsSites) Reactivate(ctx context.Context, principal entity.Princi
 }
 
 func (s *LogisticsSites) setActive(ctx context.Context, principal entity.Principal, code string, version int32, active bool) (entity.LogisticsSite, error) {
-	if !principal.Role.Has(entity.PermLogisticsSitesWrite) {
-		return entity.LogisticsSite{}, apperr.ErrForbidden
-	}
 	return s.change(ctx, principal, code, version, func(ctx context.Context, current entity.LogisticsSite) (entity.LogisticsSite, error) {
 		if (current.DeactivatedAt == nil) == active {
 			return current, nil
@@ -217,6 +161,9 @@ func (s *LogisticsSites) setActive(ctx context.Context, principal entity.Princip
 }
 
 func (s *LogisticsSites) change(ctx context.Context, principal entity.Principal, code string, version int32, apply func(context.Context, entity.LogisticsSite) (entity.LogisticsSite, error)) (entity.LogisticsSite, error) {
+	if err := s.authorizeWrite(principal); err != nil {
+		return entity.LogisticsSite{}, err
+	}
 	var result entity.LogisticsSite
 	err := s.tx.WithTx(ctx, func(ctx context.Context) error {
 		current, err := s.repo.Lock(ctx, code)
@@ -246,12 +193,19 @@ func (s *LogisticsSites) credentialExpired(principal entity.Principal) bool {
 }
 
 func (s *LogisticsSites) authorizeWrite(principal entity.Principal) error {
+	if !principal.Role.Has(entity.PermLogisticsSitesWrite) {
+		return apperr.ErrForbidden
+	}
 	if s.credentialExpired(principal) {
 		return apperr.ErrUnauthenticated
 	}
 	if principal.CredentialID == "" {
 		return nil
 	}
+	return s.authorizeWriteCredential(principal)
+}
+
+func (s *LogisticsSites) authorizeWriteCredential(principal entity.Principal) error {
 	if s.keys == nil {
 		return apperr.ErrUnauthenticated
 	}
@@ -281,11 +235,11 @@ func catalogError(err error) error {
 		return &apperr.Error{Kind: apperr.ErrNotFound, Code: "logistics_site.not_found", Detail: "Logistics site not found."}
 	case errors.Is(err, database.ErrVersionMismatch):
 		return apperr.ErrPreconditionFailed
-	case errors.Is(err, database.ErrLogisticsSiteCodeTaken):
+	case errors.Is(err, repository.ErrLogisticsSiteCodeTaken):
 		return &apperr.Error{Kind: apperr.ErrConflict, Code: "logistics_site.code_taken", Detail: "A logistics site already uses this code."}
-	case errors.Is(err, database.ErrLogisticsSiteNameTaken):
+	case errors.Is(err, repository.ErrLogisticsSiteNameTaken):
 		return &apperr.Error{Kind: apperr.ErrConflict, Code: "logistics_site.name_taken", Detail: "An active logistics site already uses this name."}
-	case errors.Is(err, database.ErrLogisticsSiteOwnerNotFound):
+	case errors.Is(err, repository.ErrLogisticsSiteOwnerNotFound):
 		return &apperr.Error{Kind: apperr.ErrValidation, Code: "logistics_site.owner_not_found", Detail: "The owner client was not found."}
 	default:
 		return err

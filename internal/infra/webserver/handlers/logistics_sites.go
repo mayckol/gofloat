@@ -2,14 +2,21 @@ package handlers
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	z "github.com/Oudwins/zog"
+	"github.com/Oudwins/zog/conf"
+	"github.com/Oudwins/zog/zconst"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
@@ -45,53 +52,93 @@ type logisticsSitePageResponse struct {
 	NextCursor *string                 `json:"next_cursor"`
 }
 
-// Keep the raw editable fields so omitted PATCH fields, nulls and numeric precision survive decoding.
-type logisticsSiteFields struct {
-	Name      json.RawMessage `json:"name"`
-	Kind      json.RawMessage `json:"kind"`
-	Latitude  json.RawMessage `json:"latitude"`
-	Longitude json.RawMessage `json:"longitude"`
-}
-
-// Field conversion checks presence and JSON types. The service validates domain values.
-func (logisticsSiteFields) Schema() *z.StructSchema {
-	return z.Struct(z.Shape{})
-}
-
 type createLogisticsSiteBody struct {
-	logisticsSiteFields
-	Code          json.RawMessage `json:"code"`
-	Unlocode      *string         `json:"unlocode"`
-	OwnerClientID *string         `json:"owner_client_id"`
+	Code          string
+	Name          string
+	Kind          entity.LogisticsSiteKind
+	Latitude      float64
+	Longitude     float64
+	Unlocode      *string
+	OwnerClientID *string `zog:"owner_client_id"`
 }
 
-func (b logisticsSiteFields) patch(required bool, fields *[]apperr.FieldError) entity.LogisticsSitePatch {
-	return entity.LogisticsSitePatch{
-		Name:      logisticsSiteField[string](b.Name, "name", "a string", required, fields),
-		Kind:      logisticsSiteField[entity.LogisticsSiteKind](b.Kind, "kind", "a string", required, fields),
-		Latitude:  logisticsSiteCoordinate(b.Latitude, "latitude", required, fields),
-		Longitude: logisticsSiteCoordinate(b.Longitude, "longitude", required, fields),
-	}
+var (
+	unlocodePattern   = regexp.MustCompile(`^[A-Z]{2}[A-Z2-9]{3}$`)
+	logisticsSiteName = logisticsSiteJSONString(z.String().TestFunc(func(name *string, _ z.Ctx) bool {
+		return validLogisticsSiteName(*name)
+	}, z.Message("must be nonblank text of at most 200 characters")))
+	logisticsSiteKind = logisticsSiteJSONString(z.StringLike[entity.LogisticsSiteKind]().TestFunc(
+		func(kind *entity.LogisticsSiteKind, _ z.Ctx) bool { return kind.Valid() },
+		z.Message(entity.LogisticsSiteKindMessage),
+	))
+	logisticsSiteLatitude  = logisticsSiteCoordinateSchema(90)
+	logisticsSiteLongitude = logisticsSiteCoordinateSchema(180)
+
+	createLogisticsSiteSchema = z.Struct(z.Shape{
+		"code": logisticsSiteJSONString(z.String().TestFunc(func(code *string, _ z.Ctx) bool {
+			return entity.ValidLogisticsSiteCode(*code)
+		}, z.Message("must be 3 to 16 uppercase letters, digits or hyphens and begin with a letter or digit"))),
+		"name":      logisticsSiteName,
+		"kind":      logisticsSiteKind,
+		"latitude":  logisticsSiteLatitude,
+		"longitude": logisticsSiteLongitude,
+		"unlocode":  z.Ptr(logisticsSiteJSONString(z.String().Match(unlocodePattern, z.Message("must be a valid UN/LOCODE")))),
+		"OwnerClientID": z.Ptr(logisticsSiteJSONString(z.String().TestFunc(func(value *string, _ z.Ctx) bool {
+			_, err := uuid.Parse(*value)
+			return err == nil
+		}, z.Message("must be a UUID")))),
+	}).TestFunc(func(value any, _ z.Ctx) bool {
+		body := value.(*createLogisticsSiteBody)
+		return body.OwnerClientID != nil || !entity.ValidLogisticsSiteCode(body.Code) || unlocodePattern.MatchString(body.Code)
+	}, z.IssuePath([]string{"code"}), z.Message("must be a valid UN/LOCODE for a public site")).
+		TestFunc(func(value any, _ z.Ctx) bool {
+			body := value.(*createLogisticsSiteBody)
+			if body.OwnerClientID != nil || body.Unlocode == nil || body.Code == "" {
+				return true
+			}
+			return !unlocodePattern.MatchString(*body.Unlocode) || *body.Unlocode == body.Code
+		}, z.IssuePath([]string{"unlocode"}), z.Message("must match the code for a public site"))
+	patchLogisticsSiteSchema = z.Struct(z.Shape{
+		"name":      z.Ptr(logisticsSiteName),
+		"kind":      z.Ptr(logisticsSiteKind),
+		"latitude":  z.Ptr(logisticsSiteLatitude),
+		"longitude": z.Ptr(logisticsSiteLongitude),
+	})
+	logisticsSiteBodyIssues = z.WithIssueFormatter(func(issue *z.ZogIssue, ctx z.Ctx) {
+		if issue.Dtype == zconst.TypeString && issue.Code == zconst.IssueCodeCoerce {
+			issue.SetMessage("must be a string")
+			return
+		}
+		conf.IssueFormatter(issue, ctx)
+	})
+)
+
+func logisticsSiteCoordinateSchema(max float64) z.ZogSchema {
+	return z.Preprocess(parseLogisticsSiteCoordinate, z.Float64().TestFunc(func(coordinate *float64, _ z.Ctx) bool {
+		return math.Abs(*coordinate) <= max
+	}, z.Message(fmt.Sprintf("must be between %g and %g with at most six decimal places", -max, max))))
 }
 
-func logisticsSiteField[T any](raw json.RawMessage, name, jsonType string, required bool, fields *[]apperr.FieldError) *T {
-	if len(raw) == 0 && !required {
-		return nil
-	}
-	var value *T
-	if err := json.Unmarshal(raw, &value); err != nil || value == nil {
-		*fields = append(*fields, apperr.FieldError{Field: name, Message: "must be " + jsonType})
-		return nil
-	}
-	return value
+func logisticsSiteJSONString(schema z.ZogSchema) z.ZogSchema {
+	// Zog's typed preprocessor enforces the JSON type before the string schema can coerce it.
+	return z.Preprocess(func(value string, _ z.Ctx) (string, error) {
+		return value, nil
+	}, schema)
 }
 
-func logisticsSiteCoordinate(raw json.RawMessage, name string, required bool, fields *[]apperr.FieldError) *float64 {
-	value := logisticsSiteField[float64](raw, name, "a number", required, fields)
-	if value != nil && !hasCoordinatePrecision(string(raw)) {
-		*fields = append(*fields, apperr.FieldError{Field: name, Message: "must have at most six decimal places"})
+func parseLogisticsSiteCoordinate(value any, ctx z.Ctx) (float64, error) {
+	number, ok := value.(json.Number)
+	if !ok {
+		return 0, ctx.Issue().SetMessage("must be a number")
 	}
-	return value
+	if !hasCoordinatePrecision(number.String()) {
+		return 0, ctx.Issue().SetMessage("must have at most six decimal places")
+	}
+	coordinate, err := number.Float64()
+	if err != nil {
+		return 0, ctx.Issue().SetMessage("must be a finite number")
+	}
+	return coordinate, nil
 }
 
 // Count decimal places before float64 conversion can round off nonzero digits.
@@ -115,26 +162,20 @@ func hasCoordinatePrecision(number string) bool {
 	return int64(decimalPlaces)-shift <= 6
 }
 
-func (b createLogisticsSiteBody) site() (entity.NewLogisticsSite, error) {
-	var fields []apperr.FieldError
-	patch := b.patch(true, &fields)
-	code := logisticsSiteField[string](b.Code, "code", "a string", true, &fields)
+func (b createLogisticsSiteBody) site() entity.NewLogisticsSite {
 	var owner *uuid.UUID
 	if b.OwnerClientID != nil {
-		id, err := uuid.Parse(*b.OwnerClientID)
-		if err != nil {
-			fields = append(fields, apperr.FieldError{Field: "owner_client_id", Message: "must be a UUID"})
-		} else {
-			owner = &id
-		}
-	}
-	if len(fields) != 0 {
-		return entity.NewLogisticsSite{}, validationError(fields...)
+		id := uuid.MustParse(*b.OwnerClientID)
+		owner = &id
 	}
 	return entity.NewLogisticsSite{
-		Code: *code, Unlocode: b.Unlocode, Name: *patch.Name, Kind: *patch.Kind,
-		Latitude: *patch.Latitude, Longitude: *patch.Longitude, OwnerClientID: owner,
-	}, nil
+		Code: b.Code, Unlocode: b.Unlocode, Name: b.Name, Kind: b.Kind,
+		Latitude: b.Latitude, Longitude: b.Longitude, OwnerClientID: owner,
+	}
+}
+
+func validLogisticsSiteName(name string) bool {
+	return utf8.RuneCountInString(name) <= 200 && strings.TrimSpace(name) != "" && !strings.ContainsRune(name, 0)
 }
 
 func (h LogisticsSites) List(w http.ResponseWriter, r *http.Request) error {
@@ -203,16 +244,49 @@ func logisticsSiteListOptions(query url.Values) (service.LogisticsSiteListOption
 			return service.LogisticsSiteListOptions{}, invalidLogisticsSiteQuery(name, "must have a single nonempty value")
 		}
 	}
-	opts := service.LogisticsSiteListOptions{
-		Kind: entity.LogisticsSiteKind(query.Get("kind")), IncludeInactive: inactive, Cursor: query.Get("cursor"),
-	}
-	if limit := query.Get("limit"); limit != "" {
-		opts.Limit, err = strconv.Atoi(limit)
-		if err != nil || opts.Limit == 0 {
-			return service.LogisticsSiteListOptions{}, invalidLogisticsSiteQuery("limit", "must be an integer between 1 and 100")
+	return logisticsSiteListFilters(query, inactive)
+}
+
+func logisticsSiteListFilters(query url.Values, includeInactive bool) (service.LogisticsSiteListOptions, error) {
+	var limit int
+	if value := query.Get("limit"); value != "" {
+		var err error
+		limit, err = strconv.Atoi(value)
+		if err != nil || limit == 0 {
+			message := fmt.Sprintf("must be an integer between 1 and %d", service.MaxLogisticsSitePageSize)
+			return service.LogisticsSiteListOptions{}, invalidLogisticsSiteQuery("limit", message)
 		}
 	}
-	return opts, nil
+	var fields []apperr.FieldError
+	if limit < 0 || limit > service.MaxLogisticsSitePageSize {
+		message := fmt.Sprintf("must be between 1 and %d", service.MaxLogisticsSitePageSize)
+		fields = append(fields, apperr.FieldError{Field: "limit", Message: message})
+	}
+	kind := entity.LogisticsSiteKind(query.Get("kind"))
+	if kind != "" && !kind.Valid() {
+		fields = append(fields, apperr.FieldError{Field: "kind", Message: entity.LogisticsSiteKindMessage})
+	}
+	afterCode, valid := logisticsSiteCursor(query.Get("cursor"))
+	if !valid {
+		fields = append(fields, apperr.FieldError{Field: "cursor", Message: "must be a valid catalog cursor"})
+	}
+	if len(fields) != 0 {
+		return service.LogisticsSiteListOptions{}, &apperr.Error{
+			Kind: apperr.ErrValidation, Code: "validation.failed", Detail: "One or more fields are invalid.", Fields: fields,
+		}
+	}
+	return service.LogisticsSiteListOptions{
+		Kind: kind, IncludeInactive: includeInactive, AfterCode: afterCode, Limit: limit,
+	}, nil
+}
+
+func logisticsSiteCursor(cursor string) (string, bool) {
+	if cursor == "" {
+		return "", true
+	}
+	code, err := base64.RawURLEncoding.DecodeString(cursor)
+	return string(code), err == nil && entity.ValidLogisticsSiteCode(string(code)) &&
+		base64.RawURLEncoding.EncodeToString(code) == cursor
 }
 
 func invalidLogisticsSiteQuery(field, message string) error {
@@ -223,16 +297,16 @@ func invalidLogisticsSiteQuery(field, message string) error {
 }
 
 func (h LogisticsSites) Create(w http.ResponseWriter, r *http.Request) error {
-	var body createLogisticsSiteBody
-	if err := DecodeObject(r, &body); err != nil {
-		return err
-	}
-	input, err := body.site()
+	fields, err := DecodeObject(r, "code", "name", "kind", "latitude", "longitude", "unlocode", "owner_client_id")
 	if err != nil {
 		return err
 	}
+	var body createLogisticsSiteBody
+	if err := ValidationError(createLogisticsSiteSchema.Parse(fields, &body, logisticsSiteBodyIssues)); err != nil {
+		return err
+	}
 	principal, _ := entity.PrincipalFrom(r.Context())
-	site, err := h.Service.Create(r.Context(), principal, input)
+	site, err := h.Service.Create(r.Context(), principal, body.site())
 	if err != nil {
 		return err
 	}
@@ -242,14 +316,20 @@ func (h LogisticsSites) Create(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h LogisticsSites) Patch(w http.ResponseWriter, r *http.Request) error {
-	var body logisticsSiteFields
-	if err := DecodeObject(r, &body); err != nil {
+	fields, err := DecodeObject(r, "name", "kind", "latitude", "longitude")
+	if err != nil {
 		return err
 	}
-	var fields []apperr.FieldError
-	patch := body.patch(false, &fields)
-	if len(fields) != 0 {
-		return validationError(fields...)
+	// Zog's optional pointers treat nil as absent. Keep explicit JSON nulls present
+	// so the field schema rejects them, while omitted fields leave the patch untouched.
+	for name, value := range fields {
+		if value == nil {
+			fields[name] = struct{}{}
+		}
+	}
+	var patch entity.LogisticsSitePatch
+	if err := ValidationError(patchLogisticsSiteSchema.Parse(fields, &patch, logisticsSiteBodyIssues)); err != nil {
+		return err
 	}
 	version, err := logisticsSiteVersion(r)
 	if err != nil {

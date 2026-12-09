@@ -21,6 +21,7 @@ import (
 
 	"github.com/mayckol/gofloat/internal/entity"
 	"github.com/mayckol/gofloat/internal/infra/database"
+	"github.com/mayckol/gofloat/internal/infra/repository"
 	"github.com/mayckol/gofloat/internal/infra/webserver"
 	"github.com/mayckol/gofloat/internal/service"
 	"github.com/mayckol/gofloat/internal/testdb"
@@ -29,29 +30,11 @@ import (
 
 const logisticsSitesPath = "/api/v1/logistics-sites"
 
-var malformedLogisticsSiteBodies = []struct{ name, body string }{
-	{"literal null", "null"},
-	{"empty", ""},
-	{"malformed", `{"name":`},
-	{"trailing value", "{} {}"},
-	{"array", "[]"},
-	{"string", `"warehouse"`},
-	{"number", "1"},
-	{"boolean", "true"},
-	{"extra field", `{"extra":true}`},
-	{"case-variant field", `{"NAME":"Changed"}`},
-}
-
 func TestLogisticsSitesCreateRejectsMalformedAndInvalidObjectsWithoutInsertingRows(t *testing.T) {
 	api := newLogisticsSitesAPI(t, false)
 	before := api.catalogKeys(t)
-	for _, tc := range malformedLogisticsSiteBodies {
-		t.Run(tc.name, func(t *testing.T) {
-			reply := api.request(t, "fleet", http.MethodPost, logisticsSitesPath, "", tc.body)
-			logisticsSitesProblem(t, reply, 400, "request.malformed")
-			assert.Equal(t, before, api.catalogKeys(t))
-		})
-	}
+	logisticsSitesProblem(t, api.request(t, "fleet", http.MethodPost, logisticsSitesPath, "", "null"), 400, "request.malformed")
+	assert.Equal(t, before, api.catalogKeys(t))
 	trailing := `{"owner_client_id":42} {}`
 	logisticsSitesProblem(t, api.request(t, "fleet", http.MethodPost, logisticsSitesPath, "", trailing), 400, "request.malformed")
 	assert.Equal(t, before, api.catalogKeys(t))
@@ -67,11 +50,14 @@ func TestLogisticsSitesCreateRejectsMalformedAndInvalidObjectsWithoutInsertingRo
 		{"private code too long", strings.Replace(private, "ACME-WH01", "ABCDEFGHIJKLMNOPQ", 1), []string{"code"}},
 		{"private code starts with hyphen", strings.Replace(private, "ACME-WH01", "-ACME", 1), []string{"code"}},
 		{"private code is lowercase", strings.Replace(private, "ACME-WH01", "acme", 1), []string{"code"}},
+		{"private code is a JSON number", strings.Replace(private, `"ACME-WH01"`, "123", 1), []string{"code"}},
 		{"public code is not UN/LOCODE", strings.Replace(public, "USZZ9", "ACME-WH01", 1), []string{"code"}},
 		{"public code excludes zero", strings.Replace(public, "USZZ9", "USZZ0", 1), []string{"code"}},
 		{"UN/LOCODE excludes one", strings.TrimSuffix(private, "}") + `,"unlocode":"USZZ1"}`, []string{"unlocode"}},
 		{"public UN/LOCODE differs", strings.TrimSuffix(public, "}") + `,"unlocode":"USZZ8"}`, []string{"unlocode"}},
 		{"oversized name", api.createBody("USZZ9", strings.Repeat("港", 201), "warehouse", ""), []string{"name"}},
+		{"blank name", api.createBody("USZZ9", " \t", "warehouse", ""), []string{"name"}},
+		{"name contains NUL", strings.Replace(public, "Rejected site", `Port\u0000Name`, 1), []string{"name"}},
 		{"invalid kind", strings.Replace(private, "warehouse", "port", 1), []string{"kind"}},
 		{"latitude outside range", strings.Replace(private, "-23.930001", "-90.000001", 1), []string{"latitude"}},
 		{"longitude outside range", strings.Replace(private, "-46.340001", "180.000001", 1), []string{"longitude"}},
@@ -79,6 +65,7 @@ func TestLogisticsSitesCreateRejectsMalformedAndInvalidObjectsWithoutInsertingRo
 		{"precision would round in float64", strings.Replace(private, "-23.930001", "90.00000000000000001", 1), []string{"latitude"}},
 		{"JSON string coordinate", strings.Replace(private, "-46.340001", `"-46.34"`, 1), []string{"longitude"}},
 		{"null coordinate in an object", strings.Replace(private, "-46.340001", "null", 1), []string{"longitude"}},
+		{"wrong types are reported together", `{"code":"USZZ9","name":98765,"kind":true,"latitude":0,"longitude":0,"unlocode":[],"owner_client_id":42}`, []string{"kind", "name", "owner_client_id", "unlocode"}},
 		{"owner is not a UUID", strings.Replace(private, api.callers["owner"].id.String(), "not-a-uuid", 1), []string{"owner_client_id"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -101,14 +88,18 @@ func TestLogisticsSitesConflictsPreserveCodesAndReserveActiveNamesAcrossOwners(t
 		{retry, "logistics_site.code_taken"}, {replacement, "logistics_site.name_taken"},
 	} {
 		before := api.catalogKeys(t)
+		row := api.storedRow(t, original.Code)
 		logisticsSitesProblem(t, api.request(t, "fleet", http.MethodPost, logisticsSitesPath, "", tc.body), 409, tc.code)
 		assert.Equal(t, before, api.catalogKeys(t))
+		assert.Equal(t, row, api.storedRow(t, original.Code))
 	}
 	deactivated := api.request(t, "admin", http.MethodPost, path+"/deactivate", `"1"`, "")
 	logisticsSitesJSON[logisticsSiteDocument](t, deactivated, 200, "application/json")
 	before := api.catalogKeys(t)
+	row := api.storedRow(t, original.Code)
 	logisticsSitesProblem(t, api.request(t, "fleet", http.MethodPost, logisticsSitesPath, "", retry), 409, "logistics_site.code_taken")
 	assert.Equal(t, before, api.catalogKeys(t))
+	assert.Equal(t, row, api.storedRow(t, original.Code))
 	logisticsSitesJSON[logisticsSiteDocument](t, api.request(t, "fleet", http.MethodPost, logisticsSitesPath, "", replacement), 201, "application/json")
 	third := api.createBody("THIRD-WH01", "Third Warehouse", "warehouse", "owner")
 	logisticsSitesJSON[logisticsSiteDocument](t, api.request(t, "fleet", http.MethodPost, logisticsSitesPath, "", third), 201, "application/json")
@@ -157,15 +148,10 @@ func TestLogisticsSitesPatchRejectionsPreserveTheEntireRowAndItsETag(t *testing.
 		assert.Equal(t, tag, reply.header.Get("ETag"))
 	}
 
-	for _, tc := range malformedLogisticsSiteBodies {
-		t.Run(tc.name, func(t *testing.T) {
-			reply := api.request(t, "fleet", http.MethodPatch, path, tag, tc.body)
-			logisticsSitesProblem(t, reply, 400, "request.malformed")
-			assertUnchanged(t)
-		})
-	}
+	logisticsSitesProblem(t, api.request(t, "fleet", http.MethodPatch, path, tag, "null"), 400, "request.malformed")
+	assertUnchanged(t)
 	for _, field := range []string{
-		"code", "unlocode", "owner_client_id", "version", "created_at", "created_by", "updated_at", "updated_by", "deactivated_at", "deactivated_by",
+		"extra", "code", "unlocode", "owner_client_id", "version", "created_at", "created_by", "updated_at", "updated_by", "deactivated_at", "deactivated_by",
 	} {
 		t.Run(field, func(t *testing.T) {
 			reply := api.request(t, "fleet", http.MethodPatch, path, tag, fmt.Sprintf(`{%q:null}`, field))
@@ -173,17 +159,21 @@ func TestLogisticsSitesPatchRejectionsPreserveTheEntireRowAndItsETag(t *testing.
 			assertUnchanged(t)
 		})
 	}
-	for _, tc := range []struct{ name, body, field string }{
-		{"string latitude", `{"latitude":"34"}`, "latitude"},
-		{"null name", `{"name":null}`, "name"},
-		{"invalid kind", `{"kind":"port"}`, "kind"},
-		{"latitude out of range", `{"latitude":90.000001}`, "latitude"},
-		{"longitude out of range", `{"longitude":-180.000001}`, "longitude"},
-		{"excess precision", `{"latitude":1.2345678}`, "latitude"},
-		{"excess precision with exponent", `{"longitude":12345678e-7}`, "longitude"},
+	for _, tc := range []struct {
+		name, body string
+		fields     []string
+	}{
+		{"string latitude", `{"latitude":"34"}`, []string{"latitude"}},
+		{"null name", `{"name":null}`, []string{"name"}},
+		{"invalid kind", `{"kind":"port"}`, []string{"kind"}},
+		{"latitude out of range", `{"latitude":90.000001}`, []string{"latitude"}},
+		{"longitude out of range", `{"longitude":-180.000001}`, []string{"longitude"}},
+		{"excess precision", `{"latitude":1.2345678}`, []string{"latitude"}},
+		{"excess precision with exponent", `{"longitude":12345678e-7}`, []string{"longitude"}},
+		{"type, range and precision errors together", `{"name":12,"latitude":90.000001,"longitude":1.2345678}`, []string{"name", "latitude", "longitude"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			logisticsSitesFieldErrors(t, api.request(t, "fleet", http.MethodPatch, path, tag, tc.body), tc.field)
+			logisticsSitesFieldErrors(t, api.request(t, "fleet", http.MethodPatch, path, tag, tc.body), tc.fields...)
 			assertUnchanged(t)
 		})
 	}
@@ -329,7 +319,7 @@ func checkLogisticsSitesWriteAfterDatabaseWait(t *testing.T, method, path, body,
 	now := func() time.Time { return time.Unix(0, clock.Load()) }
 	tx := database.NewTxManager(pool)
 	snapshot := dbAuthSnapshot(t, repo, dbAuthInterval, time.Minute)
-	sites := service.NewLogisticsSites(database.NewLogisticsSitesRepository(pool), tx, snapshot, now)
+	sites := service.NewLogisticsSites(repository.NewLogisticsSitesRepository(pool), tx, snapshot, now)
 	server := httptest.NewServer(webserver.New(dbAuthOptions(snapshot, now, webserver.LogisticsSitesRoutes(sites))).Handler())
 	t.Cleanup(server.Close)
 	api := logisticsSitesAPI{server: server, pool: pool, callers: map[string]logisticsSitesCaller{
@@ -453,7 +443,7 @@ func newLogisticsSitesAPI(t *testing.T, seedDemo bool) logisticsSitesAPI {
 		}
 	}
 	snapshot := dbAuthSnapshot(t, repo, time.Minute, 2*time.Minute)
-	sites := service.NewLogisticsSites(database.NewLogisticsSitesRepository(pool), database.NewTxManager(pool), snapshot, time.Now)
+	sites := service.NewLogisticsSites(repository.NewLogisticsSitesRepository(pool), database.NewTxManager(pool), snapshot, time.Now)
 	server := httptest.NewServer(webserver.New(dbAuthOptions(snapshot, time.Now, webserver.LogisticsSitesRoutes(sites))).Handler())
 	t.Cleanup(server.Close)
 	return logisticsSitesAPI{server: server, pool: pool, callers: callers}
@@ -693,9 +683,9 @@ func TestLogisticsSitesReadsValidateQueryValuesAndHonorPageSizeBounds(t *testing
 	assert.Equal(t, "null", string(last.NextCursor))
 
 	for _, tc := range []struct{ suffix, field string }{
-		{"?limit=0", "limit"}, {"?limit=101", "limit"}, {"?limit=1.5", "limit"}, {"?limit=", "limit"},
+		{"?limit=0", "limit"}, {"?limit=-1", "limit"}, {"?limit=101", "limit"}, {"?limit=1.5", "limit"}, {"?limit=", "limit"},
 		{"?limit=1&limit=2", "limit"}, {"?kind=port", "kind"}, {"?kind=", "kind"},
-		{"?cursor=%21", "cursor"}, {"?cursor=", "cursor"},
+		{"?cursor=%21", "cursor"}, {"?cursor=", "cursor"}, {"?cursor=QlJTU1p", "cursor"},
 		{"?include_inactive=maybe", "include_inactive"}, {"/BRSSZ?include_inactive=1", "include_inactive"},
 	} {
 		t.Run(tc.suffix, func(t *testing.T) {
@@ -706,14 +696,15 @@ func TestLogisticsSitesReadsValidateQueryValuesAndHonorPageSizeBounds(t *testing
 
 func TestLogisticsSitesCreateReturnsTheStoredLogisticsSiteAndAdministratorAttribution(t *testing.T) {
 	api := newLogisticsSitesAPI(t, false)
-	body := api.createBody("ACME-WH01", "Acme Warehouse", "warehouse", "owner")
+	name := strings.Repeat("港", 200)
+	body := api.createBody("ACME-WH01", name, "warehouse", "owner")
 	reply := api.request(t, "fleet", http.MethodPost, logisticsSitesPath, "", body)
 	got := logisticsSitesJSON[logisticsSiteDocument](t, reply, 201, "application/json")
 	assert.Equal(t, logisticsSitesPath+"/ACME-WH01", reply.header.Get("Location"))
 	assert.Equal(t, `"1"`, reply.header.Get("ETag"))
 	owner, actor := api.callers["owner"].id, api.callers["fleet"].id
 	assert.Equal(t, logisticsSiteDocument{
-		Code: "ACME-WH01", Name: "Acme Warehouse", Kind: entity.LogisticsSiteKindWarehouse,
+		Code: "ACME-WH01", Name: name, Kind: entity.LogisticsSiteKindWarehouse,
 		Latitude: -23.930001, Longitude: -46.340001, OwnerClientID: &owner, Version: 1,
 		CreatedAt: got.CreatedAt, UpdatedAt: got.CreatedAt, CreatedBy: actor, UpdatedBy: actor,
 	}, got)

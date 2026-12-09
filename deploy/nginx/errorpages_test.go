@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	z "github.com/Oudwins/zog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -41,14 +40,10 @@ func failWith(err error) func(http.ResponseWriter, *http.Request) error {
 	return func(http.ResponseWriter, *http.Request) error { return err }
 }
 
-type emptyBody struct{}
-
-func (emptyBody) Schema() *z.StructSchema { return z.Struct(z.Shape{}) }
-
 // readTooLargeBody decodes a body cut at one byte, the way a route with a body limit does.
 func readTooLargeBody(w http.ResponseWriter, r *http.Request) error {
 	r.Body = http.MaxBytesReader(w, r.Body, 1)
-	return handlers.Decode(r, &emptyBody{})
+	return handlers.Decode(r, &struct{}{})
 }
 
 // apiProblem runs fn through handlers.Handle for a request whose id is sampleRequestID and returns the body it answers.
