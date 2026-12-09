@@ -233,11 +233,12 @@ func TestAPIKeyAuthenticatesAsItsClientAndMarksTheKeyUsed(t *testing.T) {
 	assert.Equal(t, http.StatusOK, result.rec.Code)
 	require.NotNil(t, result.principal, "the handler ran")
 	assert.Equal(t, entity.Principal{
-		Kind:         entity.PrincipalClient,
-		ID:           uuid.MustParse("0193a1b2-0000-7000-8000-000000000001"),
-		Name:         "acme",
-		Role:         entity.RoleViewer,
-		CredentialID: key.KeyID,
+		Kind:                entity.PrincipalClient,
+		ID:                  uuid.MustParse("0193a1b2-0000-7000-8000-000000000001"),
+		Name:                "acme",
+		Role:                entity.RoleViewer,
+		CredentialID:        key.KeyID,
+		CredentialExpiresAt: expiry,
 	}, *result.principal)
 	assert.Equal(t, map[string]time.Time{key.KeyID: now}, store.used)
 	assert.Zero(t, result.logs.Len(), "an accepted key writes no line of its own")

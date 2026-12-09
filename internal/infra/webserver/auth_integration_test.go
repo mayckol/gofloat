@@ -363,11 +363,12 @@ func TestTheStoredRoleDecidesAccessAndTheAccessLineNamesTheCallerButNeverTheSecr
 	assert.Equal(t, "auth.forbidden", decodeProblem(t, forbidden)["code"])
 	require.Equal(t, http.StatusOK, allowed.Code, "admin: %s", allowed.Body)
 	assert.Equal(t, entity.Principal{
-		Kind:         entity.PrincipalClient,
-		ID:           admin.ID,
-		Name:         "harbour-admin",
-		Role:         entity.RoleAdmin,
-		CredentialID: adminRow.KeyID,
+		Kind:                entity.PrincipalClient,
+		ID:                  admin.ID,
+		Name:                "harbour-admin",
+		Role:                entity.RoleAdmin,
+		CredentialID:        adminRow.KeyID,
+		CredentialExpiresAt: adminRow.ExpiresAt,
 	}, seen)
 	access := adminLogs.FilterMessage("request").All()
 	require.Len(t, access, 1)

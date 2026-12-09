@@ -13,7 +13,7 @@ import (
 
 // base is what FromContext returns for a context that carries no logger.
 // It writes info lines to stdout until New replaces it.
-var base = zap.New(newCore(zapcore.InfoLevel, os.Stdout))
+var base = zap.New(NewCore(zapcore.InfoLevel, os.Stdout))
 
 // New builds the JSON logger for level, which writes to stdout, and makes it the base logger.
 func New(level string) (*zap.Logger, error) {
@@ -28,7 +28,7 @@ func New(level string) (*zap.Logger, error) {
 // NewStderr builds the JSON logger for startup failures, which happen before the configured
 // logger exists. It writes error lines to stderr and leaves the base logger alone.
 func NewStderr() *zap.Logger {
-	return zap.New(newCore(zapcore.ErrorLevel, os.Stderr))
+	return zap.New(NewCore(zapcore.ErrorLevel, os.Stderr))
 }
 
 func build(level string, out io.Writer) (*zap.Logger, error) {
@@ -36,10 +36,11 @@ func build(level string, out io.Writer) (*zap.Logger, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse log level: %w", err)
 	}
-	return zap.New(newCore(parsed, out)), nil
+	return zap.New(NewCore(parsed, out)), nil
 }
 
-func newCore(level zapcore.LevelEnabler, out io.Writer) zapcore.Core {
+// NewCore encodes log entries in the application JSON format and writes them to out.
+func NewCore(level zapcore.LevelEnabler, out io.Writer) zapcore.Core {
 	encoder := zapcore.NewJSONEncoder(zapcore.EncoderConfig{
 		TimeKey:     "ts",
 		LevelKey:    "level",

@@ -21,6 +21,8 @@ type TxManager interface {
 // FacilityStore reads and writes facilities. FacilityRepository implements it.
 type FacilityStore interface {
 	Get(ctx context.Context, code string) (entity.Facility, error)
+	// LockForShare keeps the facility stable until the current transaction ends.
+	LockForShare(ctx context.Context, code string) (entity.Facility, error)
 	List(ctx context.Context, q FacilityQuery) ([]entity.Facility, error)
 	Insert(ctx context.Context, f entity.Facility) (entity.Facility, error)
 	Update(ctx context.Context, f entity.Facility) (entity.Facility, error)

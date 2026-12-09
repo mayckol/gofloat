@@ -26,6 +26,8 @@ func TestIfMatch(t *testing.T) {
 		{"weak", `W/"7"`, 0, http.StatusPreconditionFailed},
 		{"not a number", `"abc"`, 0, http.StatusPreconditionFailed},
 		{"zero", `"0"`, 0, http.StatusPreconditionFailed},
+		{"leading zero", `"07"`, 0, http.StatusPreconditionFailed},
+		{"positive sign", `"+7"`, 0, http.StatusPreconditionFailed},
 		{"a list", `"7", "8"`, 0, http.StatusPreconditionFailed},
 	}
 	for _, tt := range tests {

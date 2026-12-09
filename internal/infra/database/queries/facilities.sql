@@ -1,6 +1,9 @@
 -- name: GetFacility :one
 SELECT * FROM facilities WHERE code = $1;
 
+-- name: LockFacilityForShare :one
+SELECT * FROM facilities WHERE code = $1 FOR SHARE;
+
 -- name: InsertFacility :one
 INSERT INTO facilities (
     code, unlocode, name, kind, latitude, longitude, owner_client_id,

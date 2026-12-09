@@ -1,6 +1,7 @@
 package httpx
 
 import (
+	"bufio"
 	"cmp"
 	"encoding"
 	"encoding/json"
@@ -43,9 +44,29 @@ func Decode(r *http.Request, dst RequestBody) error {
 
 // DecodeObject reads a request object and rejects a top-level JSON null.
 func DecodeObject(r *http.Request, dst RequestBody) error {
+	return decodeObject(r.Body, dst)
+}
+
+// DecodeOptionalObject validates dst alone when the bounded request stream contains no bytes.
+func DecodeOptionalObject(r *http.Request, dst RequestBody) error {
+	if r.Body == nil {
+		return Validate(dst)
+	}
+	body := bufio.NewReader(r.Body)
+	_, err := body.Peek(1)
+	if errors.Is(err, io.EOF) {
+		return Validate(dst)
+	}
+	if err != nil {
+		return decodeError(err)
+	}
+	return decodeObject(body, dst)
+}
+
+func decodeObject(body io.Reader, dst RequestBody) error {
 	// Decoding through the interface preserves the prefilled DTO for an object
 	// and clears the interface for null.
-	if err := readJSON(r.Body, &dst); err != nil {
+	if err := readJSON(body, &dst); err != nil {
 		return decodeError(err)
 	}
 	if dst == nil {

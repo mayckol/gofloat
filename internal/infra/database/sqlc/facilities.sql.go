@@ -153,6 +153,32 @@ func (q *Queries) ListFacilities(ctx context.Context, arg ListFacilitiesParams) 
 	return items, nil
 }
 
+const lockFacilityForShare = `-- name: LockFacilityForShare :one
+SELECT code, unlocode, name, kind, latitude, longitude, owner_client_id, version, deactivated_at, deactivated_by, created_at, created_by, updated_at, updated_by FROM facilities WHERE code = $1 FOR SHARE
+`
+
+func (q *Queries) LockFacilityForShare(ctx context.Context, code string) (Facility, error) {
+	row := q.db.QueryRow(ctx, lockFacilityForShare, code)
+	var i Facility
+	err := row.Scan(
+		&i.Code,
+		&i.Unlocode,
+		&i.Name,
+		&i.Kind,
+		&i.Latitude,
+		&i.Longitude,
+		&i.OwnerClientID,
+		&i.Version,
+		&i.DeactivatedAt,
+		&i.DeactivatedBy,
+		&i.CreatedAt,
+		&i.CreatedBy,
+		&i.UpdatedAt,
+		&i.UpdatedBy,
+	)
+	return i, err
+}
+
 const updateFacility = `-- name: UpdateFacility :one
 UPDATE facilities SET
     name = $1,

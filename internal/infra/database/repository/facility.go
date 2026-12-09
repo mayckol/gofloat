@@ -39,6 +39,15 @@ func (r *FacilityRepository) Get(ctx context.Context, code string) (entity.Facil
 	return facilityFromRow(row), nil
 }
 
+// LockForShare reads a facility and prevents changes to it until the calling transaction ends.
+func (r *FacilityRepository) LockForShare(ctx context.Context, code string) (entity.Facility, error) {
+	row, err := r.queries(ctx).LockFacilityForShare(ctx, code)
+	if err != nil {
+		return entity.Facility{}, database.TranslateError(err)
+	}
+	return facilityFromRow(row), nil
+}
+
 // List returns the page q selects.
 func (r *FacilityRepository) List(ctx context.Context, q database.FacilityQuery) ([]entity.Facility, error) {
 	rows, err := r.queries(ctx).ListFacilities(ctx, db.ListFacilitiesParams{

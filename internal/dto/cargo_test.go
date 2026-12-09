@@ -22,6 +22,35 @@ func TestCreateCargoRejectsNullBodyAsMalformed(t *testing.T) {
 	assert.Equal(t, "request.malformed", problem.Code)
 }
 
+func TestCargoInputsKeepNestedLocationValidationStrict(t *testing.T) {
+	for _, tt := range []struct {
+		name, location, wantField string
+	}{
+		{"null longitude", `{"facility_code":"NLRTM","longitude":null}`, "origin"},
+		{"null facility with coordinates", `{"latitude":1,"longitude":2,"facility_code":null}`, "origin"},
+		{"unknown property", `{"facility_code":"NLRTM","notes":"unexpected"}`, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var create dto.CreateCargoIn
+			createBody := fmt.Sprintf(`{"description":"Grain","weight_tonnes":1,"vessel_id":%q,"origin":%s,"destination":{"facility_code":"NLRTM"}}`, vesselID, tt.location)
+			createErr := parse(t, &create, http.MethodPost, "/cargoes", "/cargoes", createBody)
+			var edit dto.EditCargoIn
+			editErr := parse(t, &edit, http.MethodPatch, "/cargoes/{id}", "/cargoes/"+vesselID, `{"origin":`+tt.location+`}`, "If-Match", `"1"`)
+
+			for _, err := range []error{createErr, editErr} {
+				if tt.wantField != "" {
+					assert.Equal(t, []string{tt.wantField}, fieldsOf(t, err))
+					continue
+				}
+				var problem *httpx.HTTPError
+				require.ErrorAs(t, err, &problem)
+				assert.Equal(t, http.StatusBadRequest, problem.Status)
+				assert.Equal(t, "request.malformed", problem.Code)
+			}
+		})
+	}
+}
+
 func TestCargoInputsNormalizeDescriptionAndValidateExactWeight(t *testing.T) {
 	multibyte := strings.Repeat("船", 500)
 	for _, tt := range []struct {

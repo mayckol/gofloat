@@ -2,6 +2,7 @@ package entity
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -21,6 +22,8 @@ type Principal struct {
 	Role Role
 	// CredentialID is the key_id of the key the request used.
 	CredentialID string
+	// CredentialExpiresAt is zero when the caller has no expiring credential.
+	CredentialExpiresAt time.Time
 }
 
 type principalKey struct{}

@@ -19,7 +19,7 @@ type unavailableCargoFacility struct {
 	err error
 }
 
-func (f unavailableCargoFacility) LookupForOwner(context.Context, entity.Principal, entity.Principal, string) (entity.Facility, error) {
+func (f unavailableCargoFacility) LockForOwner(context.Context, entity.Principal, entity.Principal, string) (entity.Facility, error) {
 	return entity.Facility{}, f.err
 }
 
