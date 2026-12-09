@@ -68,12 +68,13 @@ type Vessels struct {
 	store      database.VesselStore
 	facilities FacilityLookup
 	tx         database.TxManager
+	keys       entity.KeyStore
 	now        func() time.Time
 }
 
 // NewVessels returns the service on store.
-func NewVessels(store database.VesselStore, facilities FacilityLookup, tx database.TxManager, now func() time.Time) *Vessels {
-	return &Vessels{store: store, facilities: facilities, tx: tx, now: now}
+func NewVessels(store database.VesselStore, facilities FacilityLookup, tx database.TxManager, keys entity.KeyStore, now func() time.Time) *Vessels {
+	return &Vessels{store: store, facilities: facilities, tx: tx, keys: keys, now: now}
 }
 
 // Get returns the vessel with id, deleted or not.
@@ -142,6 +143,9 @@ func (s *Vessels) Edit(ctx context.Context, p entity.Principal, id uuid.UUID, ve
 		if err != nil {
 			return err
 		}
+		if err := checkWriteCredential(s.keys, p, s.now()); err != nil {
+			return err
+		}
 		if v.Version != version {
 			return errVesselStale
 		}
@@ -155,7 +159,10 @@ func (s *Vessels) Edit(ctx context.Context, p entity.Principal, id uuid.UUID, ve
 			}
 		}
 		v.Edit(c)
-		return s.save(ctx, p, v)
+		if err := s.save(ctx, p, v); err != nil {
+			return err
+		}
+		return checkWriteCredential(s.keys, p, s.now())
 	})
 	if err != nil {
 		return entity.Vessel{}, vesselWriteError(err)
@@ -201,6 +208,9 @@ func (s *Vessels) Delete(ctx context.Context, p entity.Principal, id uuid.UUID, 
 		if err != nil {
 			return err
 		}
+		if err := checkWriteCredential(s.keys, p, s.now()); err != nil {
+			return err
+		}
 		if v.Deleted() {
 			if v.DeletedFrom(p.ID, version) {
 				return nil
@@ -218,7 +228,10 @@ func (s *Vessels) Delete(ctx context.Context, p entity.Principal, id uuid.UUID, 
 			return errVesselHasActiveCargo
 		}
 		v.Delete(p.ID, s.now().UTC())
-		return s.save(ctx, p, v)
+		if err := s.save(ctx, p, v); err != nil {
+			return err
+		}
+		return checkWriteCredential(s.keys, p, s.now())
 	})
 	return vesselWriteError(err)
 }
