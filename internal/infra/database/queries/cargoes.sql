@@ -1,7 +1,6 @@
 -- name: GetCargo :one
-SELECT sqlc.embed(c), a.role AS owner_role
+SELECT c.*
 FROM cargoes c
-JOIN api_clients a ON a.id = c.owner_client_id
 WHERE c.id = @id
   AND (sqlc.narg(scope_owner_id)::uuid IS NULL OR c.owner_client_id = sqlc.narg(scope_owner_id)::uuid);
 
@@ -15,9 +14,8 @@ WHERE c.id = @id
 FOR UPDATE OF c;
 
 -- name: ListCargoes :many
-SELECT sqlc.embed(c), a.role AS owner_role
+SELECT c.*
 FROM cargoes c
-JOIN api_clients a ON a.id = c.owner_client_id
 WHERE (sqlc.narg(scope_owner_id)::uuid IS NULL OR c.owner_client_id = sqlc.narg(scope_owner_id)::uuid)
   AND (sqlc.narg(status)::cargo_status IS NULL OR c.status = sqlc.narg(status)::cargo_status)
   AND (sqlc.narg(vessel_id)::uuid IS NULL OR c.vessel_id = sqlc.narg(vessel_id)::uuid)
@@ -38,8 +36,7 @@ INSERT INTO cargoes (
     @destination_latitude, @destination_longitude, @destination_facility_code,
     @actor_client_id, @created_at, @actor_client_id, @created_at, @actor_client_id
 )
-RETURNING sqlc.embed(cargoes),
-    (SELECT a.role FROM api_clients a WHERE a.id = cargoes.owner_client_id)::api_role AS owner_role;
+RETURNING *;
 
 -- name: UpdateCargo :one
 UPDATE cargoes SET
@@ -58,5 +55,4 @@ UPDATE cargoes SET
     version = version + 1
 WHERE cargoes.id = @id AND cargoes.version = @expected_version
   AND (sqlc.narg(scope_owner_id)::uuid IS NULL OR cargoes.owner_client_id = sqlc.narg(scope_owner_id)::uuid)
-RETURNING sqlc.embed(cargoes),
-    (SELECT a.role FROM api_clients a WHERE a.id = cargoes.owner_client_id)::api_role AS owner_role;
+RETURNING *;
