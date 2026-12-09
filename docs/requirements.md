@@ -33,16 +33,16 @@ Functional (FR) and non-functional (NFR) requirements of the logistics API. Each
 | ID | Requirement | Source | Worst case if it breaks |
 |---|---|---|---|
 | FR-07 | An API client can create a cargo with description, weight in tonnes, an existing vessel, an origin and a destination (each a facility, coordinates, or both; Q35). It starts as `pending`. Once the booking and capacity reservation commit, the API returns `201` with `Location` and `ETag`. | Challenge, Q4 | Cargo can't be registered |
-| FR-08 | Creating a cargo writes a `created` tracking entry at the cargo's origin, in the same transaction. | Q2 | History has no starting point |
+| FR-08 | Starting in Wave 2.3, creating a cargo writes a `created` tracking entry at the cargo's origin in the same transaction. | Q2 | History has no starting point |
 | FR-09 | An API client can list cargoes, filtered by status and/or vessel, paginated by cursor. | Challenge, Q11 | Clients can't see what is pending or on a ship |
 | FR-10 | An API client can get one cargo, including its status and vessel. | Challenge | The core "retrieve cargo" requirement fails |
-| FR-11 | An API client can update a cargo's description (until delivered) and its weight, vessel, origin and destination (only while `pending`), sending `If-Match`. | Q4, A10 | Delivered records change after the fact |
+| FR-11 | An API client can update a cargo's description while `pending` or `in_transit` and its weight, vessel, origin and destination only while `pending`, sending `If-Match`. | Q4, A10 | Closed records change after the fact |
 | FR-12 | An API client can change a cargo's status, forward only: `pending → in_transit → delivered`, sending `If-Match`. Any other transition, including any change from `delivered` or `cancelled`, is `409`. Cancelling goes through FR-34. | Challenge, Q3 | A delivered cargo goes back to pending; the audit trail lies |
-| FR-13 | A status change writes, in one transaction: the new status, a `status_change` tracking entry and an outbox event. Either all three are saved or none. | Q2, Q8 | Status and history disagree, or an event is lost |
-| FR-14 | The total weight of `pending` and `in_transit` cargo on a vessel never exceeds its capacity. Checked on cargo create, reassignment, weight change and vessel capacity decrease, safely under concurrent requests. | A5 | A ship is overloaded on paper |
+| FR-13 | Starting in Wave 2.3, a status change writes the new status, a `status_change` tracking entry and an outbox row in one transaction. Either all three are saved or none. | Q2, Q8 | Status and history disagree, or an event is lost |
+| FR-14 | The total weight of `pending` and `in_transit` cargo across all owners never exceeds the vessel's capacity. Cargo create, reassignment and weight changes check the load safely under concurrent requests. A vessel capacity decrease below that load gives `422 vessel.capacity_below_load`. | A5 | A ship is overloaded on paper |
 | FR-40 | Marking a cargo `delivered` writes its `status_change` tracking entry at the cargo's destination, not at the vessel's location; `in_transit` uses the vessel's location (Q35). | Q35 | A door delivery shows up in the history as the ship's position at sea |
 | FR-15 | Cargo cannot be deleted; it is closed as `delivered` or `cancelled`. | A3, Q26 | Audit history disappears |
-| FR-34 | An API client can cancel a `pending` cargo (`POST /cargoes/{id}/cancel`, `If-Match`, optional `note`). In one transaction: status `cancelled`, a `status_change` tracking entry, an outbox event; the vessel's capacity is freed. From any other status: `409 cargo.invalid_transition`. | Q3, Q26 | A dropped booking keeps blocking a ship's capacity forever |
+| FR-34 | Wave 2.2 accepts no cancellation reason on `POST /cargoes/{id}/cancel`. With a current `If-Match`, a client with write access can set a `pending` cargo to `cancelled` and free its capacity upon commit. Any other status gives `409 cargo.invalid_transition`. Sending `note` or `reason`, even empty, gives `400 request.malformed`. Wave 2.3 adds the cancellation tracking entry and outbox row to the transaction. | Q3, Q26, D-0016 | A dropped booking keeps blocking a ship's capacity forever |
 
 ### Tracking
 
