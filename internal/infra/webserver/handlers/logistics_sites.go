@@ -106,7 +106,7 @@ var (
 	})
 	logisticsSiteBodyIssues = z.WithIssueFormatter(func(issue *z.ZogIssue, ctx z.Ctx) {
 		if issue.Dtype == zconst.TypeString && issue.Code == zconst.IssueCodeCoerce {
-			issue.SetMessage("must be a string")
+			issue.Message = "must be a string"
 			return
 		}
 		conf.IssueFormatter(issue, ctx)
