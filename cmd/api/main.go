@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.uber.org/zap"
 
@@ -88,12 +89,18 @@ func runAPI() {
 	readiness := &webserver.Readiness{}
 	readiness.Register("postgres", database.PingCheck(pool))
 	readiness.Register("auth_keys", keys.ReadyCheck)
-	facilities := webserver.NewFacilities(service.NewFacilities(
-		database.NewFacilityRepository(pool), database.NewTxManager(pool), time.Now))
+	txManager := database.NewTxManager(pool)
+	facilityService := service.NewFacilities(database.NewFacilityRepository(pool), txManager, time.Now)
+	facilities := webserver.NewFacilities(facilityService)
+	vessels := webserver.NewVessels(service.NewVessels(
+		database.NewVesselRepository(pool), facilityService, txManager, time.Now))
 	lc.AddServer(webserver.New(webserver.Options{
-		Listener:       listener,
-		Readiness:      readiness,
-		Routes:         facilities.Routes,
+		Listener:  listener,
+		Readiness: readiness,
+		Routes: func(r chi.Router) {
+			facilities.Routes(r)
+			vessels.Routes(r)
+		},
 		Authenticator:  middleware.NewAPIKeyAuthenticator(keys, time.Now),
 		RequestTimeout: cfg.HTTPRequestTimeout,
 		MaxBodyBytes:   cfg.HTTPMaxBodyBytes,

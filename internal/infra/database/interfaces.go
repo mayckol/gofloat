@@ -3,6 +3,8 @@ package database
 import (
 	"context"
 
+	"github.com/google/uuid"
+
 	"github.com/mayckol/gofloat/internal/entity"
 )
 
@@ -21,4 +23,16 @@ type FacilityStore interface {
 	List(ctx context.Context, q FacilityQuery) ([]entity.Facility, error)
 	Insert(ctx context.Context, f entity.Facility) (entity.Facility, error)
 	Update(ctx context.Context, f entity.Facility) (entity.Facility, error)
+}
+
+// VesselStore reads and writes vessels and their position log. VesselRepository implements it.
+type VesselStore interface {
+	Get(ctx context.Context, id uuid.UUID) (entity.Vessel, error)
+	Lock(ctx context.Context, id uuid.UUID) (entity.Vessel, error)
+	List(ctx context.Context, q VesselQuery) ([]entity.Vessel, error)
+	Insert(ctx context.Context, v entity.Vessel) error
+	Update(ctx context.Context, v entity.Vessel) error
+	InsertPosition(ctx context.Context, p entity.VesselPosition) error
+	Position(ctx context.Context, vesselID, id uuid.UUID) (entity.VesselPosition, error)
+	LatestPosition(ctx context.Context, vesselID uuid.UUID) (entity.VesselPosition, error)
 }

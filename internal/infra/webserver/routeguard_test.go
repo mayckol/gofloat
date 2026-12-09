@@ -40,7 +40,11 @@ func unguardedRoutes(t *testing.T, routes chi.Routes) []string {
 
 // productionRouter is the router built the way cmd/api builds it, with every route cmd/api mounts.
 func productionRouter() chi.Routes {
-	return newRouter(Options{Routes: (&Facilities{}).Routes}, &Readiness{}).(chi.Routes)
+	routes := func(r chi.Router) {
+		(&Facilities{}).Routes(r)
+		(&Vessels{}).Routes(r)
+	}
+	return newRouter(Options{Routes: routes}, &Readiness{}).(chi.Routes)
 }
 
 func TestEveryRouteRequiresAPermission(t *testing.T) {

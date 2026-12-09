@@ -37,14 +37,6 @@ func kindRule() *z.StringSchema[string] {
 	return z.String().OneOf(entity.FacilityKinds, z.Message("must be seaport, airport, terminal, warehouse or depot"))
 }
 
-func latitudeRule() *z.NumberSchema[float64] {
-	return z.Float64().GTE(-90, z.Message("must be at least -90")).LTE(90, z.Message("must be at most 90"))
-}
-
-func longitudeRule() *z.NumberSchema[float64] {
-	return z.Float64().GTE(-180, z.Message("must be at least -180")).LTE(180, z.Message("must be at most 180"))
-}
-
 func nameRule() *z.StringSchema[string] {
 	return z.String().Required(z.Message("is required")).
 		Match(notBlank, z.Message("must not be blank")).

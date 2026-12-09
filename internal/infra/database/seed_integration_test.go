@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
@@ -124,6 +125,34 @@ func TestDemoSeedAddsAPrivateWarehouseOfTheDemoOperatorAndKeepsItsEdits(t *testi
 	again, err := repo.Get(t.Context(), "DEMO-WH01")
 	require.NoError(t, err)
 	assert.Equal(t, "Renamed Demo Warehouse", again.Name, "the second seed kept the edit")
+}
+
+func TestDemoSeedAddsVesselsWithTheirFirstPositionAndKeepsTheirMoves(t *testing.T) {
+	pool, _ := testdb.New(t)
+	repo := database.NewVesselRepository(pool)
+	aurora := uuid.MustParse("019af0d0-0000-7000-8000-000000000101")
+
+	applyDemoSeed(t, pool)
+
+	vessel, err := repo.Get(t.Context(), aurora)
+	require.NoError(t, err)
+	require.NotNil(t, vessel.Location)
+	assert.Equal(t, "DEMO-WH01", *vessel.Location.FacilityCode)
+	var vessels, positions int
+	require.NoError(t, pool.QueryRow(t.Context(), `SELECT count(*) FROM vessels`).Scan(&vessels))
+	require.NoError(t, pool.QueryRow(t.Context(), `SELECT count(*) FROM vessel_positions`).Scan(&positions))
+	assert.Equal(t, 3, vessels)
+	assert.Equal(t, 3, positions, "one first position per vessel")
+	vessel.Name = "Renamed Aurora"
+	require.NoError(t, repo.Update(t.Context(), vessel))
+
+	applyDemoSeed(t, pool)
+
+	again, err := repo.Get(t.Context(), aurora)
+	require.NoError(t, err)
+	assert.Equal(t, "Renamed Aurora", again.Name, "the second seed kept the edit")
+	require.NoError(t, pool.QueryRow(t.Context(), `SELECT count(*) FROM vessel_positions`).Scan(&positions))
+	assert.Equal(t, 3, positions, "the second seed added no position")
 }
 
 // envExampleKeyLine matches a commented demo key line of .env.example: # DEMO_<ROLE>_API_KEY=<key>.

@@ -14,3 +14,12 @@ type In interface {
 type Out interface {
 	Send(w http.ResponseWriter) error
 }
+
+// NoContent is the 204 answer of a change that returns no body, such as a DELETE.
+type NoContent struct{}
+
+// Send implements Out.
+func (NoContent) Send(w http.ResponseWriter) error {
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
