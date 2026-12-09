@@ -25,7 +25,6 @@ func TestCargoRepositoryScopesReadsAndWrites(t *testing.T) {
 	input.Status, input.Version = entity.CargoStatusDelivered, 17
 	b := f.insert(t, f.ownerB, input)
 	require.Equal(t, f.ownerB.ID, b.OwnerClientID)
-	require.Equal(t, f.ownerB.Role, b.OwnerRole)
 	require.Equal(t, f.ownerB.ID, b.CreatedBy)
 	require.Equal(t, f.ownerB.ID, b.UpdatedBy)
 	require.Equal(t, entity.CargoStatusPending, b.Status)
@@ -92,7 +91,9 @@ func TestCargoRepositoryUpdatePreservesOwnershipAndChecksVersion(t *testing.T) {
 	err := f.tx.WithTx(t.Context(), func(ctx context.Context) error {
 		row, err := f.cargoes.Lock(ctx, f.admin, before.ID)
 		require.NoError(t, err)
-		require.Equal(t, before, row)
+		wantLocked := before
+		wantLocked.OwnerRole = f.ownerB.Role
+		require.Equal(t, wantLocked, row)
 		_, err = f.vessels.Lock(ctx, before.VesselID)
 		require.NoError(t, err)
 		saved, err = f.cargoes.Update(ctx, f.admin, proposed)
@@ -146,7 +147,7 @@ func TestCargoRepositoryPagesFilteredTimestampTies(t *testing.T) {
 		_, err := f.pool.Exec(t.Context(), "UPDATE cargoes SET status = $1 WHERE id = $2", b.status, input.ID)
 		require.NoError(t, err)
 		input.Status, input.Version = b.status, 1
-		input.OwnerClientID, input.OwnerRole = b.owner.ID, b.owner.Role
+		input.OwnerClientID = b.owner.ID
 		input.CreatedAt, input.CreatedBy = input.CreatedAt.UTC(), b.owner.ID
 		input.UpdatedAt, input.UpdatedBy = input.CreatedAt, b.owner.ID
 		expected[b.id] = input

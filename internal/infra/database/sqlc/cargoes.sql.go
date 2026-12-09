@@ -12,9 +12,8 @@ import (
 )
 
 const getCargo = `-- name: GetCargo :one
-SELECT c.id, c.description, c.weight_tonnes, c.status, c.vessel_id, c.origin_latitude, c.origin_longitude, c.origin_facility_code, c.destination_latitude, c.destination_longitude, c.destination_facility_code, c.owner_client_id, c.version, c.created_at, c.created_by, c.updated_at, c.updated_by, a.role AS owner_role
+SELECT c.id, c.description, c.weight_tonnes, c.status, c.vessel_id, c.origin_latitude, c.origin_longitude, c.origin_facility_code, c.destination_latitude, c.destination_longitude, c.destination_facility_code, c.owner_client_id, c.version, c.created_at, c.created_by, c.updated_at, c.updated_by
 FROM cargoes c
-JOIN api_clients a ON a.id = c.owner_client_id
 WHERE c.id = $1
   AND ($2::uuid IS NULL OR c.owner_client_id = $2::uuid)
 `
@@ -24,33 +23,27 @@ type GetCargoParams struct {
 	ScopeOwnerID pgtype.UUID
 }
 
-type GetCargoRow struct {
-	Cargo     Cargo
-	OwnerRole ApiRole
-}
-
-func (q *Queries) GetCargo(ctx context.Context, arg GetCargoParams) (GetCargoRow, error) {
+func (q *Queries) GetCargo(ctx context.Context, arg GetCargoParams) (Cargo, error) {
 	row := q.db.QueryRow(ctx, getCargo, arg.ID, arg.ScopeOwnerID)
-	var i GetCargoRow
+	var i Cargo
 	err := row.Scan(
-		&i.Cargo.ID,
-		&i.Cargo.Description,
-		&i.Cargo.WeightTonnes,
-		&i.Cargo.Status,
-		&i.Cargo.VesselID,
-		&i.Cargo.OriginLatitude,
-		&i.Cargo.OriginLongitude,
-		&i.Cargo.OriginFacilityCode,
-		&i.Cargo.DestinationLatitude,
-		&i.Cargo.DestinationLongitude,
-		&i.Cargo.DestinationFacilityCode,
-		&i.Cargo.OwnerClientID,
-		&i.Cargo.Version,
-		&i.Cargo.CreatedAt,
-		&i.Cargo.CreatedBy,
-		&i.Cargo.UpdatedAt,
-		&i.Cargo.UpdatedBy,
-		&i.OwnerRole,
+		&i.ID,
+		&i.Description,
+		&i.WeightTonnes,
+		&i.Status,
+		&i.VesselID,
+		&i.OriginLatitude,
+		&i.OriginLongitude,
+		&i.OriginFacilityCode,
+		&i.DestinationLatitude,
+		&i.DestinationLongitude,
+		&i.DestinationFacilityCode,
+		&i.OwnerClientID,
+		&i.Version,
+		&i.CreatedAt,
+		&i.CreatedBy,
+		&i.UpdatedAt,
+		&i.UpdatedBy,
 	)
 	return i, err
 }
@@ -67,8 +60,7 @@ INSERT INTO cargoes (
     $8, $9, $10,
     $11, $12, $11, $12, $11
 )
-RETURNING cargoes.id, cargoes.description, cargoes.weight_tonnes, cargoes.status, cargoes.vessel_id, cargoes.origin_latitude, cargoes.origin_longitude, cargoes.origin_facility_code, cargoes.destination_latitude, cargoes.destination_longitude, cargoes.destination_facility_code, cargoes.owner_client_id, cargoes.version, cargoes.created_at, cargoes.created_by, cargoes.updated_at, cargoes.updated_by,
-    (SELECT a.role FROM api_clients a WHERE a.id = cargoes.owner_client_id)::api_role AS owner_role
+RETURNING id, description, weight_tonnes, status, vessel_id, origin_latitude, origin_longitude, origin_facility_code, destination_latitude, destination_longitude, destination_facility_code, owner_client_id, version, created_at, created_by, updated_at, updated_by
 `
 
 type InsertCargoParams struct {
@@ -86,12 +78,7 @@ type InsertCargoParams struct {
 	CreatedAt               pgtype.Timestamptz
 }
 
-type InsertCargoRow struct {
-	Cargo     Cargo
-	OwnerRole ApiRole
-}
-
-func (q *Queries) InsertCargo(ctx context.Context, arg InsertCargoParams) (InsertCargoRow, error) {
+func (q *Queries) InsertCargo(ctx context.Context, arg InsertCargoParams) (Cargo, error) {
 	row := q.db.QueryRow(ctx, insertCargo,
 		arg.ID,
 		arg.Description,
@@ -106,34 +93,32 @@ func (q *Queries) InsertCargo(ctx context.Context, arg InsertCargoParams) (Inser
 		arg.ActorClientID,
 		arg.CreatedAt,
 	)
-	var i InsertCargoRow
+	var i Cargo
 	err := row.Scan(
-		&i.Cargo.ID,
-		&i.Cargo.Description,
-		&i.Cargo.WeightTonnes,
-		&i.Cargo.Status,
-		&i.Cargo.VesselID,
-		&i.Cargo.OriginLatitude,
-		&i.Cargo.OriginLongitude,
-		&i.Cargo.OriginFacilityCode,
-		&i.Cargo.DestinationLatitude,
-		&i.Cargo.DestinationLongitude,
-		&i.Cargo.DestinationFacilityCode,
-		&i.Cargo.OwnerClientID,
-		&i.Cargo.Version,
-		&i.Cargo.CreatedAt,
-		&i.Cargo.CreatedBy,
-		&i.Cargo.UpdatedAt,
-		&i.Cargo.UpdatedBy,
-		&i.OwnerRole,
+		&i.ID,
+		&i.Description,
+		&i.WeightTonnes,
+		&i.Status,
+		&i.VesselID,
+		&i.OriginLatitude,
+		&i.OriginLongitude,
+		&i.OriginFacilityCode,
+		&i.DestinationLatitude,
+		&i.DestinationLongitude,
+		&i.DestinationFacilityCode,
+		&i.OwnerClientID,
+		&i.Version,
+		&i.CreatedAt,
+		&i.CreatedBy,
+		&i.UpdatedAt,
+		&i.UpdatedBy,
 	)
 	return i, err
 }
 
 const listCargoes = `-- name: ListCargoes :many
-SELECT c.id, c.description, c.weight_tonnes, c.status, c.vessel_id, c.origin_latitude, c.origin_longitude, c.origin_facility_code, c.destination_latitude, c.destination_longitude, c.destination_facility_code, c.owner_client_id, c.version, c.created_at, c.created_by, c.updated_at, c.updated_by, a.role AS owner_role
+SELECT c.id, c.description, c.weight_tonnes, c.status, c.vessel_id, c.origin_latitude, c.origin_longitude, c.origin_facility_code, c.destination_latitude, c.destination_longitude, c.destination_facility_code, c.owner_client_id, c.version, c.created_at, c.created_by, c.updated_at, c.updated_by
 FROM cargoes c
-JOIN api_clients a ON a.id = c.owner_client_id
 WHERE ($1::uuid IS NULL OR c.owner_client_id = $1::uuid)
   AND ($2::cargo_status IS NULL OR c.status = $2::cargo_status)
   AND ($3::uuid IS NULL OR c.vessel_id = $3::uuid)
@@ -152,12 +137,7 @@ type ListCargoesParams struct {
 	RowLimit       int32
 }
 
-type ListCargoesRow struct {
-	Cargo     Cargo
-	OwnerRole ApiRole
-}
-
-func (q *Queries) ListCargoes(ctx context.Context, arg ListCargoesParams) ([]ListCargoesRow, error) {
+func (q *Queries) ListCargoes(ctx context.Context, arg ListCargoesParams) ([]Cargo, error) {
 	rows, err := q.db.Query(ctx, listCargoes,
 		arg.ScopeOwnerID,
 		arg.Status,
@@ -170,28 +150,27 @@ func (q *Queries) ListCargoes(ctx context.Context, arg ListCargoesParams) ([]Lis
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListCargoesRow
+	var items []Cargo
 	for rows.Next() {
-		var i ListCargoesRow
+		var i Cargo
 		if err := rows.Scan(
-			&i.Cargo.ID,
-			&i.Cargo.Description,
-			&i.Cargo.WeightTonnes,
-			&i.Cargo.Status,
-			&i.Cargo.VesselID,
-			&i.Cargo.OriginLatitude,
-			&i.Cargo.OriginLongitude,
-			&i.Cargo.OriginFacilityCode,
-			&i.Cargo.DestinationLatitude,
-			&i.Cargo.DestinationLongitude,
-			&i.Cargo.DestinationFacilityCode,
-			&i.Cargo.OwnerClientID,
-			&i.Cargo.Version,
-			&i.Cargo.CreatedAt,
-			&i.Cargo.CreatedBy,
-			&i.Cargo.UpdatedAt,
-			&i.Cargo.UpdatedBy,
-			&i.OwnerRole,
+			&i.ID,
+			&i.Description,
+			&i.WeightTonnes,
+			&i.Status,
+			&i.VesselID,
+			&i.OriginLatitude,
+			&i.OriginLongitude,
+			&i.OriginFacilityCode,
+			&i.DestinationLatitude,
+			&i.DestinationLongitude,
+			&i.DestinationFacilityCode,
+			&i.OwnerClientID,
+			&i.Version,
+			&i.CreatedAt,
+			&i.CreatedBy,
+			&i.UpdatedAt,
+			&i.UpdatedBy,
 		); err != nil {
 			return nil, err
 		}
@@ -266,8 +245,7 @@ UPDATE cargoes SET
     version = version + 1
 WHERE cargoes.id = $13 AND cargoes.version = $14
   AND ($15::uuid IS NULL OR cargoes.owner_client_id = $15::uuid)
-RETURNING cargoes.id, cargoes.description, cargoes.weight_tonnes, cargoes.status, cargoes.vessel_id, cargoes.origin_latitude, cargoes.origin_longitude, cargoes.origin_facility_code, cargoes.destination_latitude, cargoes.destination_longitude, cargoes.destination_facility_code, cargoes.owner_client_id, cargoes.version, cargoes.created_at, cargoes.created_by, cargoes.updated_at, cargoes.updated_by,
-    (SELECT a.role FROM api_clients a WHERE a.id = cargoes.owner_client_id)::api_role AS owner_role
+RETURNING id, description, weight_tonnes, status, vessel_id, origin_latitude, origin_longitude, origin_facility_code, destination_latitude, destination_longitude, destination_facility_code, owner_client_id, version, created_at, created_by, updated_at, updated_by
 `
 
 type UpdateCargoParams struct {
@@ -288,12 +266,7 @@ type UpdateCargoParams struct {
 	ScopeOwnerID            pgtype.UUID
 }
 
-type UpdateCargoRow struct {
-	Cargo     Cargo
-	OwnerRole ApiRole
-}
-
-func (q *Queries) UpdateCargo(ctx context.Context, arg UpdateCargoParams) (UpdateCargoRow, error) {
+func (q *Queries) UpdateCargo(ctx context.Context, arg UpdateCargoParams) (Cargo, error) {
 	row := q.db.QueryRow(ctx, updateCargo,
 		arg.Description,
 		arg.WeightTonnes,
@@ -311,26 +284,25 @@ func (q *Queries) UpdateCargo(ctx context.Context, arg UpdateCargoParams) (Updat
 		arg.ExpectedVersion,
 		arg.ScopeOwnerID,
 	)
-	var i UpdateCargoRow
+	var i Cargo
 	err := row.Scan(
-		&i.Cargo.ID,
-		&i.Cargo.Description,
-		&i.Cargo.WeightTonnes,
-		&i.Cargo.Status,
-		&i.Cargo.VesselID,
-		&i.Cargo.OriginLatitude,
-		&i.Cargo.OriginLongitude,
-		&i.Cargo.OriginFacilityCode,
-		&i.Cargo.DestinationLatitude,
-		&i.Cargo.DestinationLongitude,
-		&i.Cargo.DestinationFacilityCode,
-		&i.Cargo.OwnerClientID,
-		&i.Cargo.Version,
-		&i.Cargo.CreatedAt,
-		&i.Cargo.CreatedBy,
-		&i.Cargo.UpdatedAt,
-		&i.Cargo.UpdatedBy,
-		&i.OwnerRole,
+		&i.ID,
+		&i.Description,
+		&i.WeightTonnes,
+		&i.Status,
+		&i.VesselID,
+		&i.OriginLatitude,
+		&i.OriginLongitude,
+		&i.OriginFacilityCode,
+		&i.DestinationLatitude,
+		&i.DestinationLongitude,
+		&i.DestinationFacilityCode,
+		&i.OwnerClientID,
+		&i.Version,
+		&i.CreatedAt,
+		&i.CreatedBy,
+		&i.UpdatedAt,
+		&i.UpdatedBy,
 	)
 	return i, err
 }

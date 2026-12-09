@@ -95,9 +95,9 @@ func runAPI() {
 	facilityService := service.NewFacilities(repository.NewFacilityRepository(pool), txManager, time.Now)
 	facilities := handlers.NewFacilities(facilityService)
 	vesselStore := repository.NewVesselRepository(pool)
-	vessels := handlers.NewVessels(service.NewVessels(vesselStore, facilityService, txManager, time.Now))
+	vessels := handlers.NewVessels(service.NewVessels(vesselStore, facilityService, txManager, keys, time.Now))
 	cargoes := handlers.NewCargoes(service.NewCargoes(
-		repository.NewCargoRepository(pool), vesselStore, facilityService, txManager, time.Now))
+		repository.NewCargoRepository(pool), vesselStore, facilityService, txManager, keys, time.Now))
 	lc.AddServer(webserver.New(webserver.Options{
 		Listener:       listener,
 		Readiness:      readiness,

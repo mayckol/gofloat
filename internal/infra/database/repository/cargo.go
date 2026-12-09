@@ -34,7 +34,7 @@ func (r *CargoRepository) Get(ctx context.Context, p entity.Principal, id uuid.U
 	if err != nil {
 		return entity.Cargo{}, database.TranslateError(err)
 	}
-	return cargoFromRow(row.Cargo, row.OwnerRole), nil
+	return cargoFromRow(row), nil
 }
 
 // Lock returns cargo visible to p and holds its row lock until the transaction ends.
@@ -43,7 +43,9 @@ func (r *CargoRepository) Lock(ctx context.Context, p entity.Principal, id uuid.
 	if err != nil {
 		return entity.Cargo{}, database.TranslateError(err)
 	}
-	return cargoFromRow(row.Cargo, row.OwnerRole), nil
+	cargo := cargoFromRow(row.Cargo)
+	cargo.OwnerRole = entity.Role(row.OwnerRole)
+	return cargo, nil
 }
 
 // List returns the visible page q selects.
@@ -61,7 +63,7 @@ func (r *CargoRepository) List(ctx context.Context, p entity.Principal, q databa
 	}
 	cargoes := make([]entity.Cargo, 0, len(rows))
 	for _, row := range rows {
-		cargoes = append(cargoes, cargoFromRow(row.Cargo, row.OwnerRole))
+		cargoes = append(cargoes, cargoFromRow(row))
 	}
 	return cargoes, nil
 }
@@ -87,7 +89,7 @@ func (r *CargoRepository) Insert(ctx context.Context, p entity.Principal, c enti
 	if err != nil {
 		return entity.Cargo{}, database.TranslateError(err)
 	}
-	return cargoFromRow(row.Cargo, row.OwnerRole), nil
+	return cargoFromRow(row), nil
 }
 
 // Update writes a visible cargo at c.Version, returning it at the next version. The caller holds
@@ -122,7 +124,7 @@ func (r *CargoRepository) Update(ctx context.Context, p entity.Principal, c enti
 	if err != nil {
 		return entity.Cargo{}, database.TranslateError(err)
 	}
-	return cargoFromRow(row.Cargo, row.OwnerRole), nil
+	return cargoFromRow(row), nil
 }
 
 func cargoScopeOwner(p entity.Principal) pgtype.UUID {
@@ -132,7 +134,7 @@ func cargoScopeOwner(p entity.Principal) pgtype.UUID {
 	return pgUUID(p.ID)
 }
 
-func cargoFromRow(row db.Cargo, ownerRole db.ApiRole) entity.Cargo {
+func cargoFromRow(row db.Cargo) entity.Cargo {
 	return entity.Cargo{
 		ID:           uuid.UUID(row.ID.Bytes),
 		Description:  row.Description,
@@ -150,7 +152,6 @@ func cargoFromRow(row db.Cargo, ownerRole db.ApiRole) entity.Cargo {
 			FacilityCode: optionalText(row.DestinationFacilityCode),
 		},
 		OwnerClientID: uuid.UUID(row.OwnerClientID.Bytes),
-		OwnerRole:     entity.Role(ownerRole),
 		Version:       row.Version,
 		CreatedAt:     row.CreatedAt.Time.UTC(),
 		CreatedBy:     uuid.UUID(row.CreatedBy.Bytes),

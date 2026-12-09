@@ -28,6 +28,21 @@ var clientNamePattern = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 
 var errTTLOutOfRange = fmt.Errorf("%w: the TTL must be above 0 and at most 90d", apperr.ErrValidation)
 
+// checkWriteCredential rechecks the request's key in the live snapshot before a write can commit.
+func checkWriteCredential(keys entity.KeyStore, p entity.Principal, now time.Time) error {
+	if p.CredentialID == "" {
+		return nil
+	}
+	record, found, err := keys.Lookup(p.CredentialID)
+	if err != nil {
+		return err
+	}
+	if !found || record.ClientID != p.ID || !now.Before(record.ExpiresAt) {
+		return apperr.ErrUnauthenticated
+	}
+	return nil
+}
+
 // APIAccess creates and disables API clients and issues and revokes their keys. Rows are never
 // deleted, and a second disable or revoke keeps the first one's time and person.
 type APIAccess struct {

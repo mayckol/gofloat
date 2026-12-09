@@ -17,7 +17,7 @@ const (
 )
 
 // Cargo is a vessel booking. Its endpoints retain their stored coordinates and optional facility
-// codes. OwnerRole is used when checking facility visibility for an edit on the owner's behalf.
+// codes. A locked Cargo includes OwnerRole for checking facility visibility on the owner's behalf.
 type Cargo struct {
 	ID            uuid.UUID
 	Description   string

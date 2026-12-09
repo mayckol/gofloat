@@ -53,7 +53,7 @@ func TestBookingLeavesNoReservationWhenDestinationLookupFails(t *testing.T) {
 	lookupErr := errors.New("facility store unavailable")
 	store := &cargoBookingStore{}
 	cargoes := service.NewCargoes(store, bookingVesselStore{}, unavailableCargoFacility{err: lookupErr},
-		bookingTx{}, func() time.Time { return time.Unix(1, 0) })
+		bookingTx{}, nil, func() time.Time { return time.Unix(1, 0) })
 	code := "NLRTM"
 
 	result, err := cargoes.Book(t.Context(), entity.Principal{ID: uuid.New(), Role: entity.RoleOperator}, service.CargoBooking{
@@ -64,4 +64,21 @@ func TestBookingLeavesNoReservationWhenDestinationLookupFails(t *testing.T) {
 	require.ErrorIs(t, err, lookupErr)
 	assert.Equal(t, entity.Cargo{}, result)
 	assert.Empty(t, store.bookings, "a destination lookup failure leaves no reservation")
+}
+
+func TestBookingLeavesNoReservationWhenTheKeySnapshotIsUnavailable(t *testing.T) {
+	store := &cargoBookingStore{}
+	now := func() time.Time { return time.Unix(1, 0) }
+	keys := database.NewKeySnapshot(nil, database.KeySnapshotOptions{Now: now})
+	cargoes := service.NewCargoes(store, bookingVesselStore{}, nil, bookingTx{}, keys, now)
+	actor := entity.Principal{ID: uuid.New(), Role: entity.RoleOperator, CredentialID: "operator-key"}
+
+	result, err := cargoes.Book(t.Context(), actor, service.CargoBooking{
+		Description: "Grain", WeightTonnes: 2, VesselID: uuid.New(),
+		Origin: entity.NewLocation(1, 2, nil, nil), Destination: entity.NewLocation(3, 4, nil, nil),
+	})
+
+	require.ErrorIs(t, err, entity.ErrKeysUnavailable)
+	assert.Equal(t, entity.Cargo{}, result)
+	assert.Empty(t, store.bookings)
 }
