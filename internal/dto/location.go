@@ -54,13 +54,11 @@ func locationSchema() *z.StructSchema {
 	}, z.Message("must have coordinates, a facility_code, or both"))
 }
 
-// locationOf reads the LocationIn Zog hands to a struct test, which may come by value or by pointer.
-func locationOf(value any) *LocationIn {
-	switch l := value.(type) {
-	case *LocationIn:
-		return l
-	case LocationIn:
-		return &l
+// locationOf reads the coordinate and facility fields shared by vessel and cargo inputs.
+func locationOf(value any) *entity.Location {
+	if in, ok := value.(interface{ Location() entity.Location }); ok {
+		location := in.Location()
+		return &location
 	}
 	return nil
 }

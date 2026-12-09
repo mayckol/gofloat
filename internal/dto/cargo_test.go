@@ -1,0 +1,63 @@
+package dto_test
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/mayckol/gofloat/internal/dto"
+)
+
+func TestCargoInputsNormalizeDescriptionAndValidateExactWeight(t *testing.T) {
+	multibyte := strings.Repeat("船", 500)
+	for _, tt := range []struct {
+		name        string
+		description string
+		weight      string
+		wantWeight  float64
+		wantField   string
+	}{
+		{"empty description", "", "1", 0, "description"},
+		{"whitespace description", "　 ", "1", 0, "description"},
+		{"one character and minimum weight", " 船 ", "0.001", 0.001, ""},
+		{"padded 500 characters and maximum weight", "　" + multibyte + " ", "999999999.999", 999999999.999, ""},
+		{"501 characters", multibyte + "船", "1", 0, "description"},
+		{"negative weight", "A", "-0.001", 0, "weight_tonnes"},
+		{"zero weight", "A", "0", 0, "weight_tonnes"},
+		{"overflow weight", "A", "1000000000", 0, "weight_tonnes"},
+		{"excess decimals", "A", "1.0001", 0, "weight_tonnes"},
+		{"excess decimals rounded by float64", "A", "999999999.99900001", 0, "weight_tonnes"},
+		{"exact exponent", "A", "1e-3", 0.001, ""},
+		{"inexact exponent", "A", "11e-4", 0, "weight_tonnes"},
+		{"quoted weight", "A", `"1"`, 0, "weight_tonnes"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fields := fmt.Sprintf(`"description":%q,"weight_tonnes":%s`, tt.description, tt.weight)
+			var create dto.CreateCargoIn
+			createBody := fmt.Sprintf(`{%s,"vessel_id":%q,"origin":{"latitude":0,"longitude":0},"destination":{"facility_code":"NLRTM"}}`, fields, vesselID)
+			createErr := parse(t, &create, http.MethodPost, "/cargoes", "/cargoes", createBody)
+			var edit dto.EditCargoIn
+			editErr := parse(t, &edit, http.MethodPatch, "/cargoes/{id}", "/cargoes/"+vesselID, "{"+fields+"}", "If-Match", `"1"`)
+
+			if tt.wantField != "" {
+				assert.Equal(t, []string{tt.wantField}, fieldsOf(t, createErr), "create")
+				assert.Equal(t, []string{tt.wantField}, fieldsOf(t, editErr), "edit")
+				return
+			}
+			require.NoError(t, createErr)
+			require.NoError(t, editErr)
+			wantDescription := strings.TrimSpace(tt.description)
+			booking, changes := create.Booking(), edit.Changes()
+			assert.Equal(t, wantDescription, booking.Description)
+			assert.Equal(t, tt.wantWeight, booking.WeightTonnes)
+			require.NotNil(t, changes.Description)
+			require.NotNil(t, changes.WeightTonnes)
+			assert.Equal(t, wantDescription, *changes.Description)
+			assert.Equal(t, tt.wantWeight, *changes.WeightTonnes)
+		})
+	}
+}

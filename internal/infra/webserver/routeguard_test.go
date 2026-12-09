@@ -42,7 +42,9 @@ func unguardedRoutes(t *testing.T, routes chi.Routes) []string {
 
 // productionRouter is the router built the way cmd/api builds it, with every route cmd/api mounts.
 func productionRouter() chi.Routes {
-	mount := routes.Mount(routes.Handlers{Facilities: &handlers.Facilities{}, Vessels: &handlers.Vessels{}})
+	mount := routes.Mount(routes.Handlers{
+		Facilities: &handlers.Facilities{}, Vessels: &handlers.Vessels{}, Cargoes: &handlers.Cargoes{},
+	})
 	return newRouter(Options{Routes: mount}, &Readiness{}).(chi.Routes)
 }
 
