@@ -89,7 +89,13 @@ func NewCargoes(store database.CargoStore, vessels database.VesselStore, facilit
 // Get finds one booking within p's scope.
 func (s *Cargoes) Get(ctx context.Context, p entity.Principal, id uuid.UUID) (entity.Cargo, error) {
 	c, err := s.store.Get(ctx, p, id)
-	return c, cargoStoreError(err)
+	if err != nil {
+		return c, cargoStoreError(err)
+	}
+	if err := checkCredential(s.keys, p, s.now()); err != nil {
+		return entity.Cargo{}, err
+	}
+	return c, nil
 }
 
 // List returns up to q.Limit bookings visible to p, in repository sort order.
@@ -98,6 +104,9 @@ func (s *Cargoes) List(ctx context.Context, p entity.Principal, q database.Cargo
 	q.Limit++ // Read one extra row to establish whether there is a next page.
 	cargoes, err := s.store.List(ctx, p, q)
 	if err != nil {
+		return CargoPage{}, err
+	}
+	if err := checkCredential(s.keys, p, s.now()); err != nil {
 		return CargoPage{}, err
 	}
 	return CargoPage{Cargoes: cargoes[:min(limit, len(cargoes))], More: len(cargoes) > limit}, nil
@@ -125,14 +134,14 @@ func (s *Cargoes) Book(ctx context.Context, p entity.Principal, b CargoBooking) 
 		if err := s.checkCapacity(ctx, v, c.WeightTonnes, nil); err != nil {
 			return err
 		}
-		if err := checkWriteCredential(s.keys, p, s.now()); err != nil {
+		if err := checkCredential(s.keys, p, s.now()); err != nil {
 			return err
 		}
 		persisted, err = s.store.Insert(ctx, p, c)
 		if err != nil {
 			return err
 		}
-		return checkWriteCredential(s.keys, p, s.now())
+		return checkCredential(s.keys, p, s.now())
 	})
 	if err != nil {
 		return entity.Cargo{}, err
@@ -177,7 +186,7 @@ func (s *Cargoes) change(ctx context.Context, p entity.Principal, id uuid.UUID, 
 		if err != nil {
 			return cargoStoreError(err)
 		}
-		if err := checkWriteCredential(s.keys, p, s.now()); err != nil {
+		if err := checkCredential(s.keys, p, s.now()); err != nil {
 			return err
 		}
 		if c.Version != version {
@@ -187,14 +196,14 @@ func (s *Cargoes) change(ctx context.Context, p entity.Principal, id uuid.UUID, 
 			return err
 		}
 		c.UpdatedAt = s.now().UTC()
-		if err := checkWriteCredential(s.keys, p, c.UpdatedAt); err != nil {
+		if err := checkCredential(s.keys, p, c.UpdatedAt); err != nil {
 			return err
 		}
 		persisted, err = s.store.Update(ctx, p, c)
 		if err != nil {
 			return cargoStoreError(err)
 		}
-		return checkWriteCredential(s.keys, p, s.now())
+		return checkCredential(s.keys, p, s.now())
 	})
 	if err != nil {
 		return entity.Cargo{}, err
