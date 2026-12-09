@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
@@ -143,6 +145,55 @@ func cargoProblem(t *testing.T, rec *httptest.ResponseRecorder, status int, code
 	assert.Equal(t, code, body["code"], rec.Body.String())
 	assert.Empty(t, rec.Header().Get("ETag"))
 	return body
+}
+
+func TestCargoReadsRejectAKeyThatExpiresWhileWaitingForAConnection(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		collection bool
+	}{{"get", false}, {"list", true}} {
+		t.Run(tt.name, func(t *testing.T) {
+			env := newCargoEnv(t)
+			vessel := env.createVessel(t, `{"name":"Blocked read","capacity_tonnes":10}`)
+			path := env.book(t, env.operatorA, vessel["id"], "7")
+			if tt.collection {
+				path = cargoPath
+			}
+
+			conns := make([]*pgxpool.Conn, env.pool.Config().MaxConns)
+			for i := range conns {
+				conn, err := env.pool.Acquire(t.Context())
+				require.NoError(t, err)
+				defer conn.Release()
+				conns[i] = conn
+			}
+			env.spans.Reset()
+			reply := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				defer close(reply)
+				reply <- env.do(http.MethodGet, path, env.operatorA, "")
+			}()
+			t.Cleanup(func() { <-reply })
+
+			// With every connection held, the acquire span marks an authenticated read entering the pool.
+			require.Eventually(t, func() bool {
+				return slices.ContainsFunc(env.spans.Started(), func(span sdktrace.ReadWriteSpan) bool {
+					return span.Name() == "pool.acquire"
+				})
+			}, 3*time.Second, 10*time.Millisecond, "cargo read never reached the connection pool")
+			env.clock.Store(&env.operatorAExpiry)
+			conns[0].Release()
+
+			rec := <-reply
+			body := cargoProblem(t, rec, http.StatusUnauthorized, "auth.unauthenticated")
+			assert.Equal(t, `ApiKey realm="gofloat"`, rec.Header().Get("WWW-Authenticate"))
+			assert.Equal(t, map[string]any{
+				"type": "about:blank", "title": "Unauthorized", "status": float64(http.StatusUnauthorized),
+				"detail": "Authentication is required.", "code": "auth.unauthenticated",
+				"request_id": rec.Header().Get("X-Request-ID"),
+			}, body)
+		})
+	}
 }
 
 func TestCargoValidatesBothEndpointsAndPreservesSnapshots(t *testing.T) {

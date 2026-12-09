@@ -143,7 +143,7 @@ func (s *Vessels) Edit(ctx context.Context, p entity.Principal, id uuid.UUID, ve
 		if err != nil {
 			return err
 		}
-		if err := checkWriteCredential(s.keys, p, s.now()); err != nil {
+		if err := checkCredential(s.keys, p, s.now()); err != nil {
 			return err
 		}
 		if v.Version != version {
@@ -162,7 +162,7 @@ func (s *Vessels) Edit(ctx context.Context, p entity.Principal, id uuid.UUID, ve
 		if err := s.save(ctx, p, v); err != nil {
 			return err
 		}
-		return checkWriteCredential(s.keys, p, s.now())
+		return checkCredential(s.keys, p, s.now())
 	})
 	if err != nil {
 		return entity.Vessel{}, vesselWriteError(err)
@@ -208,7 +208,7 @@ func (s *Vessels) Delete(ctx context.Context, p entity.Principal, id uuid.UUID, 
 		if err != nil {
 			return err
 		}
-		if err := checkWriteCredential(s.keys, p, s.now()); err != nil {
+		if err := checkCredential(s.keys, p, s.now()); err != nil {
 			return err
 		}
 		if v.Deleted() {
@@ -231,7 +231,7 @@ func (s *Vessels) Delete(ctx context.Context, p entity.Principal, id uuid.UUID, 
 		if err := s.save(ctx, p, v); err != nil {
 			return err
 		}
-		return checkWriteCredential(s.keys, p, s.now())
+		return checkCredential(s.keys, p, s.now())
 	})
 	return vesselWriteError(err)
 }
