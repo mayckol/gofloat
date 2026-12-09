@@ -1,4 +1,4 @@
-package database
+package repository
 
 import (
 	"context"
@@ -11,24 +11,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mayckol/gofloat/internal/entity"
+	"github.com/mayckol/gofloat/internal/infra/database"
 	db "github.com/mayckol/gofloat/internal/infra/database/sqlc"
 )
 
-// FacilityQuery selects one page of facilities, sorted by code.
-type FacilityQuery struct {
-	// AfterCode starts the page after this code; empty starts at the first.
-	AfterCode string
-	// Kind keeps only this kind; empty keeps every kind.
-	Kind string
-	// IncludeInactive keeps deactivated facilities too.
-	IncludeInactive bool
-	// VisibleTo keeps only the public facilities and those of this client; nil keeps every owner's.
-	VisibleTo *uuid.UUID
-	Limit     int
-}
-
-// FacilityRepository stores facilities. Its errors come through TranslateError: a missing row is
-// ErrNotFound, a taken code or active name ErrUniqueViolation, an unknown owner ErrFKViolation.
+// FacilityRepository stores facilities. Its errors come through database.TranslateError: a missing row is
+// database.ErrNotFound, a taken code or active name database.ErrUniqueViolation, an unknown owner database.ErrFKViolation.
 type FacilityRepository struct {
 	pool *pgxpool.Pool
 }
@@ -39,20 +27,20 @@ func NewFacilityRepository(pool *pgxpool.Pool) *FacilityRepository {
 }
 
 func (r *FacilityRepository) queries(ctx context.Context) *db.Queries {
-	return db.New(QuerierFrom(ctx, r.pool))
+	return db.New(database.QuerierFrom(ctx, r.pool))
 }
 
 // Get returns the facility with code, active or not.
 func (r *FacilityRepository) Get(ctx context.Context, code string) (entity.Facility, error) {
 	row, err := r.queries(ctx).GetFacility(ctx, code)
 	if err != nil {
-		return entity.Facility{}, TranslateError(err)
+		return entity.Facility{}, database.TranslateError(err)
 	}
 	return facilityFromRow(row), nil
 }
 
 // List returns the page q selects.
-func (r *FacilityRepository) List(ctx context.Context, q FacilityQuery) ([]entity.Facility, error) {
+func (r *FacilityRepository) List(ctx context.Context, q database.FacilityQuery) ([]entity.Facility, error) {
 	rows, err := r.queries(ctx).ListFacilities(ctx, db.ListFacilitiesParams{
 		AfterCode:       q.AfterCode,
 		Kind:            db.NullFacilityKind{FacilityKind: db.FacilityKind(q.Kind), Valid: q.Kind != ""},
@@ -61,7 +49,7 @@ func (r *FacilityRepository) List(ctx context.Context, q FacilityQuery) ([]entit
 		RowLimit:        int32(q.Limit), // at most 101: the request rules cap the limit at 100
 	})
 	if err != nil {
-		return nil, TranslateError(err)
+		return nil, database.TranslateError(err)
 	}
 	facilities := make([]entity.Facility, 0, len(rows))
 	for _, row := range rows {
@@ -84,13 +72,13 @@ func (r *FacilityRepository) Insert(ctx context.Context, f entity.Facility) (ent
 		CreatedBy:     pgNullableUUID(f.CreatedBy),
 	})
 	if err != nil {
-		return entity.Facility{}, TranslateError(err)
+		return entity.Facility{}, database.TranslateError(err)
 	}
 	return facilityFromRow(row), nil
 }
 
 // Update writes the changeable fields of f if the stored facility is still at f.Version, and returns it
-// at the next version. A facility that changed in between gives ErrVersionMismatch.
+// at the next version. A facility that changed in between gives database.ErrVersionMismatch.
 func (r *FacilityRepository) Update(ctx context.Context, f entity.Facility) (entity.Facility, error) {
 	row, err := r.queries(ctx).UpdateFacility(ctx, db.UpdateFacilityParams{
 		Name:            f.Name,
@@ -105,10 +93,10 @@ func (r *FacilityRepository) Update(ctx context.Context, f entity.Facility) (ent
 		ExpectedVersion: f.Version,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return entity.Facility{}, ErrVersionMismatch
+		return entity.Facility{}, database.ErrVersionMismatch
 	}
 	if err != nil {
-		return entity.Facility{}, TranslateError(err)
+		return entity.Facility{}, database.TranslateError(err)
 	}
 	return facilityFromRow(row), nil
 }

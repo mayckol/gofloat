@@ -30,7 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mayckol/gofloat/internal/entity"
-	"github.com/mayckol/gofloat/internal/infra/database"
+	"github.com/mayckol/gofloat/internal/infra/database/repository"
 	"github.com/mayckol/gofloat/internal/service"
 	"github.com/mayckol/gofloat/internal/testbin"
 	"github.com/mayckol/gofloat/internal/testdb"
@@ -623,7 +623,7 @@ func issueAdminKey(t *testing.T, databaseURL string) string {
 	require.NoError(t, err)
 	defer pool.Close()
 	createClient(t, pool, "final-write")
-	key, _, err := service.NewAPIAccess(database.NewAPIAccessRepository(pool)).CreateKey(t.Context(),
+	key, _, err := service.NewAPIAccess(repository.NewAPIAccessRepository(pool)).CreateKey(t.Context(),
 		service.NewKey{ClientName: "final-write", Env: "live"})
 	require.NoError(t, err)
 	return key

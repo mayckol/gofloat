@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -35,4 +36,26 @@ type VesselStore interface {
 	InsertPosition(ctx context.Context, p entity.VesselPosition) error
 	Position(ctx context.Context, vesselID, id uuid.UUID) (entity.VesselPosition, error)
 	LatestPosition(ctx context.Context, vesselID uuid.UUID) (entity.VesselPosition, error)
+}
+
+// FacilityQuery selects one page of facilities, sorted by code.
+type FacilityQuery struct {
+	// AfterCode starts the page after this code; empty starts at the first.
+	AfterCode string
+	// Kind keeps only this kind; empty keeps every kind.
+	Kind string
+	// IncludeInactive keeps deactivated facilities too.
+	IncludeInactive bool
+	// VisibleTo keeps only the public facilities and those of this client; nil keeps every owner's.
+	VisibleTo *uuid.UUID
+	Limit     int
+}
+
+// VesselQuery selects one page of vessels, newest first, after the vessel (AfterCreatedAt, AfterID).
+// A zero AfterCreatedAt starts at the newest.
+type VesselQuery struct {
+	AfterCreatedAt time.Time
+	AfterID        uuid.UUID
+	IncludeDeleted bool
+	Limit          int
 }

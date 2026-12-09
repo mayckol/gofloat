@@ -73,7 +73,8 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
   internal/dto/                     # JSON request/response shapes, location, page, problem
   internal/service/                 # SERVICES: business logic; depends only on the repository interfaces
   internal/service/mocks/           # service mocks for handler tests
-  internal/infra/database/          # REPOSITORIES: interfaces.go (every repository interface + TxManager) and their Postgres implementations
+  internal/infra/database/          # interfaces.go (every repository interface + TxManager), pool, transactions, error sentinels, migrations
+  internal/infra/database/repository/  # REPOSITORIES: the Postgres implementations of interfaces.go (sqlc rows -> internal/entity)
   internal/infra/database/mocks/    # mockgen output of interfaces.go
   internal/infra/database/migrations/  # golang-migrate SQL, embedded in the binary
   internal/infra/database/queries/  # sqlc input

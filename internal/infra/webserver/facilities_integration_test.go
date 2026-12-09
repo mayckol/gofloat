@@ -18,6 +18,7 @@ import (
 
 	"github.com/mayckol/gofloat/internal/entity"
 	"github.com/mayckol/gofloat/internal/infra/database"
+	"github.com/mayckol/gofloat/internal/infra/database/repository"
 	"github.com/mayckol/gofloat/internal/infra/webserver"
 	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
 	"github.com/mayckol/gofloat/internal/infra/webserver/routes"
@@ -38,7 +39,7 @@ type facilityEnv struct {
 func newFacilityEnv(t *testing.T) facilityEnv {
 	t.Helper()
 	pool, _ := testdb.New(t)
-	repo := database.NewAPIAccessRepository(pool)
+	repo := repository.NewAPIAccessRepository(pool)
 	clientA := dbAuthClient(t, repo, "acme", entity.RoleViewer)
 	clientB := dbAuthClient(t, repo, "globex", entity.RoleViewer)
 	tracker := dbAuthClient(t, repo, "platform-tracker", entity.RoleTracker)
@@ -51,7 +52,7 @@ func newFacilityEnv(t *testing.T) facilityEnv {
 	snapshot := dbAuthSnapshot(t, repo, time.Minute, 2*time.Minute)
 
 	facilities := handlers.NewFacilities(service.NewFacilities(
-		database.NewFacilityRepository(pool), database.NewTxManager(pool), time.Now))
+		repository.NewFacilityRepository(pool), database.NewTxManager(pool), time.Now))
 	env.srv = webserver.New(dbAuthOptions(snapshot, time.Now, routes.Mount(routes.Handlers{Facilities: facilities})))
 	return env
 }

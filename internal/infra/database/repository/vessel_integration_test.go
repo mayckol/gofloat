@@ -1,6 +1,6 @@
 //go:build integration
 
-package database_test
+package repository_test
 
 import (
 	"testing"
@@ -11,17 +11,17 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mayckol/gofloat/internal/entity"
-	"github.com/mayckol/gofloat/internal/infra/database"
+	"github.com/mayckol/gofloat/internal/infra/database/repository"
 	"github.com/mayckol/gofloat/internal/testdb"
 )
 
 // The position log is add-only (A4): even direct SQL can neither change nor remove a row.
 func TestVesselPositionsRefuseUpdateDeleteAndTruncate(t *testing.T) {
 	pool, _ := testdb.New(t)
-	access := database.NewAPIAccessRepository(pool)
+	access := repository.NewAPIAccessRepository(pool)
 	client, err := access.CreateClient(t.Context(), uuid.Must(uuid.NewV7()), "fleet", string(entity.RoleFleetAdmin))
 	require.NoError(t, err)
-	repo := database.NewVesselRepository(pool)
+	repo := repository.NewVesselRepository(pool)
 	now := time.Now().UTC()
 	location := entity.NewLocation(1, 2, nil, nil)
 	vessel := entity.Vessel{ID: uuid.Must(uuid.NewV7()), Name: "Aurora", CapacityTonnes: 10, Location: &location,

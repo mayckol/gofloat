@@ -20,6 +20,7 @@ import (
 
 	"github.com/mayckol/gofloat/internal/entity"
 	"github.com/mayckol/gofloat/internal/infra/database"
+	"github.com/mayckol/gofloat/internal/infra/database/repository"
 	"github.com/mayckol/gofloat/internal/infra/webserver/middleware"
 	"github.com/mayckol/gofloat/internal/testdb"
 )
@@ -67,7 +68,7 @@ func clientRoles(t *testing.T, pool *pgxpool.Pool) map[string]string {
 	return roles
 }
 
-func demoKeys(t *testing.T, repo *database.APIAccessRepository) map[string]database.APIKey {
+func demoKeys(t *testing.T, repo *repository.APIAccessRepository) map[string]database.APIKey {
 	t.Helper()
 	keys := map[string]database.APIKey{}
 	for _, keyID := range demoKeyIDs {
@@ -80,7 +81,7 @@ func demoKeys(t *testing.T, repo *database.APIAccessRepository) map[string]datab
 
 func TestDemoSeedCreatesOneClientPerRoleAndChangesNothingWhenRunAgain(t *testing.T) {
 	pool, _ := testdb.New(t)
-	repo := database.NewAPIAccessRepository(pool)
+	repo := repository.NewAPIAccessRepository(pool)
 	wantRoles := map[string]string{}
 	for _, demo := range demoClientRoles {
 		wantRoles[demo.client] = string(demo.role)
@@ -107,7 +108,7 @@ func TestDemoSeedCreatesOneClientPerRoleAndChangesNothingWhenRunAgain(t *testing
 
 func TestDemoSeedAddsAPrivateWarehouseOfTheDemoOperatorAndKeepsItsEdits(t *testing.T) {
 	pool, _ := testdb.New(t)
-	repo := database.NewFacilityRepository(pool)
+	repo := repository.NewFacilityRepository(pool)
 
 	applyDemoSeed(t, pool)
 
@@ -129,7 +130,7 @@ func TestDemoSeedAddsAPrivateWarehouseOfTheDemoOperatorAndKeepsItsEdits(t *testi
 
 func TestDemoSeedAddsVesselsWithTheirFirstPositionAndKeepsTheirMoves(t *testing.T) {
 	pool, _ := testdb.New(t)
-	repo := database.NewVesselRepository(pool)
+	repo := repository.NewVesselRepository(pool)
 	aurora := uuid.MustParse("019af0d0-0000-7000-8000-000000000101")
 
 	applyDemoSeed(t, pool)
@@ -160,7 +161,7 @@ var envExampleKeyLine = regexp.MustCompile(`(?m)^# (DEMO_[A-Z_]+_API_KEY)=(\S+)$
 
 func TestEveryDemoKeyInEnvExampleAuthenticatesAsItsClientAndRole(t *testing.T) {
 	pool, _ := testdb.New(t)
-	repo := database.NewAPIAccessRepository(pool)
+	repo := repository.NewAPIAccessRepository(pool)
 	applyDemoSeed(t, pool)
 	snapshot := database.NewKeySnapshot(repo, database.KeySnapshotOptions{
 		Interval: 100 * time.Millisecond, MaxAge: time.Minute, Logger: zap.NewNop(),

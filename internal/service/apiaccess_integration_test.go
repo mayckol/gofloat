@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/mayckol/gofloat/internal/infra/database"
+	"github.com/mayckol/gofloat/internal/infra/database/repository"
 	"github.com/mayckol/gofloat/internal/service"
 	"github.com/mayckol/gofloat/internal/testdb"
 	"github.com/mayckol/gofloat/pkg/apperr"
@@ -20,7 +20,7 @@ import (
 // still stops the key: the insert waits for the disable and then refuses the client.
 func TestCreateKeyRefusesAClientDisabledBetweenTheLookupAndTheInsert(t *testing.T) {
 	pool, _ := testdb.New(t)
-	access := service.NewAPIAccess(database.NewAPIAccessRepository(pool))
+	access := service.NewAPIAccess(repository.NewAPIAccessRepository(pool))
 	_, err := access.CreateClient(t.Context(), "acme", "viewer")
 	require.NoError(t, err)
 

@@ -1,29 +1,20 @@
-package database
+package repository
 
 import (
 	"context"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mayckol/gofloat/internal/entity"
+	"github.com/mayckol/gofloat/internal/infra/database"
 	db "github.com/mayckol/gofloat/internal/infra/database/sqlc"
 )
 
-// VesselQuery selects one page of vessels, newest first, after the vessel (AfterCreatedAt, AfterID).
-// A zero AfterCreatedAt starts at the newest.
-type VesselQuery struct {
-	AfterCreatedAt time.Time
-	AfterID        uuid.UUID
-	IncludeDeleted bool
-	Limit          int
-}
-
-// VesselRepository stores vessels and their position log. Its errors come through TranslateError: a
-// missing row is ErrNotFound, a taken name ErrUniqueViolation, a second correction of a position
-// ErrUniqueViolation on vessel_positions_corrects_id_key.
+// VesselRepository stores vessels and their position log. Its errors come through database.TranslateError: a
+// missing row is database.ErrNotFound, a taken name database.ErrUniqueViolation, a second correction of a position
+// database.ErrUniqueViolation on vessel_positions_corrects_id_key.
 type VesselRepository struct {
 	pool *pgxpool.Pool
 }
@@ -34,14 +25,14 @@ func NewVesselRepository(pool *pgxpool.Pool) *VesselRepository {
 }
 
 func (r *VesselRepository) queries(ctx context.Context) *db.Queries {
-	return db.New(QuerierFrom(ctx, r.pool))
+	return db.New(database.QuerierFrom(ctx, r.pool))
 }
 
 // Get returns the vessel with id, deleted or not.
 func (r *VesselRepository) Get(ctx context.Context, id uuid.UUID) (entity.Vessel, error) {
 	row, err := r.queries(ctx).GetVessel(ctx, pgUUID(id))
 	if err != nil {
-		return entity.Vessel{}, TranslateError(err)
+		return entity.Vessel{}, database.TranslateError(err)
 	}
 	return vesselFromRow(row.Vessel, row.FacilityOwnerClientID), nil
 }
@@ -51,13 +42,13 @@ func (r *VesselRepository) Get(ctx context.Context, id uuid.UUID) (entity.Vessel
 func (r *VesselRepository) Lock(ctx context.Context, id uuid.UUID) (entity.Vessel, error) {
 	row, err := r.queries(ctx).LockVessel(ctx, pgUUID(id))
 	if err != nil {
-		return entity.Vessel{}, TranslateError(err)
+		return entity.Vessel{}, database.TranslateError(err)
 	}
 	return vesselFromRow(row, pgtype.UUID{}), nil
 }
 
 // List returns the page q selects.
-func (r *VesselRepository) List(ctx context.Context, q VesselQuery) ([]entity.Vessel, error) {
+func (r *VesselRepository) List(ctx context.Context, q database.VesselQuery) ([]entity.Vessel, error) {
 	params := db.ListVesselsParams{
 		AfterCreatedAt: pgtype.Timestamptz{Time: q.AfterCreatedAt, Valid: true},
 		AfterID:        pgUUID(q.AfterID),
@@ -74,7 +65,7 @@ func (r *VesselRepository) List(ctx context.Context, q VesselQuery) ([]entity.Ve
 		rows, err = r.queries(ctx).ListVessels(ctx, params)
 	}
 	if err != nil {
-		return nil, TranslateError(err)
+		return nil, database.TranslateError(err)
 	}
 	vessels := make([]entity.Vessel, 0, len(rows))
 	for _, row := range rows {
@@ -96,7 +87,7 @@ func (r *VesselRepository) listWithDeleted(ctx context.Context, params db.ListVe
 // Insert stores v at version 1, updated when and by whom it was created.
 func (r *VesselRepository) Insert(ctx context.Context, v entity.Vessel) error {
 	latitude, longitude, facility := locationParams(v.Location)
-	return TranslateError(r.queries(ctx).InsertVessel(ctx, db.InsertVesselParams{
+	return database.TranslateError(r.queries(ctx).InsertVessel(ctx, db.InsertVesselParams{
 		ID:             pgUUID(v.ID),
 		Name:           v.Name,
 		CapacityTonnes: v.CapacityTonnes,
@@ -112,7 +103,7 @@ func (r *VesselRepository) Insert(ctx context.Context, v entity.Vessel) error {
 // lock from Lock and has checked the version.
 func (r *VesselRepository) Update(ctx context.Context, v entity.Vessel) error {
 	latitude, longitude, facility := locationParams(v.Location)
-	return TranslateError(r.queries(ctx).UpdateVessel(ctx, db.UpdateVesselParams{
+	return database.TranslateError(r.queries(ctx).UpdateVessel(ctx, db.UpdateVesselParams{
 		ID:             pgUUID(v.ID),
 		Name:           v.Name,
 		CapacityTonnes: v.CapacityTonnes,
@@ -129,7 +120,7 @@ func (r *VesselRepository) Update(ctx context.Context, v entity.Vessel) error {
 // InsertPosition appends p to its vessel's log.
 func (r *VesselRepository) InsertPosition(ctx context.Context, p entity.VesselPosition) error {
 	_, _, facility := locationParams(&p.Location)
-	return TranslateError(r.queries(ctx).InsertVesselPosition(ctx, db.InsertVesselPositionParams{
+	return database.TranslateError(r.queries(ctx).InsertVesselPosition(ctx, db.InsertVesselPositionParams{
 		ID:           pgUUID(p.ID),
 		VesselID:     pgUUID(p.VesselID),
 		Latitude:     *p.Location.Latitude,
@@ -146,7 +137,7 @@ func (r *VesselRepository) InsertPosition(ctx context.Context, p entity.VesselPo
 func (r *VesselRepository) Position(ctx context.Context, vesselID, id uuid.UUID) (entity.VesselPosition, error) {
 	row, err := r.queries(ctx).GetVesselPosition(ctx, db.GetVesselPositionParams{ID: pgUUID(id), VesselID: pgUUID(vesselID)})
 	if err != nil {
-		return entity.VesselPosition{}, TranslateError(err)
+		return entity.VesselPosition{}, database.TranslateError(err)
 	}
 	return positionFromRow(row), nil
 }
@@ -155,7 +146,7 @@ func (r *VesselRepository) Position(ctx context.Context, vesselID, id uuid.UUID)
 func (r *VesselRepository) LatestPosition(ctx context.Context, vesselID uuid.UUID) (entity.VesselPosition, error) {
 	row, err := r.queries(ctx).GetLatestVesselPosition(ctx, pgUUID(vesselID))
 	if err != nil {
-		return entity.VesselPosition{}, TranslateError(err)
+		return entity.VesselPosition{}, database.TranslateError(err)
 	}
 	return positionFromRow(row), nil
 }

@@ -1,6 +1,6 @@
 //go:build integration
 
-package database_test
+package repository_test
 
 import (
 	"crypto/sha256"
@@ -10,10 +10,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/mayckol/gofloat/internal/infra/database"
+	"github.com/mayckol/gofloat/internal/infra/database/repository"
 	"github.com/mayckol/gofloat/internal/testdb"
 )
 
@@ -121,16 +123,19 @@ func TestAPIAccessSchemaRefusesRowsTheCLINeverWrites(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			pool, _ := testdb.New(t)
-			exec(t, pool, "INSERT INTO api_clients (id, name, role) VALUES ('"+apiAccessClientID+"', 'acme', 'viewer')")
+			_, err := pool.Exec(t.Context(), "INSERT INTO api_clients (id, name, role) VALUES ('"+apiAccessClientID+"', 'acme', 'viewer')")
+			require.NoError(t, err)
 
-			_, err := pool.Exec(t.Context(), tt.sql)
+			_, err = pool.Exec(t.Context(), tt.sql)
 
 			if tt.wantCode == "" {
 				require.NoError(t, err, tt.sql)
 				return
 			}
-			require.Error(t, err, "stored: %s", tt.sql)
-			assertPgError(t, err, tt.wantCode, tt.wantConstraint)
+			var pgErr *pgconn.PgError
+			require.ErrorAs(t, err, &pgErr, "stored: %s", tt.sql)
+			assert.Equal(t, tt.wantCode, pgErr.Code, "SQLSTATE")
+			assert.Equal(t, tt.wantConstraint, pgErr.ConstraintName, "constraint name")
 		})
 	}
 }
@@ -291,20 +296,20 @@ func TestAPIAccessRepositoryMarkKeysUsedKeepsTheLatestUseAndLeavesUpdatedAtAlone
 	}
 }
 
-func newAPIAccessRepository(t *testing.T) *database.APIAccessRepository {
+func newAPIAccessRepository(t *testing.T) *repository.APIAccessRepository {
 	t.Helper()
 	pool, _ := testdb.New(t)
-	return database.NewAPIAccessRepository(pool)
+	return repository.NewAPIAccessRepository(pool)
 }
 
-func createAPIAccessClient(t *testing.T, repo *database.APIAccessRepository, name, role string) database.APIClient {
+func createAPIAccessClient(t *testing.T, repo *repository.APIAccessRepository, name, role string) database.APIClient {
 	t.Helper()
 	client, err := repo.CreateClient(t.Context(), uuid.Must(uuid.NewV7()), name, role)
 	require.NoError(t, err)
 	return client
 }
 
-func createAPIAccessKey(t *testing.T, repo *database.APIAccessRepository, clientID uuid.UUID, keyID string,
+func createAPIAccessKey(t *testing.T, repo *repository.APIAccessRepository, clientID uuid.UUID, keyID string,
 	createdAt time.Time, ttl time.Duration,
 ) database.APIKey {
 	t.Helper()

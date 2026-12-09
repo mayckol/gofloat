@@ -4,9 +4,11 @@ package database_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/mayckol/gofloat/internal/entity"
 	"github.com/mayckol/gofloat/internal/infra/database"
+	"github.com/mayckol/gofloat/internal/infra/database/repository"
 	"github.com/mayckol/gofloat/internal/infra/webserver/webservertest"
 	"github.com/mayckol/gofloat/internal/testdb"
 )
@@ -41,7 +44,8 @@ func inSnapshot(s *database.KeySnapshot, keyID string) bool {
 }
 
 func TestKeySnapshotLoadsOnlyLiveKeysAndDropsAKeyRevokedAfterTheLoad(t *testing.T) {
-	repo := newAPIAccessRepository(t)
+	pool, _ := testdb.New(t)
+	repo := repository.NewAPIAccessRepository(pool)
 	acme := createAPIAccessClient(t, repo, "acme", "operator")
 	gone := createAPIAccessClient(t, repo, "gone", "admin")
 	now := time.Now()
@@ -82,7 +86,8 @@ func TestKeySnapshotLoadsOnlyLiveKeysAndDropsAKeyRevokedAfterTheLoad(t *testing.
 }
 
 func TestKeySnapshotWritesLastUsedAtAndLeavesUpdatedAtAlone(t *testing.T) {
-	repo := newAPIAccessRepository(t)
+	pool, _ := testdb.New(t)
+	repo := repository.NewAPIAccessRepository(pool)
 	client := createAPIAccessClient(t, repo, "acme", "viewer")
 	createAPIAccessKey(t, repo, client.ID, "KeyA00000000", time.Now().Add(-time.Hour), 24*time.Hour)
 	createAPIAccessKey(t, repo, client.ID, "KeyB00000000", time.Now().Add(-time.Hour), 24*time.Hour)
@@ -107,7 +112,7 @@ func TestKeySnapshotWritesLastUsedAtAndLeavesUpdatedAtAlone(t *testing.T) {
 
 func TestKeySnapshotKeepsTheLastKeysAndCountsTheErrorWhenAReloadFails(t *testing.T) {
 	pool, _ := testdb.New(t)
-	repo := database.NewAPIAccessRepository(pool)
+	repo := repository.NewAPIAccessRepository(pool)
 	client := createAPIAccessClient(t, repo, "acme", "viewer")
 	createAPIAccessKey(t, repo, client.ID, "Live00000001", time.Now().Add(-time.Hour), 24*time.Hour)
 	provider, reader := webservertest.NewMeterProvider()
@@ -142,4 +147,28 @@ func refreshErrors(t *testing.T, reader *sdkmetric.ManualReader) int64 {
 	}
 	require.Fail(t, "auth.key.refresh.errors not collected")
 	return 0
+}
+
+// createAPIAccessClient and createAPIAccessKey store a client and a key for the snapshot to load.
+func createAPIAccessClient(t *testing.T, repo *repository.APIAccessRepository, name, role string) database.APIClient {
+	t.Helper()
+	client, err := repo.CreateClient(t.Context(), uuid.Must(uuid.NewV7()), name, role)
+	require.NoError(t, err)
+	return client
+}
+
+func createAPIAccessKey(t *testing.T, repo *repository.APIAccessRepository, clientID uuid.UUID, keyID string,
+	createdAt time.Time, ttl time.Duration,
+) database.APIKey {
+	t.Helper()
+	key, err := repo.CreateKey(t.Context(), database.NewAPIKey{
+		KeyID:      keyID,
+		Env:        "live",
+		ClientID:   clientID,
+		SecretHash: sha256.Sum256([]byte(keyID)),
+		CreatedAt:  createdAt,
+		ExpiresAt:  createdAt.Add(ttl),
+	})
+	require.NoError(t, err)
+	return key
 }

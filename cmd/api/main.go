@@ -14,6 +14,7 @@ import (
 
 	"github.com/mayckol/gofloat/configs"
 	"github.com/mayckol/gofloat/internal/infra/database"
+	"github.com/mayckol/gofloat/internal/infra/database/repository"
 	"github.com/mayckol/gofloat/internal/infra/lifecycle"
 	"github.com/mayckol/gofloat/internal/infra/logger"
 	"github.com/mayckol/gofloat/internal/infra/telemetry"
@@ -78,7 +79,7 @@ func runAPI() {
 		pool.Close()
 		return nil
 	})
-	keys := database.NewKeySnapshot(database.NewAPIAccessRepository(pool), database.KeySnapshotOptions{
+	keys := database.NewKeySnapshot(repository.NewAPIAccessRepository(pool), database.KeySnapshotOptions{
 		Interval:      cfg.AuthRefreshInterval,
 		MaxAge:        cfg.AuthMaxSnapshotAge,
 		MeterProvider: tel.MeterProvider(),
@@ -91,10 +92,10 @@ func runAPI() {
 	readiness.Register("postgres", database.PingCheck(pool))
 	readiness.Register("auth_keys", keys.ReadyCheck)
 	txManager := database.NewTxManager(pool)
-	facilityService := service.NewFacilities(database.NewFacilityRepository(pool), txManager, time.Now)
+	facilityService := service.NewFacilities(repository.NewFacilityRepository(pool), txManager, time.Now)
 	facilities := handlers.NewFacilities(facilityService)
 	vessels := handlers.NewVessels(service.NewVessels(
-		database.NewVesselRepository(pool), facilityService, txManager, time.Now))
+		repository.NewVesselRepository(pool), facilityService, txManager, time.Now))
 	lc.AddServer(webserver.New(webserver.Options{
 		Listener:       listener,
 		Readiness:      readiness,
