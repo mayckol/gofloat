@@ -13,6 +13,7 @@ import (
 	"github.com/mayckol/gofloat/internal/entity"
 	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
 	"github.com/mayckol/gofloat/internal/infra/webserver/middleware"
+	"github.com/mayckol/gofloat/internal/infra/webserver/routes"
 )
 
 // unguardedPaths are the only routes that may answer without a permission check.
@@ -41,11 +42,8 @@ func unguardedRoutes(t *testing.T, routes chi.Routes) []string {
 
 // productionRouter is the router built the way cmd/api builds it, with every route cmd/api mounts.
 func productionRouter() chi.Routes {
-	routes := func(r chi.Router) {
-		(&handlers.Facilities{}).Routes(r)
-		(&handlers.Vessels{}).Routes(r)
-	}
-	return newRouter(Options{Routes: routes}, &Readiness{}).(chi.Routes)
+	mount := routes.Mount(routes.Handlers{Facilities: &handlers.Facilities{}, Vessels: &handlers.Vessels{}})
+	return newRouter(Options{Routes: mount}, &Readiness{}).(chi.Routes)
 }
 
 func TestEveryRouteRequiresAPermission(t *testing.T) {

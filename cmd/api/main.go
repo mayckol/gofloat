@@ -9,7 +9,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.uber.org/zap"
 
@@ -21,6 +20,7 @@ import (
 	"github.com/mayckol/gofloat/internal/infra/webserver"
 	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
 	"github.com/mayckol/gofloat/internal/infra/webserver/middleware"
+	"github.com/mayckol/gofloat/internal/infra/webserver/routes"
 	"github.com/mayckol/gofloat/internal/service"
 )
 
@@ -96,12 +96,9 @@ func runAPI() {
 	vessels := handlers.NewVessels(service.NewVessels(
 		database.NewVesselRepository(pool), facilityService, txManager, time.Now))
 	lc.AddServer(webserver.New(webserver.Options{
-		Listener:  listener,
-		Readiness: readiness,
-		Routes: func(r chi.Router) {
-			facilities.Routes(r)
-			vessels.Routes(r)
-		},
+		Listener:       listener,
+		Readiness:      readiness,
+		Routes:         routes.Mount(routes.Handlers{Facilities: facilities, Vessels: vessels}),
 		Authenticator:  middleware.NewAPIKeyAuthenticator(keys, time.Now),
 		RequestTimeout: cfg.HTTPRequestTimeout,
 		MaxBodyBytes:   cfg.HTTPMaxBodyBytes,

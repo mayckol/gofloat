@@ -3,12 +3,8 @@ package handlers
 import (
 	"net/http"
 
-	"github.com/go-chi/chi/v5"
-
 	"github.com/mayckol/gofloat/internal/dto"
 	"github.com/mayckol/gofloat/internal/entity"
-	"github.com/mayckol/gofloat/internal/infra/webserver/httpx"
-	"github.com/mayckol/gofloat/internal/infra/webserver/middleware"
 	"github.com/mayckol/gofloat/internal/service"
 )
 
@@ -22,20 +18,8 @@ func NewFacilities(svc *service.Facilities) *Facilities {
 	return &Facilities{svc: svc}
 }
 
-// Routes mounts the facility routes, each behind its permission.
-func (h *Facilities) Routes(r chi.Router) {
-	read := r.With(middleware.Require(entity.PermFacilitiesRead))
-	read.Get("/facilities", httpx.Handle(h.list))
-	read.Get("/facilities/{code}", httpx.Handle(h.get))
-
-	write := r.With(middleware.Require(entity.PermFacilitiesWrite))
-	write.Post("/facilities", httpx.Handle(h.create))
-	write.Patch("/facilities/{code}", httpx.Handle(h.edit))
-	write.Post("/facilities/{code}/deactivate", httpx.Handle(h.deactivate))
-	write.Post("/facilities/{code}/reactivate", httpx.Handle(h.reactivate))
-}
-
-func (h *Facilities) list(w http.ResponseWriter, r *http.Request) error {
+// List answers GET /facilities.
+func (h *Facilities) List(w http.ResponseWriter, r *http.Request) error {
 	var in dto.ListFacilitiesIn
 	if err := in.Parse(r); err != nil {
 		return err
@@ -48,7 +32,8 @@ func (h *Facilities) list(w http.ResponseWriter, r *http.Request) error {
 	return dto.FacilityList(page).Send(w)
 }
 
-func (h *Facilities) get(w http.ResponseWriter, r *http.Request) error {
+// Get answers GET /facilities/{code}.
+func (h *Facilities) Get(w http.ResponseWriter, r *http.Request) error {
 	var in dto.GetFacilityIn
 	if err := in.Parse(r); err != nil {
 		return err
@@ -61,7 +46,8 @@ func (h *Facilities) get(w http.ResponseWriter, r *http.Request) error {
 	return dto.FacilityFound(f).Send(w)
 }
 
-func (h *Facilities) create(w http.ResponseWriter, r *http.Request) error {
+// Create answers POST /facilities.
+func (h *Facilities) Create(w http.ResponseWriter, r *http.Request) error {
 	var in dto.CreateFacilityIn
 	if err := in.Parse(r); err != nil {
 		return err
@@ -74,7 +60,8 @@ func (h *Facilities) create(w http.ResponseWriter, r *http.Request) error {
 	return dto.FacilityCreated(f).Send(w)
 }
 
-func (h *Facilities) edit(w http.ResponseWriter, r *http.Request) error {
+// Edit answers PATCH /facilities/{code}.
+func (h *Facilities) Edit(w http.ResponseWriter, r *http.Request) error {
 	var in dto.EditFacilityIn
 	if err := in.Parse(r); err != nil {
 		return err
@@ -87,7 +74,8 @@ func (h *Facilities) edit(w http.ResponseWriter, r *http.Request) error {
 	return dto.FacilityFound(f).Send(w)
 }
 
-func (h *Facilities) deactivate(w http.ResponseWriter, r *http.Request) error {
+// Deactivate answers POST /facilities/{code}/deactivate.
+func (h *Facilities) Deactivate(w http.ResponseWriter, r *http.Request) error {
 	var in dto.FacilityVersionIn
 	if err := in.Parse(r); err != nil {
 		return err
@@ -100,7 +88,8 @@ func (h *Facilities) deactivate(w http.ResponseWriter, r *http.Request) error {
 	return dto.FacilityFound(f).Send(w)
 }
 
-func (h *Facilities) reactivate(w http.ResponseWriter, r *http.Request) error {
+// Reactivate answers POST /facilities/{code}/reactivate.
+func (h *Facilities) Reactivate(w http.ResponseWriter, r *http.Request) error {
 	var in dto.FacilityVersionIn
 	if err := in.Parse(r); err != nil {
 		return err

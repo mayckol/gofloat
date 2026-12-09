@@ -3,12 +3,8 @@ package handlers
 import (
 	"net/http"
 
-	"github.com/go-chi/chi/v5"
-
 	"github.com/mayckol/gofloat/internal/dto"
 	"github.com/mayckol/gofloat/internal/entity"
-	"github.com/mayckol/gofloat/internal/infra/webserver/httpx"
-	"github.com/mayckol/gofloat/internal/infra/webserver/middleware"
 	"github.com/mayckol/gofloat/internal/service"
 )
 
@@ -22,24 +18,8 @@ func NewVessels(svc *service.Vessels) *Vessels {
 	return &Vessels{svc: svc}
 }
 
-// Routes mounts the vessel routes, each behind its permission (Q22, Q24).
-func (h *Vessels) Routes(r chi.Router) {
-	read := r.With(middleware.Require(entity.PermVesselsRead))
-	read.Get("/vessels", httpx.Handle(h.list))
-	read.Get("/vessels/{id}", httpx.Handle(h.get))
-
-	write := r.With(middleware.Require(entity.PermVesselsWrite))
-	write.Post("/vessels", httpx.Handle(h.create))
-	write.Patch("/vessels/{id}", httpx.Handle(h.edit))
-
-	r.With(middleware.Require(entity.PermVesselsDelete)).Delete("/vessels/{id}", httpx.Handle(h.delete))
-
-	location := r.With(middleware.Require(entity.PermVesselsLocation))
-	location.Put("/vessels/{id}/location", httpx.Handle(h.move))
-	location.Post("/vessels/{id}/positions/{position_id}/correction", httpx.Handle(h.correct))
-}
-
-func (h *Vessels) list(w http.ResponseWriter, r *http.Request) error {
+// List answers GET /vessels.
+func (h *Vessels) List(w http.ResponseWriter, r *http.Request) error {
 	var in dto.ListVesselsIn
 	if err := in.Parse(r); err != nil {
 		return err
@@ -52,7 +32,8 @@ func (h *Vessels) list(w http.ResponseWriter, r *http.Request) error {
 	return dto.VesselList(page).Send(w)
 }
 
-func (h *Vessels) get(w http.ResponseWriter, r *http.Request) error {
+// Get answers GET /vessels/{id}.
+func (h *Vessels) Get(w http.ResponseWriter, r *http.Request) error {
 	var in dto.VesselIDIn
 	if err := in.Parse(r); err != nil {
 		return err
@@ -65,7 +46,8 @@ func (h *Vessels) get(w http.ResponseWriter, r *http.Request) error {
 	return dto.VesselFound(v).Send(w)
 }
 
-func (h *Vessels) create(w http.ResponseWriter, r *http.Request) error {
+// Create answers POST /vessels.
+func (h *Vessels) Create(w http.ResponseWriter, r *http.Request) error {
 	var in dto.CreateVesselIn
 	if err := in.Parse(r); err != nil {
 		return err
@@ -78,7 +60,8 @@ func (h *Vessels) create(w http.ResponseWriter, r *http.Request) error {
 	return dto.VesselCreated(v).Send(w)
 }
 
-func (h *Vessels) edit(w http.ResponseWriter, r *http.Request) error {
+// Edit answers PATCH /vessels/{id}.
+func (h *Vessels) Edit(w http.ResponseWriter, r *http.Request) error {
 	var in dto.EditVesselIn
 	if err := in.Parse(r); err != nil {
 		return err
@@ -91,7 +74,8 @@ func (h *Vessels) edit(w http.ResponseWriter, r *http.Request) error {
 	return dto.VesselFound(v).Send(w)
 }
 
-func (h *Vessels) delete(w http.ResponseWriter, r *http.Request) error {
+// Delete answers DELETE /vessels/{id}.
+func (h *Vessels) Delete(w http.ResponseWriter, r *http.Request) error {
 	var in dto.DeleteVesselIn
 	if err := in.Parse(r); err != nil {
 		return err
@@ -103,7 +87,8 @@ func (h *Vessels) delete(w http.ResponseWriter, r *http.Request) error {
 	return dto.NoContent{}.Send(w)
 }
 
-func (h *Vessels) move(w http.ResponseWriter, r *http.Request) error {
+// Move answers PUT /vessels/{id}/location.
+func (h *Vessels) Move(w http.ResponseWriter, r *http.Request) error {
 	var in dto.MoveVesselIn
 	if err := in.Parse(r); err != nil {
 		return err
@@ -116,7 +101,8 @@ func (h *Vessels) move(w http.ResponseWriter, r *http.Request) error {
 	return dto.VesselFound(v).Send(w)
 }
 
-func (h *Vessels) correct(w http.ResponseWriter, r *http.Request) error {
+// Correct answers POST /vessels/{id}/positions/{position_id}/correction.
+func (h *Vessels) Correct(w http.ResponseWriter, r *http.Request) error {
 	var in dto.CorrectPositionIn
 	if err := in.Parse(r); err != nil {
 		return err

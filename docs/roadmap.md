@@ -80,6 +80,8 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
   internal/infra/database/seed/     # demo data only (demo clients, keys, vessels): never run by migrations or a production boot
   internal/infra/database/sqlc/     # sqlc output (generated)
   internal/infra/webserver/         # HANDLERS: server.go (chi router, /livez, /readyz), health.go
+  internal/infra/webserver/routes/      # routes.go: each path and method -> Require(permission) -> handler
+  internal/infra/webserver/routes/      # routes.Mount: each path and method -> Require(permission) -> handler
   internal/infra/webserver/handlers/    # route handlers: facilities.go, vessels.go (parse -> service -> send)
   internal/infra/webserver/httpx/       # Handle adapter, problem+json writer, Decode, IfMatch, JSON responder
   internal/infra/webserver/middleware/  # recover, request id, access log, timeout, body limit, load shed, auth, require

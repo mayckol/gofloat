@@ -20,6 +20,7 @@ import (
 	"github.com/mayckol/gofloat/internal/infra/database"
 	"github.com/mayckol/gofloat/internal/infra/webserver"
 	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
+	"github.com/mayckol/gofloat/internal/infra/webserver/routes"
 	"github.com/mayckol/gofloat/internal/service"
 	"github.com/mayckol/gofloat/internal/testdb"
 )
@@ -51,7 +52,7 @@ func newFacilityEnv(t *testing.T) facilityEnv {
 
 	facilities := handlers.NewFacilities(service.NewFacilities(
 		database.NewFacilityRepository(pool), database.NewTxManager(pool), time.Now))
-	env.srv = webserver.New(dbAuthOptions(snapshot, time.Now, facilities.Routes))
+	env.srv = webserver.New(dbAuthOptions(snapshot, time.Now, routes.Mount(routes.Handlers{Facilities: facilities})))
 	return env
 }
 
