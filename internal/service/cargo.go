@@ -81,15 +81,18 @@ type Cargoes struct {
 	facilities cargoFacilityLookup
 	tracking   database.TrackingStore
 	outbox     database.OutboxStore
+	keys       database.IdempotencyStore
 	tx         database.TxManager
 	now        func() time.Time
 }
 
 // NewCargoes returns the booking service.
 func NewCargoes(store database.CargoStore, vessels database.VesselStore, tracking database.TrackingStore, outbox database.OutboxStore,
-	facilities cargoFacilityLookup, tx database.TxManager, now func() time.Time,
+	keys database.IdempotencyStore, facilities cargoFacilityLookup, tx database.TxManager, now func() time.Time,
 ) *Cargoes {
-	return &Cargoes{store: store, vessels: vessels, tracking: tracking, outbox: outbox, facilities: facilities, tx: tx, now: now}
+	return &Cargoes{
+		store: store, vessels: vessels, tracking: tracking, outbox: outbox, keys: keys, facilities: facilities, tx: tx, now: now,
+	}
 }
 
 // Get finds one booking within p's scope.
@@ -109,8 +112,17 @@ func (s *Cargoes) List(ctx context.Context, p entity.Principal, q database.Cargo
 	return CargoPage{Cargoes: cargoes[:min(limit, len(cargoes))], More: len(cargoes) > limit}, nil
 }
 
-// Book resolves both endpoints and makes a capacity reservation in the transaction that inserts it.
-func (s *Cargoes) Book(ctx context.Context, p entity.Principal, b CargoBooking) (entity.Cargo, error) {
+// Book books b for p and returns answer of the new cargo. With a key, a retry of the same booking
+// replays the first answer instead of booking again (Q16).
+func (s *Cargoes) Book(ctx context.Context, p entity.Principal, b CargoBooking, key *entity.IdempotencyKey,
+	answer func(entity.Cargo) (entity.Answer, error),
+) (entity.Answer, error) {
+	work := func(ctx context.Context) (entity.Cargo, error) { return s.book(ctx, p, b) }
+	return once(ctx, s.tx, s.keys, s.now().UTC(), p, key, work, answer)
+}
+
+// book resolves both endpoints and makes a capacity reservation in the transaction that inserts it.
+func (s *Cargoes) book(ctx context.Context, p entity.Principal, b CargoBooking) (entity.Cargo, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return entity.Cargo{}, fmt.Errorf("cargo id: %w", err)

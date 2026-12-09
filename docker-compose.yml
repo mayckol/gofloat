@@ -117,6 +117,27 @@ services:
       default:
         ipv4_address: 10.77.13.12
 
+  # Background jobs: the maintenance job deletes expired idempotency keys. No port; nothing calls it.
+  worker:
+    image: gofloat:dev
+    entrypoint: ["/worker"]
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      METRICS_PORT: "9464"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+      DATABASE_URL: *database-url
+      # Its own pool: 2 api replicas x 20 plus 5 here stays under PostgreSQL's limit of 100.
+      DB_MAX_CONNS: "5"
+      # The worker serves no requests; the shared config only needs it at most DB_MAX_CONNS.
+      HTTP_MAX_IN_FLIGHT: "5"
+      DB_CONNECT_TIMEOUT: ${DB_CONNECT_TIMEOUT:-5s}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    # Above the worker's 15 s drain + 2 s grace + 2 s closers.
+    stop_grace_period: 20s
+
   nginx:
     image: nginxinc/nginx-unprivileged:1.31.7-alpine
     # The upstream uses fixed addresses, so nginx starts even while a replica is stopped; restart it if it exits.

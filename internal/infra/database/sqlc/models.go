@@ -291,6 +291,19 @@ type Facility struct {
 	UpdatedBy     pgtype.UUID
 }
 
+type IdempotencyKey struct {
+	ClientID        pgtype.UUID
+	Method          string
+	Path            string
+	Key             string
+	RequestHash     []byte
+	ResponseStatus  pgtype.Int4
+	ResponseHeaders []byte
+	ResponseBody    []byte
+	CreatedAt       pgtype.Timestamptz
+	ExpiresAt       pgtype.Timestamptz
+}
+
 type Outbox struct {
 	ID          int64
 	EventID     pgtype.UUID

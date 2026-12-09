@@ -47,11 +47,11 @@ func (h *Cargoes) Create(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	p, _ := entity.PrincipalFrom(r.Context())
-	c, err := h.svc.Book(r.Context(), p, in.Booking())
+	answer, err := h.svc.Book(r.Context(), p, in.Booking(), in.Key(), dto.BookingAnswer)
 	if err != nil {
 		return err
 	}
-	return dto.CargoCreated(c).Send(w)
+	return dto.Answered(answer).Send(w)
 }
 
 func (h *Cargoes) Edit(w http.ResponseWriter, r *http.Request) error {

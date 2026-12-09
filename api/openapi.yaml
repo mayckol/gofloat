@@ -382,7 +382,11 @@ paths:
         The booking starts pending at version 1. Sending owner_client_id or status gives 400
         request.malformed. Origin and destination may be equal. The weight must fit alongside the
         pending and in_transit cargo of all owners. Success confirms the reservation after commit.
+        With an Idempotency-Key, a retry with the same key and body replays the first 201 for 24 h
+        instead of booking again (Q16).
       tags: [Cargoes]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         required: true
         content:
@@ -400,10 +404,21 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Cargo"}
-        "400": {$ref: "#/components/responses/BadRequest"}
+        "400": {$ref: "#/components/responses/IdempotentBadRequest"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
-        "422": {$ref: "#/components/responses/CargoValidationFailed"}
+        "409": {$ref: "#/components/responses/IdempotencyInProgress"}
+        "422":
+          description: >-
+            An invalid field (validation.failed), a missing target vessel (cargo.vessel_not_found), a
+            soft-deleted target vessel (vessel.deleted), insufficient vessel capacity
+            (vessel.over_capacity), a facility code unknown or invisible to the caller
+            (location.facility_not_found) or deactivated (location.facility_inactive), or an
+            Idempotency-Key already used with a different body (idempotency.key_reused). Validation
+            messages omit the submitted values.
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/ValidationProblem"}
   /cargoes/{id}:
     parameters:
       - $ref: "#/components/parameters/CargoID"
@@ -575,8 +590,12 @@ paths:
         entries are internal unless visibility is customer. With corrects_id and a note it corrects an
         earlier manual entry of this cargo instead (once; the correction keeps that entry's
         visibility), which is allowed on any status. A new report on delivered or cancelled cargo is
-        409 tracking.cargo_closed. The answer is the new entry in the caller's view.
+        409 tracking.cargo_closed. The answer is the new entry in the caller's view. With an
+        Idempotency-Key, a retry with the same key and body replays the first 201 for 24 h instead of
+        adding a second entry (Q16).
       tags: [Tracking]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         required: true
         content:
@@ -588,7 +607,7 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/HistoryItem"}
-        "400": {$ref: "#/components/responses/BadRequest"}
+        "400": {$ref: "#/components/responses/IdempotentBadRequest"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "404":
@@ -597,15 +616,21 @@ paths:
             application/problem+json:
               schema: {$ref: "#/components/schemas/Problem"}
         "409":
-          description: The cargo is delivered or cancelled (tracking.cargo_closed), or the entry was already corrected (tracking.already_corrected).
+          description: >-
+            The cargo is delivered or cancelled (tracking.cargo_closed), the entry was already corrected
+            (tracking.already_corrected), or a request with this Idempotency-Key is still running
+            (idempotency.in_progress, with Retry-After).
+          headers:
+            Retry-After: {$ref: "#/components/headers/RetryAfter"}
           content:
             application/problem+json:
               schema: {$ref: "#/components/schemas/Problem"}
         "422":
           description: >-
             An invalid field (validation.failed), a location facility that is unknown, hidden or
-            deactivated (location.facility_not_found, location.facility_inactive), or a corrects_id
-            naming an entry that is not manual (tracking.not_correctable).
+            deactivated (location.facility_not_found, location.facility_inactive), a corrects_id
+            naming an entry that is not manual (tracking.not_correctable), or an Idempotency-Key
+            already used with a different body (idempotency.key_reused).
           content:
             application/problem+json:
               schema: {$ref: "#/components/schemas/ValidationProblem"}
@@ -633,6 +658,14 @@ components:
       description: >-
         When sent, the ETag of the version the change is based on; a stale one is 412.
       schema: {type: string, example: '"3"'}
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: >-
+        One key per intended operation, generated by the client and reused with the same body on every
+        retry (Q16). Scoped to the client, method and path. Other routes ignore it.
+      schema: {type: string, minLength: 1, maxLength: 255, pattern: "^[ -~]+$", example: order-8812-line-2}
     IfMatch:
       name: If-Match
       in: header
@@ -640,6 +673,9 @@ components:
       description: The ETag of the version the change is based on, for example "3".
       schema: {type: string, example: '"3"'}
   headers:
+    RetryAfter:
+      description: Seconds to wait before retrying.
+      schema: {type: string, example: "1"}
     ETag:
       description: The version of the resource, quoted.
       schema: {type: string, example: '"1"'}
@@ -699,6 +735,20 @@ components:
       content:
         application/problem+json:
           schema: {$ref: "#/components/schemas/ValidationProblem"}
+    IdempotentBadRequest:
+      description: >-
+        The body is not valid JSON, is empty or has an unknown field, or the Idempotency-Key header is
+        not one value of 1 to 255 printable ASCII characters (request.malformed).
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    IdempotencyInProgress:
+      description: A request with this Idempotency-Key is still running after a 2 s wait (idempotency.in_progress).
+      headers:
+        Retry-After: {$ref: "#/components/headers/RetryAfter"}
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
     BadRequest:
       description: The body is not valid JSON, is empty, or has an unknown field (code request.malformed).
       content:

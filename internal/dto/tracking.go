@@ -16,7 +16,6 @@ import (
 var (
 	_ In  = (*ReportTrackingIn)(nil)
 	_ In  = (*ListHistoryIn)(nil)
-	_ Out = HistoryItemOut{}
 	_ Out = HistoryListOut{}
 )
 
@@ -28,6 +27,7 @@ type ReportTrackingIn struct {
 	Note       *string     `json:"note" zog:"note"`
 	Visibility *string     `json:"visibility" zog:"visibility"`
 	CorrectsID *string     `json:"corrects_id" zog:"corrects_id"`
+	key        *entity.IdempotencyKey
 }
 
 var reportTrackingSchema = z.Struct(z.Shape{
@@ -48,8 +48,16 @@ func (in *ReportTrackingIn) Schema() *z.StructSchema { return reportTrackingSche
 // Parse implements In.
 func (in *ReportTrackingIn) Parse(r *http.Request) error {
 	in.ID = chi.URLParam(r, "id")
+	key, err := idempotencyKey(r)
+	if err != nil {
+		return err
+	}
+	in.key = key
 	return httpx.Decode(r, in)
 }
+
+// Key is the optional Idempotency-Key of the report (Q16), nil without one.
+func (in *ReportTrackingIn) Key() *entity.IdempotencyKey { return in.key }
 
 // CargoID is the cargo the report is about. Call it only after Parse succeeded.
 func (in *ReportTrackingIn) CargoID() uuid.UUID { return uuid.MustParse(in.ID) }
@@ -135,8 +143,10 @@ func HistoryItem(h entity.HistoryItem) HistoryItemOut {
 }
 
 // Send implements Out: the 201 answer of POST /cargoes/{id}/tracking.
-func (o HistoryItemOut) Send(w http.ResponseWriter) error {
-	return httpx.JSON(w, http.StatusCreated, o, httpx.JSONOptions{})
+// ReportAnswer is the 201 of a new entry, in the reporter's view, encoded so a retry with its key
+// replays it (Q16).
+func ReportAnswer(item entity.HistoryItem) (entity.Answer, error) {
+	return httpx.Encode(http.StatusCreated, HistoryItem(item), httpx.JSONOptions{})
 }
 
 // HistoryListOut is one page of a history: {"data": [...], "next_cursor": "..." | null}.

@@ -98,9 +98,10 @@ func runAPI() {
 	vessels := handlers.NewVessels(service.NewVessels(vesselStore, facilityService, txManager, time.Now))
 	cargoStore := repository.NewCargoRepository(pool)
 	trackingStore := repository.NewTrackingRepository(pool)
+	keyStore := repository.NewIdempotencyRepository(pool)
 	cargoes := handlers.NewCargoes(service.NewCargoes(cargoStore, vesselStore, trackingStore,
-		repository.NewOutboxRepository(pool), facilityService, txManager, time.Now))
-	tracking := handlers.NewTracking(service.NewTracking(cargoStore, trackingStore, facilityService, txManager, time.Now))
+		repository.NewOutboxRepository(pool), keyStore, facilityService, txManager, time.Now))
+	tracking := handlers.NewTracking(service.NewTracking(cargoStore, trackingStore, facilityService, keyStore, txManager, time.Now))
 	lc.AddServer(webserver.New(webserver.Options{
 		Listener:  listener,
 		Readiness: readiness,

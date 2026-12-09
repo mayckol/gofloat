@@ -86,12 +86,13 @@ func newCargoEnv(t *testing.T) cargoEnv {
 	vessels := repository.NewVesselRepository(pool)
 	cargoes := repository.NewCargoRepository(pool)
 	entries := repository.NewTrackingRepository(pool)
+	keyStore := repository.NewIdempotencyRepository(pool)
 	opts.Routes = routes.Mount(routes.Handlers{
 		Facilities: handlers.NewFacilities(facilities),
 		Vessels:    handlers.NewVessels(service.NewVessels(vessels, facilities, tx, now)),
 		Cargoes: handlers.NewCargoes(service.NewCargoes(cargoes, vessels, entries,
-			repository.NewOutboxRepository(pool), facilities, tx, now)),
-		Tracking: handlers.NewTracking(service.NewTracking(cargoes, entries, facilities, tx, now)),
+			repository.NewOutboxRepository(pool), keyStore, facilities, tx, now)),
+		Tracking: handlers.NewTracking(service.NewTracking(cargoes, entries, facilities, keyStore, tx, now)),
 	})
 	env.srv = webserver.New(opts)
 	return env

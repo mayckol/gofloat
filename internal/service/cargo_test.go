@@ -52,16 +52,16 @@ func (bookingTx) WithTx(ctx context.Context, fn func(context.Context) error) err
 func TestBookingLeavesNoReservationWhenDestinationLookupFails(t *testing.T) {
 	lookupErr := errors.New("facility store unavailable")
 	store := &cargoBookingStore{}
-	cargoes := service.NewCargoes(store, bookingVesselStore{}, nil, nil, unavailableCargoFacility{err: lookupErr},
+	cargoes := service.NewCargoes(store, bookingVesselStore{}, nil, nil, nil, unavailableCargoFacility{err: lookupErr},
 		bookingTx{}, func() time.Time { return time.Unix(1, 0) })
 	code := "NLRTM"
 
 	result, err := cargoes.Book(t.Context(), entity.Principal{ID: uuid.New(), Role: entity.RoleOperator}, service.CargoBooking{
 		Description: "Grain", WeightTonnes: 2, VesselID: uuid.New(),
 		Origin: entity.NewLocation(1, 2, nil, nil), Destination: entity.Location{FacilityCode: &code},
-	})
+	}, nil, func(entity.Cargo) (entity.Answer, error) { return entity.Answer{Status: 201}, nil })
 
 	require.ErrorIs(t, err, lookupErr)
-	assert.Equal(t, entity.Cargo{}, result)
+	assert.Equal(t, entity.Answer{}, result)
 	assert.Empty(t, store.bookings, "a destination lookup failure leaves no reservation")
 }

@@ -52,6 +52,7 @@ type CreateCargoIn struct {
 	VesselID     string      `json:"vessel_id" zog:"vessel_id"`
 	Origin       *LocationIn `json:"origin" zog:"origin"`
 	Destination  *LocationIn `json:"destination" zog:"destination"`
+	key          *entity.IdempotencyKey
 }
 
 var createCargoSchema = z.Struct(z.Shape{
@@ -64,7 +65,17 @@ var createCargoSchema = z.Struct(z.Shape{
 
 func (in *CreateCargoIn) Schema() *z.StructSchema { return createCargoSchema }
 
-func (in *CreateCargoIn) Parse(r *http.Request) error { return httpx.Decode(r, in) }
+func (in *CreateCargoIn) Parse(r *http.Request) error {
+	key, err := idempotencyKey(r)
+	if err != nil {
+		return err
+	}
+	in.key = key
+	return httpx.Decode(r, in)
+}
+
+// Key is the optional Idempotency-Key of the booking (Q16), nil without one.
+func (in *CreateCargoIn) Key() *entity.IdempotencyKey { return in.key }
 
 // Booking returns validated input for the booking service.
 func (in CreateCargoIn) Booking() service.CargoBooking {
@@ -254,7 +265,17 @@ func CargoCreated(c entity.Cargo) CargoOut {
 }
 
 func (o CargoOut) Send(w http.ResponseWriter) error {
-	return httpx.JSON(w, o.status, o.body, httpx.JSONOptions{Version: o.body.Version, Location: o.location})
+	return httpx.JSON(w, o.status, o.body, o.headers())
+}
+
+func (o CargoOut) headers() httpx.JSONOptions {
+	return httpx.JSONOptions{Version: o.body.Version, Location: o.location}
+}
+
+// BookingAnswer is the 201 of a booking, encoded so a retry with its key replays it (Q16).
+func BookingAnswer(c entity.Cargo) (entity.Answer, error) {
+	out := CargoCreated(c)
+	return httpx.Encode(out.status, out.body, out.headers())
 }
 
 // CargoListOut is a visible page of bookings.

@@ -37,9 +37,9 @@ func (h *Tracking) Create(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	p, _ := entity.PrincipalFrom(r.Context())
-	item, err := h.svc.Add(r.Context(), p, in.CargoID(), in.Report())
+	answer, err := h.svc.Add(r.Context(), p, in.CargoID(), in.Report(), in.Key(), dto.ReportAnswer)
 	if err != nil {
 		return err
 	}
-	return dto.HistoryItem(item).Send(w)
+	return dto.Answered(answer).Send(w)
 }

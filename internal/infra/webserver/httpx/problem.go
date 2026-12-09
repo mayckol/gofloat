@@ -41,6 +41,8 @@ type problem struct {
 	code   string
 	detail string
 	fields []apperr.FieldError
+	// retryAfter asks the client to retry in a second, on a status that does not always carry Retry-After.
+	retryAfter bool
 }
 
 type kindProblem struct {
@@ -53,6 +55,7 @@ type kindProblem struct {
 // answered with the first of them in this list.
 var kindProblems = []kindProblem{
 	{apperr.ErrNotFound, problem{status: http.StatusNotFound, code: "resource.not_found", detail: "The resource was not found."}},
+	{apperr.ErrInProgress, problem{status: http.StatusConflict, code: "request.in_progress", detail: "The same request is still running. Retry it shortly.", retryAfter: true}},
 	{apperr.ErrConflict, problem{status: http.StatusConflict, code: "resource.conflict", detail: "The request conflicts with the current state of the resource."}},
 	{apperr.ErrValidation, problem{status: http.StatusUnprocessableEntity, code: "validation.failed", detail: "The request failed validation."}},
 	{apperr.ErrPreconditionFailed, problem{status: http.StatusPreconditionFailed, code: "precondition.failed", detail: "The resource does not match the precondition of the request."}},
@@ -153,6 +156,9 @@ func WriteAuthUnavailable(w http.ResponseWriter) {
 }
 
 func writeKnown(w http.ResponseWriter, p problem) {
+	if p.retryAfter {
+		w.Header().Set("Retry-After", "1")
+	}
 	WriteProblem(w, p.status, p.code, p.detail, p.fields...)
 }
 

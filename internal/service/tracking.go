@@ -62,17 +62,28 @@ type Tracking struct {
 	cargoes    database.CargoStore
 	entries    database.TrackingStore
 	facilities FacilityLookup
+	keys       database.IdempotencyStore
 	tx         database.TxManager
 	now        func() time.Time
 }
 
 // NewTracking returns the service.
-func NewTracking(cargoes database.CargoStore, entries database.TrackingStore, facilities FacilityLookup, tx database.TxManager, now func() time.Time) *Tracking {
-	return &Tracking{cargoes: cargoes, entries: entries, facilities: facilities, tx: tx, now: now}
+func NewTracking(cargoes database.CargoStore, entries database.TrackingStore, facilities FacilityLookup,
+	keys database.IdempotencyStore, tx database.TxManager, now func() time.Time,
+) *Tracking {
+	return &Tracking{cargoes: cargoes, entries: entries, facilities: facilities, keys: keys, tx: tx, now: now}
 }
 
-// Add writes the manual entry, or the correction, that r reports for cargo id.
-func (s *Tracking) Add(ctx context.Context, p entity.Principal, cargoID uuid.UUID, r TrackingReport) (entity.HistoryItem, error) {
+// Add writes the manual entry, or the correction, that r reports for cargo id, and returns answer of it
+// in p's view. With a key, a retry of the same report replays the first answer (Q16).
+func (s *Tracking) Add(ctx context.Context, p entity.Principal, cargoID uuid.UUID, r TrackingReport, key *entity.IdempotencyKey,
+	answer func(entity.HistoryItem) (entity.Answer, error),
+) (entity.Answer, error) {
+	work := func(ctx context.Context) (entity.HistoryItem, error) { return s.add(ctx, p, cargoID, r) }
+	return once(ctx, s.tx, s.keys, s.now().UTC(), p, key, work, answer)
+}
+
+func (s *Tracking) add(ctx context.Context, p entity.Principal, cargoID uuid.UUID, r TrackingReport) (entity.HistoryItem, error) {
 	location, err := resolveLocation(ctx, s.facilities, p, r.Location)
 	if err != nil {
 		return entity.HistoryItem{}, err

@@ -114,3 +114,21 @@ type HistoryQuery struct {
 type OutboxStore interface {
 	Insert(ctx context.Context, e entity.StatusEvent) error
 }
+
+// StoredKey is a live idempotency key: the hash of the body it was used with and the answer it gave.
+type StoredKey struct {
+	RequestHash []byte
+	Answer      entity.Answer
+}
+
+// IdempotencyStore keeps the answers retries replay (Q16). IdempotencyRepository implements it.
+type IdempotencyStore interface {
+	// Claim takes key for client in the caller's transaction and reports claimed. When a live row holds
+	// the key, claimed is false and stored is that row. Another transaction's claim makes it wait at most
+	// 2 s, then fail with ErrLockTimeout; the lock timeout of the transaction is the same afterwards.
+	Claim(ctx context.Context, client uuid.UUID, key entity.IdempotencyKey, now time.Time) (stored StoredKey, claimed bool, err error)
+	// Store saves the answer of a key claimed in the same transaction.
+	Store(ctx context.Context, client uuid.UUID, key entity.IdempotencyKey, answer entity.Answer) error
+	// DeleteExpired removes the keys expired at now and returns how many.
+	DeleteExpired(ctx context.Context, now time.Time) (int64, error)
+}
