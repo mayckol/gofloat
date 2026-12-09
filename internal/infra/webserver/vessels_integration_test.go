@@ -3,6 +3,7 @@
 package webserver_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -29,7 +30,9 @@ import (
 // private warehouse of client A, ACME-WH01, to put vessels in.
 type vesselEnv struct {
 	facilityEnv
-	pool *pgxpool.Pool
+	pool            *pgxpool.Pool
+	clientB         uuid.UUID
+	otherFleetAdmin string
 }
 
 func newVesselEnv(t *testing.T) vesselEnv {
@@ -40,11 +43,13 @@ func newVesselEnv(t *testing.T) vesselEnv {
 	clientB := dbAuthClient(t, repo, "globex", entity.RoleViewer)
 	tracker := dbAuthClient(t, repo, "platform-tracker", entity.RoleTracker)
 	fleetAdmin := dbAuthClient(t, repo, "platform-fleet", entity.RoleFleetAdmin)
-	env := vesselEnv{facilityEnv: facilityEnv{clientA: clientA.ID}, pool: pool}
+	otherFleetAdmin := dbAuthClient(t, repo, "other-fleet-admin", entity.RoleFleetAdmin)
+	env := vesselEnv{facilityEnv: facilityEnv{clientA: clientA.ID}, pool: pool, clientB: clientB.ID}
 	env.viewerA, _ = dbAuthKey(t, repo, clientA.ID)
 	env.viewerB, _ = dbAuthKey(t, repo, clientB.ID)
 	env.tracker, _ = dbAuthKey(t, repo, tracker.ID)
 	env.fleetAdmin, _ = dbAuthKey(t, repo, fleetAdmin.ID)
+	env.otherFleetAdmin, _ = dbAuthKey(t, repo, otherFleetAdmin.ID)
 	snapshot := dbAuthSnapshot(t, repo, time.Minute, 2*time.Minute)
 
 	tx := database.NewTxManager(pool)
@@ -62,6 +67,45 @@ func (env vesselEnv) createVessel(t *testing.T, body string) map[string]any {
 	rec := env.do(http.MethodPost, "/api/v1/vessels", env.fleetAdmin, body)
 	require.Equal(t, http.StatusCreated, rec.Code, "create: %s", rec.Body)
 	return decodeBody(t, rec)
+}
+
+// seedVesselCargo sets up a booking without mounting the cargo routes.
+func (env vesselEnv) seedVesselCargo(t *testing.T, vesselID, ownerID uuid.UUID, status entity.CargoStatus, weight float64) entity.Cargo {
+	t.Helper()
+	owner := entity.Principal{Kind: entity.PrincipalClient, ID: ownerID, Role: entity.RoleViewer}
+	vessels := repository.NewVesselRepository(env.pool)
+	cargoes := repository.NewCargoRepository(env.pool)
+	var cargo entity.Cargo
+	err := database.NewTxManager(env.pool).WithTx(t.Context(), func(ctx context.Context) error {
+		if _, err := vessels.Lock(ctx, vesselID); err != nil {
+			return err
+		}
+		var err error
+		cargo, err = cargoes.Insert(ctx, owner, entity.Cargo{
+			ID: uuid.Must(uuid.NewV7()), Description: "Crated instruments", WeightTonnes: weight, VesselID: vesselID,
+			Origin: entity.NewLocation(40, -8, nil, nil), Destination: entity.NewLocation(51, 4, nil, nil),
+			CreatedAt: time.Date(2026, 2, 3, 10, 0, 0, 0, time.UTC),
+		})
+		if err != nil || status == entity.CargoStatusPending {
+			return err
+		}
+		cargo.Status = status
+		cargo, err = cargoes.Update(ctx, owner, cargo)
+		return err
+	})
+	require.NoError(t, err, "seed %s cargo", status)
+	return cargo
+}
+
+func (env vesselEnv) assertVesselCargoUnchanged(t *testing.T, bookings ...entity.Cargo) {
+	t.Helper()
+	cargoes := repository.NewCargoRepository(env.pool)
+	for _, want := range bookings {
+		owner := entity.Principal{Kind: entity.PrincipalClient, ID: want.OwnerClientID, Role: want.OwnerRole}
+		got, err := cargoes.Get(t.Context(), owner, want.ID)
+		require.NoError(t, err, "%s cargo should remain readable by its owner", want.Status)
+		assert.Equal(t, want, got, "%s cargo should stay unchanged", want.Status)
+	}
 }
 
 func (env vesselEnv) positions(t *testing.T, vesselID any) int {
@@ -248,6 +292,52 @@ func TestEditVesselNeedsTheCurrentVersion(t *testing.T) {
 	assert.Equal(t, "precondition.failed", decodeProblem(t, stale)["code"])
 }
 
+func TestEditVesselCapacityRespectsActiveLoad(t *testing.T) {
+	env := newVesselEnv(t)
+	for _, tt := range []struct {
+		name        string
+		capacity    float64
+		ifMatch     string
+		wantStatus  int
+		wantProblem string
+	}{
+		{"above load", 8.002, `"1"`, http.StatusOK, ""},
+		{"equal to load", 8.001, `"1"`, http.StatusOK, ""},
+		{"below load by one thousandth", 8.000, `"1"`, http.StatusUnprocessableEntity, "vessel.capacity_below_load"},
+		{"stale decrease below load", 8.000, `"7"`, http.StatusPreconditionFailed, "precondition.failed"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			vessel := env.createVessel(t, fmt.Sprintf(`{"name":%q,"capacity_tonnes":10}`, tt.name))
+			id := uuid.MustParse(vessel["id"].(string))
+			pending := env.seedVesselCargo(t, id, env.clientA, entity.CargoStatusPending, 4.001)
+			inTransit := env.seedVesselCargo(t, id, env.clientB, entity.CargoStatusInTransit, 4)
+			delivered := env.seedVesselCargo(t, id, env.clientA, entity.CargoStatusDelivered, 20)
+			cancelled := env.seedVesselCargo(t, id, env.clientB, entity.CargoStatusCancelled, 30)
+			name := tt.name + " edited"
+			patch := fmt.Sprintf(`{"name":%q,"capacity_tonnes":%.3f}`, name, tt.capacity)
+
+			edited := env.do(http.MethodPatch, vesselPath(vessel), env.fleetAdmin, patch, tt.ifMatch)
+			require.Equal(t, tt.wantStatus, edited.Code, edited.Body.String())
+			read := env.do(http.MethodGet, vesselPath(vessel), env.fleetAdmin, "")
+			require.Equal(t, http.StatusOK, read.Code, read.Body.String())
+			stored := decodeBody(t, read)
+			if tt.wantProblem != "" {
+				assert.Equal(t, tt.wantProblem, decodeProblem(t, edited)["code"])
+				assert.Equal(t, `"1"`, read.Header().Get("ETag"))
+				assert.Equal(t, vessel, stored, "a refused mixed patch preserves the entire vessel")
+			} else {
+				assert.Equal(t, `"2"`, edited.Header().Get("ETag"))
+				assert.Equal(t, `"2"`, read.Header().Get("ETag"))
+				assert.Equal(t, tt.capacity, stored["capacity_tonnes"])
+				assert.Equal(t, name, stored["name"])
+				assert.Equal(t, float64(2), stored["version"])
+				assert.Equal(t, stored, decodeBody(t, edited))
+			}
+			env.assertVesselCargoUnchanged(t, pending, inTransit, delivered, cancelled)
+		})
+	}
+}
+
 func TestMoveVesselLogsEachChangeAndIgnoresARepeat(t *testing.T) {
 	env := newVesselEnv(t)
 	vessel := env.createVessel(t, `{"name":"Aurora","capacity_tonnes":10,"location":{"facility_code":"NLRTM"}}`)
@@ -282,24 +372,31 @@ func TestMoveVesselRefusals(t *testing.T) {
 func TestDeleteVesselHidesItKeepsItReadableAndFreesItsName(t *testing.T) {
 	env := newVesselEnv(t)
 	vessel := env.createVessel(t, `{"name":"Aurora","capacity_tonnes":10,"location":{"facility_code":"NLRTM"}}`)
+	id := uuid.MustParse(vessel["id"].(string))
+	delivered := env.seedVesselCargo(t, id, env.clientA, entity.CargoStatusDelivered, 7)
+	cancelled := env.seedVesselCargo(t, id, env.clientB, entity.CargoStatusCancelled, 8)
 
 	missing := env.do(http.MethodDelete, vesselPath(vessel), env.fleetAdmin, "")
 	stale := env.do(http.MethodDelete, vesselPath(vessel), env.fleetAdmin, "", `"7"`)
 	deleted := env.do(http.MethodDelete, vesselPath(vessel), env.fleetAdmin, "", `"1"`)
 	replayed := env.do(http.MethodDelete, vesselPath(vessel), env.fleetAdmin, "", `"1"`)
+	otherActor := env.do(http.MethodDelete, vesselPath(vessel), env.otherFleetAdmin, "", `"1"`)
 	again := env.do(http.MethodDelete, vesselPath(vessel), env.fleetAdmin, "", `"2"`)
 
 	require.Equal(t, http.StatusPreconditionRequired, missing.Code, missing.Body.String())
 	require.Equal(t, http.StatusPreconditionFailed, stale.Code, stale.Body.String())
 	require.Equal(t, http.StatusNoContent, deleted.Code, deleted.Body.String())
 	assert.Equal(t, http.StatusNoContent, replayed.Code, "the same DELETE re-sent: %s", replayed.Body)
+	assert.Equal(t, http.StatusNotFound, otherActor.Code, "a different fleet administrator cannot replay DELETE: %s", otherActor.Body)
 	assert.Equal(t, http.StatusNotFound, again.Code, "any other DELETE of a deleted vessel: %s", again.Body)
 
 	read := decodeBody(t, env.do(http.MethodGet, vesselPath(vessel), env.fleetAdmin, ""))
 	assert.NotNil(t, read["deleted_at"])
-	assert.NotEmpty(t, read["deleted_by"])
+	assert.Equal(t, vessel["created_by"], read["deleted_by"])
+	assert.Equal(t, float64(2), read["version"], "retirement increments the version once even with a retry")
 	assert.NotContains(t, names(decodeBody(t, env.do(http.MethodGet, "/api/v1/vessels", env.fleetAdmin, ""))), "Aurora")
 	assert.Contains(t, names(decodeBody(t, env.do(http.MethodGet, "/api/v1/vessels?include_deleted=true", env.fleetAdmin, ""))), "Aurora")
+	env.assertVesselCargoUnchanged(t, delivered, cancelled)
 
 	for name, rec := range map[string]*httptest.ResponseRecorder{
 		"a new position": env.do(http.MethodPut, vesselPath(vessel, "/location"), env.tracker, `{"location":{"latitude":1,"longitude":1}}`),
@@ -309,6 +406,36 @@ func TestDeleteVesselHidesItKeepsItReadableAndFreesItsName(t *testing.T) {
 		assert.Equal(t, "vessel.deleted", decodeProblem(t, rec)["code"], name)
 	}
 	env.createVessel(t, `{"name":"Aurora","capacity_tonnes":10}`)
+}
+
+func TestDeleteVesselWithActiveCargo(t *testing.T) {
+	env := newVesselEnv(t)
+	for _, tt := range []struct {
+		status entity.CargoStatus
+		owner  uuid.UUID
+	}{
+		{entity.CargoStatusPending, env.clientA},
+		{entity.CargoStatusInTransit, env.clientB},
+	} {
+		t.Run(string(tt.status), func(t *testing.T) {
+			vessel := env.createVessel(t, fmt.Sprintf(`{"name":%q,"capacity_tonnes":10}`, tt.status))
+			id := uuid.MustParse(vessel["id"].(string))
+			cargo := env.seedVesselCargo(t, id, tt.owner, tt.status, 0.001)
+
+			stale := env.do(http.MethodDelete, vesselPath(vessel), env.fleetAdmin, "", `"7"`)
+			require.Equal(t, http.StatusPreconditionFailed, stale.Code, stale.Body.String())
+			assert.Equal(t, "precondition.failed", decodeProblem(t, stale)["code"])
+
+			blocked := env.do(http.MethodDelete, vesselPath(vessel), env.fleetAdmin, "", `"1"`)
+			require.Equal(t, http.StatusConflict, blocked.Code, blocked.Body.String())
+			assert.Equal(t, "vessel.has_active_cargo", decodeProblem(t, blocked)["code"])
+			read := env.do(http.MethodGet, vesselPath(vessel), env.fleetAdmin, "")
+			require.Equal(t, http.StatusOK, read.Code, read.Body.String())
+			assert.Equal(t, `"1"`, read.Header().Get("ETag"))
+			assert.Equal(t, vessel, decodeBody(t, read))
+			env.assertVesselCargoUnchanged(t, cargo)
+		})
+	}
 }
 
 func TestCorrectingTheLatestPositionMovesTheVessel(t *testing.T) {

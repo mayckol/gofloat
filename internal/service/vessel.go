@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,6 +23,12 @@ var (
 	}
 	errVesselDeleted = &apperr.Error{
 		Kind: apperr.ErrConflict, Code: "vessel.deleted", Detail: "The vessel was deleted and takes no more changes.",
+	}
+	errVesselCapacityBelowLoad = &apperr.Error{
+		Kind: apperr.ErrValidation, Code: "vessel.capacity_below_load", Detail: "The proposed capacity is below the vessel's active cargo load.",
+	}
+	errVesselHasActiveCargo = &apperr.Error{
+		Kind: apperr.ErrConflict, Code: "vessel.has_active_cargo", Detail: "A vessel with active cargo cannot be deleted.",
 	}
 	errVesselStale = &apperr.Error{
 		Kind: apperr.ErrPreconditionFailed, Code: "precondition.failed",
@@ -138,6 +145,15 @@ func (s *Vessels) Edit(ctx context.Context, p entity.Principal, id uuid.UUID, ve
 		if v.Version != version {
 			return errVesselStale
 		}
+		if c.CapacityTonnes != nil && *c.CapacityTonnes < v.CapacityTonnes {
+			load, err := s.store.ActiveLoad(ctx, id, nil)
+			if err != nil {
+				return err
+			}
+			if int64(math.Round(*c.CapacityTonnes*1000)) < load {
+				return errVesselCapacityBelowLoad
+			}
+		}
 		v.Edit(c)
 		return s.save(ctx, p, v)
 	})
@@ -193,6 +209,13 @@ func (s *Vessels) Delete(ctx context.Context, p entity.Principal, id uuid.UUID, 
 		}
 		if v.Version != version {
 			return errVesselStale
+		}
+		load, err := s.store.ActiveLoad(ctx, id, nil)
+		if err != nil {
+			return err
+		}
+		if load > 0 {
+			return errVesselHasActiveCargo
 		}
 		v.Delete(p.ID, s.now().UTC())
 		return s.save(ctx, p, v)
