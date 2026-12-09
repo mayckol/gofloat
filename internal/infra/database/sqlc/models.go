@@ -56,6 +56,50 @@ func (ns NullApiRole) Value() (driver.Value, error) {
 	return string(ns.ApiRole), nil
 }
 
+type CargoStatus string
+
+const (
+	CargoStatusPending   CargoStatus = "pending"
+	CargoStatusInTransit CargoStatus = "in_transit"
+	CargoStatusDelivered CargoStatus = "delivered"
+	CargoStatusCancelled CargoStatus = "cancelled"
+)
+
+func (e *CargoStatus) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = CargoStatus(s)
+	case string:
+		*e = CargoStatus(s)
+	default:
+		return fmt.Errorf("unsupported scan type for CargoStatus: %T", src)
+	}
+	return nil
+}
+
+type NullCargoStatus struct {
+	CargoStatus CargoStatus
+	Valid       bool // Valid is true if CargoStatus is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullCargoStatus) Scan(value interface{}) error {
+	if value == nil {
+		ns.CargoStatus, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.CargoStatus.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullCargoStatus) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.CargoStatus), nil
+}
+
 type FacilityKind string
 
 const (
@@ -124,6 +168,26 @@ type ApiKey struct {
 	LastUsedAt pgtype.Timestamptz
 }
 
+type Cargo struct {
+	ID                      pgtype.UUID
+	Description             string
+	WeightTonnes            float64
+	Status                  CargoStatus
+	VesselID                pgtype.UUID
+	OriginLatitude          *float64
+	OriginLongitude         *float64
+	OriginFacilityCode      pgtype.Text
+	DestinationLatitude     *float64
+	DestinationLongitude    *float64
+	DestinationFacilityCode pgtype.Text
+	OwnerClientID           pgtype.UUID
+	Version                 int64
+	CreatedAt               pgtype.Timestamptz
+	CreatedBy               pgtype.UUID
+	UpdatedAt               pgtype.Timestamptz
+	UpdatedBy               pgtype.UUID
+}
+
 type Facility struct {
 	Code          string
 	Unlocode      pgtype.Text
@@ -139,4 +203,32 @@ type Facility struct {
 	CreatedBy     pgtype.UUID
 	UpdatedAt     pgtype.Timestamptz
 	UpdatedBy     pgtype.UUID
+}
+
+type Vessel struct {
+	ID             pgtype.UUID
+	Name           string
+	CapacityTonnes float64
+	Latitude       *float64
+	Longitude      *float64
+	FacilityCode   pgtype.Text
+	Version        int64
+	CreatedAt      pgtype.Timestamptz
+	CreatedBy      pgtype.UUID
+	UpdatedAt      pgtype.Timestamptz
+	UpdatedBy      pgtype.UUID
+	DeletedAt      pgtype.Timestamptz
+	DeletedBy      pgtype.UUID
+}
+
+type VesselPosition struct {
+	ID           pgtype.UUID
+	VesselID     pgtype.UUID
+	Latitude     float64
+	Longitude    float64
+	FacilityCode pgtype.Text
+	RecordedAt   pgtype.Timestamptz
+	CorrectsID   pgtype.UUID
+	Note         pgtype.Text
+	CreatedBy    pgtype.UUID
 }
