@@ -62,6 +62,14 @@ type cargoLocationIn struct {
 	Latitude     *cargoNumber `json:"latitude" zog:"latitude"`
 	Longitude    *cargoNumber `json:"longitude" zog:"longitude"`
 	FacilityCode *string      `json:"facility_code" zog:"facility_code"`
+	nullFields   []string
+}
+
+func (in *cargoLocationIn) UnmarshalJSON(raw []byte) error {
+	type location cargoLocationIn
+	var err error
+	in.nullFields, err = decodeCargoFields(raw, (*location)(in))
+	return err
 }
 
 func (in cargoLocationIn) Location() entity.Location {
@@ -81,7 +89,10 @@ func cargoLocationSchema() *z.StructSchema {
 			"must be between -90 and 90 with at most 6 decimals")),
 		"Longitude": z.Ptr(cargoNumberRule(coordinateDecimals, -180, 180,
 			"must be between -180 and 180 with at most 6 decimals")),
-	})
+	}).TestFunc(func(value any, _ z.Ctx) bool {
+		in, ok := value.(*cargoLocationIn)
+		return !ok || len(in.nullFields) == 0
+	}, z.Message("must not contain null properties"))
 }
 
 func cargoDescriptionRule() *z.StringSchema[string] {
@@ -165,21 +176,28 @@ func (in *EditCargoIn) Schema() *z.StructSchema { return editCargoSchema }
 // UnmarshalJSON distinguishes omitted fields from explicit nulls in the patch.
 func (in *EditCargoIn) UnmarshalJSON(raw []byte) error {
 	type patch EditCargoIn
+	var err error
+	in.nullFields, err = decodeCargoFields(raw, (*patch)(in))
+	return err
+}
+
+func decodeCargoFields(raw []byte, dst any) ([]string, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode((*patch)(in)); err != nil {
-		return err
+	if err := decoder.Decode(dst); err != nil {
+		return nil, err
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
-		return err
+		return nil, err
 	}
+	var nullFields []string
 	for field, value := range fields {
 		if string(value) == "null" {
-			in.nullFields = append(in.nullFields, strings.ToLower(field))
+			nullFields = append(nullFields, strings.ToLower(field))
 		}
 	}
-	return nil
+	return nullFields, nil
 }
 
 func (in *EditCargoIn) Parse(r *http.Request) error {
@@ -237,12 +255,8 @@ func (in *CancelCargoIn) Schema() *z.StructSchema { return vesselIDSchema }
 
 func (in *CancelCargoIn) Parse(r *http.Request) error {
 	in.ID = chi.URLParam(r, "id")
-	validate := httpx.Validate(in)
-	if r.ContentLength != 0 {
-		validate = httpx.DecodeObject(r, in)
-	}
-	if validate != nil {
-		return validate
+	if err := httpx.DecodeOptionalObject(r, in); err != nil {
+		return err
 	}
 	var err error
 	in.Version, err = httpx.IfMatch(r)
