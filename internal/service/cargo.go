@@ -77,12 +77,13 @@ type Cargoes struct {
 	vessels    database.VesselStore
 	facilities cargoFacilityLookup
 	tx         database.TxManager
+	keys       entity.KeyStore
 	now        func() time.Time
 }
 
 // NewCargoes returns the booking service.
-func NewCargoes(store database.CargoStore, vessels database.VesselStore, facilities cargoFacilityLookup, tx database.TxManager, now func() time.Time) *Cargoes {
-	return &Cargoes{store: store, vessels: vessels, facilities: facilities, tx: tx, now: now}
+func NewCargoes(store database.CargoStore, vessels database.VesselStore, facilities cargoFacilityLookup, tx database.TxManager, keys entity.KeyStore, now func() time.Time) *Cargoes {
+	return &Cargoes{store: store, vessels: vessels, facilities: facilities, tx: tx, keys: keys, now: now}
 }
 
 // Get finds one booking within p's scope.
@@ -124,11 +125,14 @@ func (s *Cargoes) Book(ctx context.Context, p entity.Principal, b CargoBooking) 
 		if err := s.checkCapacity(ctx, v, c.WeightTonnes, nil); err != nil {
 			return err
 		}
-		if err := cargoCredentialError(p, s.now()); err != nil {
+		if err := checkWriteCredential(s.keys, p, s.now()); err != nil {
 			return err
 		}
 		persisted, err = s.store.Insert(ctx, p, c)
-		return err
+		if err != nil {
+			return err
+		}
+		return checkWriteCredential(s.keys, p, s.now())
 	})
 	if err != nil {
 		return entity.Cargo{}, err
@@ -173,6 +177,9 @@ func (s *Cargoes) change(ctx context.Context, p entity.Principal, id uuid.UUID, 
 		if err != nil {
 			return cargoStoreError(err)
 		}
+		if err := checkWriteCredential(s.keys, p, s.now()); err != nil {
+			return err
+		}
 		if c.Version != version {
 			return errCargoStale
 		}
@@ -180,23 +187,19 @@ func (s *Cargoes) change(ctx context.Context, p entity.Principal, id uuid.UUID, 
 			return err
 		}
 		c.UpdatedAt = s.now().UTC()
-		if err := cargoCredentialError(p, c.UpdatedAt); err != nil {
+		if err := checkWriteCredential(s.keys, p, c.UpdatedAt); err != nil {
 			return err
 		}
 		persisted, err = s.store.Update(ctx, p, c)
-		return cargoStoreError(err)
+		if err != nil {
+			return cargoStoreError(err)
+		}
+		return checkWriteCredential(s.keys, p, s.now())
 	})
 	if err != nil {
 		return entity.Cargo{}, err
 	}
 	return persisted, nil
-}
-
-func cargoCredentialError(p entity.Principal, now time.Time) error {
-	if !p.CredentialExpiresAt.IsZero() && !now.Before(p.CredentialExpiresAt) {
-		return apperr.ErrUnauthenticated
-	}
-	return nil
 }
 
 func (s *Cargoes) editPending(ctx context.Context, p entity.Principal, c *entity.Cargo, changes CargoChanges) error {
@@ -249,7 +252,7 @@ func (s *Cargoes) replaceEndpoints(ctx context.Context, p, owner entity.Principa
 				facility = &row
 			}
 			location = entity.NewLocation(cargoValue(location.Latitude, facility.Latitude),
-				cargoValue(location.Longitude, facility.Longitude), &facility.Code, facility.OwnerClientID)
+				cargoValue(location.Longitude, facility.Longitude), &facility.Code, nil)
 		}
 		*endpoint.saved = location
 	}
