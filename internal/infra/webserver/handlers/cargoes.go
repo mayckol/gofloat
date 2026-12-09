@@ -79,3 +79,17 @@ func (h *Cargoes) Cancel(w http.ResponseWriter, r *http.Request) error {
 	}
 	return dto.CargoFound(c).Send(w)
 }
+
+// ChangeStatus answers PATCH /cargoes/{id}/status.
+func (h *Cargoes) ChangeStatus(w http.ResponseWriter, r *http.Request) error {
+	var in dto.CargoStatusIn
+	if err := in.Parse(r); err != nil {
+		return err
+	}
+	p, _ := entity.PrincipalFrom(r.Context())
+	c, err := h.svc.ChangeStatus(r.Context(), p, in.CargoID(), in.Version, entity.CargoStatus(in.Status))
+	if err != nil {
+		return err
+	}
+	return dto.CargoFound(c).Send(w)
+}

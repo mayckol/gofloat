@@ -52,7 +52,7 @@ func (bookingTx) WithTx(ctx context.Context, fn func(context.Context) error) err
 func TestBookingLeavesNoReservationWhenDestinationLookupFails(t *testing.T) {
 	lookupErr := errors.New("facility store unavailable")
 	store := &cargoBookingStore{}
-	cargoes := service.NewCargoes(store, bookingVesselStore{}, unavailableCargoFacility{err: lookupErr},
+	cargoes := service.NewCargoes(store, bookingVesselStore{}, nil, nil, unavailableCargoFacility{err: lookupErr},
 		bookingTx{}, func() time.Time { return time.Unix(1, 0) })
 	code := "NLRTM"
 

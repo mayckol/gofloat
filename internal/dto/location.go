@@ -32,6 +32,13 @@ func atMostDecimals(n int) func(value *float64, _ z.Ctx) bool {
 	}
 }
 
+// noteRule checks the note of a location report: why a position was corrected, or what a tracking entry
+// adds. Optional unless the caller adds Required.
+func noteRule() *z.StringSchema[string] {
+	return z.String().Match(notBlank, z.Message("must not be blank")).
+		Max(500, z.Message("must be at most 500 characters"))
+}
+
 // LocationIn is a location a client sends (A6): coordinates, a facility code, or both.
 type LocationIn struct {
 	Latitude     *float64 `json:"latitude" zog:"latitude"`

@@ -229,9 +229,7 @@ var correctPositionSchema = z.Struct(z.Shape{
 	"ID":         uuidRule(),
 	"PositionID": z.String().Required(z.Message("is required")).UUID(z.Message("must be a UUID")),
 	"Location":   z.Ptr(locationSchema()).NotNil(z.Message("is required")),
-	"Note": z.String().Required(z.Message("is required")).
-		Match(notBlank, z.Message("must not be blank")).
-		Max(500, z.Message("must be at most 500 characters")),
+	"Note":       noteRule().Required(z.Message("is required")),
 })
 
 // Schema implements httpx.RequestBody.

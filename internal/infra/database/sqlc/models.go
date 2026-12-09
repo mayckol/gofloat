@@ -145,6 +145,92 @@ func (ns NullFacilityKind) Value() (driver.Value, error) {
 	return string(ns.FacilityKind), nil
 }
 
+type TrackingSource string
+
+const (
+	TrackingSourceCreated      TrackingSource = "created"
+	TrackingSourceManual       TrackingSource = "manual"
+	TrackingSourceStatusChange TrackingSource = "status_change"
+	TrackingSourceCorrection   TrackingSource = "correction"
+)
+
+func (e *TrackingSource) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = TrackingSource(s)
+	case string:
+		*e = TrackingSource(s)
+	default:
+		return fmt.Errorf("unsupported scan type for TrackingSource: %T", src)
+	}
+	return nil
+}
+
+type NullTrackingSource struct {
+	TrackingSource TrackingSource
+	Valid          bool // Valid is true if TrackingSource is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullTrackingSource) Scan(value interface{}) error {
+	if value == nil {
+		ns.TrackingSource, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.TrackingSource.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullTrackingSource) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.TrackingSource), nil
+}
+
+type TrackingVisibility string
+
+const (
+	TrackingVisibilityInternal TrackingVisibility = "internal"
+	TrackingVisibilityCustomer TrackingVisibility = "customer"
+)
+
+func (e *TrackingVisibility) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = TrackingVisibility(s)
+	case string:
+		*e = TrackingVisibility(s)
+	default:
+		return fmt.Errorf("unsupported scan type for TrackingVisibility: %T", src)
+	}
+	return nil
+}
+
+type NullTrackingVisibility struct {
+	TrackingVisibility TrackingVisibility
+	Valid              bool // Valid is true if TrackingVisibility is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullTrackingVisibility) Scan(value interface{}) error {
+	if value == nil {
+		ns.TrackingVisibility, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.TrackingVisibility.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullTrackingVisibility) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.TrackingVisibility), nil
+}
+
 type ApiClient struct {
 	ID         pgtype.UUID
 	Name       string
@@ -203,6 +289,32 @@ type Facility struct {
 	CreatedBy     pgtype.UUID
 	UpdatedAt     pgtype.Timestamptz
 	UpdatedBy     pgtype.UUID
+}
+
+type Outbox struct {
+	ID          int64
+	EventID     pgtype.UUID
+	AggregateID pgtype.UUID
+	Type        string
+	Payload     []byte
+	CreatedAt   pgtype.Timestamptz
+	PublishedAt pgtype.Timestamptz
+}
+
+type TrackingEntry struct {
+	ID           pgtype.UUID
+	CargoID      pgtype.UUID
+	VesselID     pgtype.UUID
+	Latitude     *float64
+	Longitude    *float64
+	FacilityCode pgtype.Text
+	StatusAtTime CargoStatus
+	Source       TrackingSource
+	Visibility   TrackingVisibility
+	Note         pgtype.Text
+	RecordedAt   pgtype.Timestamptz
+	CorrectsID   pgtype.UUID
+	CreatedBy    pgtype.UUID
 }
 
 type Vessel struct {

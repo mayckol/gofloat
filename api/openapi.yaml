@@ -468,8 +468,9 @@ paths:
         including with a stale, well-formed If-Match.
         Wave 2.2 accepts no cancellation reason (D-0016). After commit, capacity is immediately
         available for another booking. The cargo remains readable as cancelled with both endpoints
-        retained, the next version, a new updated_at and the caller as updated_by. Wave 2.3 adds the cancellation
-        tracking entry and outbox row.
+        retained, the next version, a new updated_at and the caller as updated_by. Wave 2.3 adds the
+        cancellation tracking entry and outbox row: the same transaction writes a status_change entry at
+        the vessel's location and queues a cargo.status_changed event.
       tags: [Cargoes]
       parameters:
         - $ref: "#/components/parameters/IfMatch"
@@ -497,6 +498,117 @@ paths:
         "412": {$ref: "#/components/responses/CargoPreconditionFailed"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
         "428": {$ref: "#/components/responses/PreconditionRequired"}
+  /cargoes/{id}/status:
+    parameters:
+      - $ref: "#/components/parameters/CargoID"
+    patch:
+      operationId: changeCargoStatus
+      summary: Move a cargo forward, pending to in_transit to delivered
+      description: >-
+        Needs cargoes:status (tracker, operator, admin). An operator can change only its own cargo.
+        In one transaction the status changes, a status_change tracking entry is written (at the
+        vessel's location for in_transit, at the destination for delivered) and a cargo.status_changed
+        event is queued for Kafka. Any other transition, including the same status, is 409
+        cargo.invalid_transition; cancelled is not a value here (use POST /cargoes/{id}/cancel).
+      tags: [Cargoes]
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ChangeCargoStatus"}
+      responses:
+        "200": {$ref: "#/components/responses/CargoAnswer"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/CargoNotFound"}
+        "409":
+          description: The transition is not allowed (cargo.invalid_transition).
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
+        "412": {$ref: "#/components/responses/CargoPreconditionFailed"}
+        "422": {$ref: "#/components/responses/ValidationFailed"}
+        "428": {$ref: "#/components/responses/PreconditionRequired"}
+  /cargoes/{id}/tracking:
+    parameters:
+      - $ref: "#/components/parameters/CargoID"
+    get:
+      operationId: listCargoHistory
+      summary: Read a cargo's movement history, oldest first
+      description: >-
+        Needs tracking:read (all roles). The cargo's tracking entries plus its vessel's positions
+        recorded after it left (in_transit) and before it arrived (delivered). With internal:read
+        (tracker, fleet_admin, admin) every entry and raw position is listed with coordinates,
+        notes, corrections and created_by. Other keys get the customer view (Q34): no coordinates,
+        positions replaced by arrival and departure items at the facilities the caller may see, only
+        customer entries, a corrected entry only in its latest version, and no created_by,
+        corrects_id or corrected_by. A page can hold fewer items than limit while next_cursor is
+        set, when positions at sea give no item.
+      tags: [Tracking]
+      parameters:
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+        - name: cursor
+          in: query
+          description: Opaque next_cursor from the previous page.
+          schema: {type: string}
+      responses:
+        "200":
+          description: One page of the history.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/HistoryPage"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/CargoNotFound"}
+        "422": {$ref: "#/components/responses/ValidationFailed"}
+    post:
+      operationId: reportTracking
+      summary: Add a tracking entry, or correct one
+      description: >-
+        Needs tracking:write (tracker, operator, admin). Adds a manual entry with the cargo's current
+        status and vessel. The cargo's owner always writes customer entries; a platform system's
+        entries are internal unless visibility is customer. With corrects_id and a note it corrects an
+        earlier manual entry of this cargo instead (once; the correction keeps that entry's
+        visibility), which is allowed on any status. A new report on delivered or cancelled cargo is
+        409 tracking.cargo_closed. The answer is the new entry in the caller's view.
+      tags: [Tracking]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/TrackingReport"}
+      responses:
+        "201":
+          description: The new entry.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/HistoryItem"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404":
+          description: The cargo is not visible to the caller (cargo.not_found), or has no entry corrects_id names (tracking.not_found).
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
+        "409":
+          description: The cargo is delivered or cancelled (tracking.cargo_closed), or the entry was already corrected (tracking.already_corrected).
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
+        "422":
+          description: >-
+            An invalid field (validation.failed), a location facility that is unknown, hidden or
+            deactivated (location.facility_not_found, location.facility_inactive), or a corrects_id
+            naming an entry that is not manual (tracking.not_correctable).
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/ValidationProblem"}
 components:
   parameters:
     FacilityCode:
@@ -928,3 +1040,49 @@ components:
         vessel_id: {type: string, format: uuid}
         origin: {$ref: "#/components/schemas/CargoLocationInput"}
         destination: {$ref: "#/components/schemas/CargoLocationInput"}
+    ChangeCargoStatus:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: {type: string, enum: [pending, in_transit, delivered]}
+    TrackingReport:
+      type: object
+      additionalProperties: false
+      required: [location]
+      properties:
+        location: {$ref: "#/components/schemas/LocationInput"}
+        note: {type: string, minLength: 1, maxLength: 500, description: Required with corrects_id.}
+        visibility: {type: string, enum: [internal, customer], description: Ignored when the cargo's owner reports.}
+        corrects_id: {type: string, format: uuid, description: The manual entry this report corrects.}
+    HistoryItem:
+      type: object
+      description: >-
+        One item of a cargo's history. source is created, manual, status_change or correction for a
+        tracking entry, vessel_position for a raw position (internal view), and arrival or departure
+        for a facility call (customer view). location is null on an automatic entry written while the
+        vessel had no location.
+      required: [id, source, location, note, recorded_at, vessel_id]
+      properties:
+        id: {type: string, format: uuid}
+        source: {type: string, enum: [created, manual, status_change, correction, vessel_position, arrival, departure]}
+        location:
+          oneOf:
+            - $ref: "#/components/schemas/Location"
+            - type: "null"
+        status_at_time: {$ref: "#/components/schemas/CargoStatus"}
+        visibility: {type: string, enum: [internal, customer]}
+        note: {type: [string, "null"]}
+        recorded_at: {type: string, format: date-time}
+        vessel_id: {type: string, format: uuid}
+        corrects_id: {type: string, format: uuid, description: Internal view only.}
+        corrected_by: {type: string, format: uuid, description: Internal view only.}
+        created_by: {type: string, format: uuid, description: Internal view only.}
+    HistoryPage:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items: {$ref: "#/components/schemas/HistoryItem"}
+        next_cursor: {type: [string, "null"]}

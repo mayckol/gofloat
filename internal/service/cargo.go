@@ -27,7 +27,8 @@ var (
 		Kind: apperr.ErrConflict, Code: "cargo.not_editable", Detail: "The requested edit is not allowed in this cargo state.",
 	}
 	errCargoInvalidTransition = &apperr.Error{
-		Kind: apperr.ErrConflict, Code: "cargo.invalid_transition", Detail: "Only pending cargo can be cancelled.",
+		Kind: apperr.ErrConflict, Code: "cargo.invalid_transition",
+		Detail: "The cargo's status does not allow this change: pending goes to in_transit, in_transit to delivered, and only pending cargo can be cancelled.",
 	}
 	errCargoVesselNotFound = &apperr.Error{
 		Kind: apperr.ErrValidation, Code: "cargo.vessel_not_found", Detail: "No vessel has this id.",
@@ -71,18 +72,24 @@ type cargoFacilityLookup interface {
 	LockForOwner(ctx context.Context, actor, owner entity.Principal, code string) (entity.Facility, error)
 }
 
-// Cargoes manages bookings and serializes changes to active load using the vessel row locks.
+// Cargoes manages bookings and serializes changes to active load using the vessel row locks. Every
+// booking and status change writes its tracking entry, and every status change its outbox event, in
+// the same transaction (FR-13).
 type Cargoes struct {
 	store      database.CargoStore
 	vessels    database.VesselStore
 	facilities cargoFacilityLookup
+	tracking   database.TrackingStore
+	outbox     database.OutboxStore
 	tx         database.TxManager
 	now        func() time.Time
 }
 
 // NewCargoes returns the booking service.
-func NewCargoes(store database.CargoStore, vessels database.VesselStore, facilities cargoFacilityLookup, tx database.TxManager, now func() time.Time) *Cargoes {
-	return &Cargoes{store: store, vessels: vessels, facilities: facilities, tx: tx, now: now}
+func NewCargoes(store database.CargoStore, vessels database.VesselStore, tracking database.TrackingStore, outbox database.OutboxStore,
+	facilities cargoFacilityLookup, tx database.TxManager, now func() time.Time,
+) *Cargoes {
+	return &Cargoes{store: store, vessels: vessels, tracking: tracking, outbox: outbox, facilities: facilities, tx: tx, now: now}
 }
 
 // Get finds one booking within p's scope.
@@ -125,7 +132,11 @@ func (s *Cargoes) Book(ctx context.Context, p entity.Principal, b CargoBooking) 
 			return err
 		}
 		persisted, err = s.store.Insert(ctx, p.ID, c)
-		return err
+		if err != nil {
+			return err
+		}
+		// The created entry takes the origin (Q35).
+		return s.addEntry(ctx, p, persisted, entity.SourceCreated, &persisted.Origin)
 	})
 	if err != nil {
 		return entity.Cargo{}, err
@@ -146,6 +157,17 @@ func (s *Cargoes) Edit(ctx context.Context, p entity.Principal, id uuid.UUID, ve
 			}
 		}
 		return errCargoNotEditable
+	})
+}
+
+// ChangeStatus moves c forward (FR-12) and records the change in its history and the outbox (FR-13).
+func (s *Cargoes) ChangeStatus(ctx context.Context, p entity.Principal, id uuid.UUID, version int64, status entity.CargoStatus) (entity.Cargo, error) {
+	return s.change(ctx, p, id, version, func(_ context.Context, c *entity.Cargo) error {
+		if !c.CanChangeStatusTo(status) {
+			return errCargoInvalidTransition
+		}
+		c.Status = status
+		return nil
 	})
 }
 
@@ -173,17 +195,59 @@ func (s *Cargoes) change(ctx context.Context, p entity.Principal, id uuid.UUID, 
 		if c.Version != version {
 			return errCargoStale
 		}
+		from := c.Status
 		if err := apply(ctx, &c); err != nil {
 			return err
 		}
 		c.UpdatedAt = s.now().UTC()
 		persisted, err = s.store.Update(ctx, cargoScope(p), p.ID, c)
-		return cargoStoreError(err)
+		if err != nil {
+			return cargoStoreError(err)
+		}
+		if persisted.Status == from {
+			return nil
+		}
+		return s.recordStatusChange(ctx, p, persisted, from)
 	})
 	if err != nil {
 		return entity.Cargo{}, err
 	}
 	return persisted, nil
+}
+
+// recordStatusChange writes the status_change entry and the outbox event of c's move from from. The entry
+// takes the destination on delivery (Q35) and otherwise the vessel's current location (A7).
+func (s *Cargoes) recordStatusChange(ctx context.Context, p entity.Principal, c entity.Cargo, from entity.CargoStatus) error {
+	location := &c.Destination
+	if c.Status != entity.CargoStatusDelivered {
+		v, err := s.vessels.Lock(ctx, c.VesselID)
+		if err != nil {
+			return err
+		}
+		location = v.Location
+	}
+	if err := s.addEntry(ctx, p, c, entity.SourceStatusChange, location); err != nil {
+		return err
+	}
+	eventID, err := uuid.NewV7()
+	if err != nil {
+		return fmt.Errorf("event id: %w", err)
+	}
+	return s.outbox.Insert(ctx, entity.StatusEvent{
+		EventID: eventID, CargoID: c.ID, OldStatus: from, NewStatus: c.Status, OccurredAt: c.UpdatedAt,
+	})
+}
+
+// addEntry writes an automatic entry of c, made by p's request: customers always see these (Q34).
+func (s *Cargoes) addEntry(ctx context.Context, p entity.Principal, c entity.Cargo, source entity.TrackingSource, location *entity.Location) error {
+	id, err := uuid.NewV7()
+	if err != nil {
+		return fmt.Errorf("tracking entry id: %w", err)
+	}
+	return s.tracking.Insert(ctx, entity.TrackingEntry{
+		ID: id, CargoID: c.ID, VesselID: c.VesselID, Location: location, StatusAtTime: c.Status,
+		Source: source, Visibility: entity.VisibilityCustomer, RecordedAt: s.now().UTC(), CreatedBy: p.ID,
+	})
 }
 
 func (s *Cargoes) editPending(ctx context.Context, p entity.Principal, c *entity.Cargo, changes CargoChanges) error {

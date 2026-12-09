@@ -47,6 +47,22 @@ type FacilityLookup interface {
 	Lookup(ctx context.Context, p entity.Principal, code string) (entity.Facility, error)
 }
 
+// resolveLocation turns a location a client sent into one to store (A6): a facility p may use fills in
+// the coordinates when only its code was sent.
+func resolveLocation(ctx context.Context, facilities FacilityLookup, p entity.Principal, sent entity.Location) (entity.Location, error) {
+	if sent.FacilityCode == nil {
+		return entity.NewLocation(*sent.Latitude, *sent.Longitude, nil, nil), nil
+	}
+	f, err := facilities.Lookup(ctx, p, *sent.FacilityCode)
+	if err != nil {
+		return entity.Location{}, err
+	}
+	if sent.Latitude == nil {
+		return entity.NewLocation(f.Latitude, f.Longitude, &f.Code, f.OwnerClientID), nil
+	}
+	return entity.NewLocation(*sent.Latitude, *sent.Longitude, &f.Code, f.OwnerClientID), nil
+}
+
 // VesselListQuery is one page of GET /vessels: up to Limit vessels after the vessel (AfterCreatedAt, AfterID),
 // newest first. A zero AfterCreatedAt starts at the newest.
 type VesselListQuery struct {
@@ -117,7 +133,7 @@ func (s *Vessels) Create(ctx context.Context, p entity.Principal, name string, c
 	now := s.now().UTC()
 	v := entity.Vessel{ID: id, Name: name, CapacityTonnes: capacityTonnes, CreatedAt: now, CreatedBy: p.ID}
 	if location != nil {
-		resolved, err := s.resolve(ctx, p, *location)
+		resolved, err := resolveLocation(ctx, s.facilities, p, *location)
 		if err != nil {
 			return entity.Vessel{}, err
 		}
@@ -167,7 +183,7 @@ func (s *Vessels) Edit(ctx context.Context, p entity.Principal, id uuid.UUID, ve
 // location the vessel already has changes nothing, whatever the version, so a re-sent PUT is safe.
 // version is checked only when the client sent If-Match (Q24).
 func (s *Vessels) MoveTo(ctx context.Context, p entity.Principal, id uuid.UUID, version *int64, location entity.Location) (entity.Vessel, error) {
-	resolved, err := s.resolve(ctx, p, location)
+	resolved, err := resolveLocation(ctx, s.facilities, p, location)
 	if err != nil {
 		return entity.Vessel{}, err
 	}
@@ -226,7 +242,7 @@ func (s *Vessels) Delete(ctx context.Context, p entity.Principal, id uuid.UUID, 
 // CorrectPosition adds a position that fixes the wrong one positionID, with the reason in note (UC-14).
 // When the wrong one was the vessel's latest position, the vessel moves to the corrected location.
 func (s *Vessels) CorrectPosition(ctx context.Context, p entity.Principal, vesselID, positionID uuid.UUID, location entity.Location, note string) (entity.VesselPosition, error) {
-	resolved, err := s.resolve(ctx, p, location)
+	resolved, err := resolveLocation(ctx, s.facilities, p, location)
 	if err != nil {
 		return entity.VesselPosition{}, err
 	}
@@ -268,19 +284,6 @@ func (s *Vessels) CorrectPosition(ctx context.Context, p entity.Principal, vesse
 
 // resolve turns the location a client sent into the one to store (A6): a facility must be one the client
 // may use, and a facility-only location takes the facility's coordinates.
-func (s *Vessels) resolve(ctx context.Context, p entity.Principal, sent entity.Location) (entity.Location, error) {
-	if sent.FacilityCode == nil {
-		return entity.NewLocation(*sent.Latitude, *sent.Longitude, nil, nil), nil
-	}
-	f, err := s.facilities.Lookup(ctx, p, *sent.FacilityCode)
-	if err != nil {
-		return entity.Location{}, err
-	}
-	if sent.Latitude == nil {
-		return entity.NewLocation(f.Latitude, f.Longitude, &f.Code, f.OwnerClientID), nil
-	}
-	return entity.NewLocation(*sent.Latitude, *sent.Longitude, &f.Code, f.OwnerClientID), nil
-}
 
 // lock reads the vessel id for a write and holds its row until the transaction ends.
 func (s *Vessels) lock(ctx context.Context, id uuid.UUID) (entity.Vessel, error) {

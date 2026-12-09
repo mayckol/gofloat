@@ -127,6 +127,38 @@ func (in EditCargoIn) Changes() service.CargoChanges {
 	return changes
 }
 
+// CargoStatusIn is PATCH /cargoes/{id}/status (UC-05). Cancelling has its own route, so cancelled is not
+// a value here.
+type CargoStatusIn struct {
+	ID      string `json:"-" zog:"id"`
+	Version int64  `json:"-"`
+	Status  string `json:"status" zog:"status"`
+}
+
+var cargoStatusSchema = z.Struct(z.Shape{
+	"ID": uuidRule(),
+	"Status": z.String().Required(z.Message("is required")).OneOf([]string{
+		string(entity.CargoStatusPending), string(entity.CargoStatusInTransit), string(entity.CargoStatusDelivered),
+	}, z.Message("must be pending, in_transit or delivered; cancel through POST /cargoes/{id}/cancel")),
+})
+
+// Schema implements httpx.RequestBody.
+func (in *CargoStatusIn) Schema() *z.StructSchema { return cargoStatusSchema }
+
+// Parse implements In.
+func (in *CargoStatusIn) Parse(r *http.Request) error {
+	in.ID = chi.URLParam(r, "id")
+	if err := httpx.Decode(r, in); err != nil {
+		return err
+	}
+	var err error
+	in.Version, err = httpx.IfMatch(r)
+	return err
+}
+
+// CargoID is the cargo to change. Call it only after Parse succeeded.
+func (in CargoStatusIn) CargoID() uuid.UUID { return uuid.MustParse(in.ID) }
+
 // CancelCargoIn accepts a path and an If-Match header, with no fields in the body.
 type CancelCargoIn struct {
 	ID      string `json:"-" zog:"id"`

@@ -90,3 +90,27 @@ type CargoQuery struct {
 	VesselID       *uuid.UUID
 	Limit          int
 }
+
+// TrackingStore writes and reads cargo histories. Entries are add-only (A4).
+type TrackingStore interface {
+	Insert(ctx context.Context, e entity.TrackingEntry) error
+	// Get returns the entry id of cargo cargoID, ErrNotFound when the cargo has no such entry.
+	Get(ctx context.Context, cargoID, id uuid.UUID) (entity.TrackingEntry, error)
+	History(ctx context.Context, q HistoryQuery) ([]entity.HistoryItem, error)
+}
+
+// HistoryQuery selects one page of a cargo's history, oldest first by (recorded_at, id), after the key
+// (AfterRecordedAt, AfterID); the zero key starts at the oldest. CustomerOnly reads only what the
+// customer view may show (Q34): customer entries, nothing corrected.
+type HistoryQuery struct {
+	CargoID         uuid.UUID
+	AfterRecordedAt time.Time
+	AfterID         uuid.UUID
+	CustomerOnly    bool
+	Limit           int
+}
+
+// OutboxStore queues status events for the relay (Q8). Call Insert inside the status change's WithTx.
+type OutboxStore interface {
+	Insert(ctx context.Context, e entity.StatusEvent) error
+}

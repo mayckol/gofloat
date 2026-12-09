@@ -322,7 +322,7 @@ func TestCargoCancellationReleaseContract(t *testing.T) {
 		{"../docs/use-cases.md", "## UC-13 ", "## UC-14 "},
 		{"../docs/entities.md", "## Cargo\n", "## TrackingEntry"},
 		{"../docs/decisions.md", "### D-0016 ", "### Cargo writes"},
-		{"../docs/roadmap.md", "- [ ] `POST /cargoes/{id}/cancel`", "\n"},
+		{"../docs/roadmap.md", "- [x] `POST /cargoes/{id}/cancel`", "\n"},
 		{"openapi.yaml", "operationId: cancelCargo", "tags: [Cargoes]"},
 	} {
 		t.Run(tt.file, func(t *testing.T) {
