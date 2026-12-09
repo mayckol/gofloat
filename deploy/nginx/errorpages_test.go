@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
+	"github.com/mayckol/gofloat/internal/infra/webserver/httpx"
 	"github.com/mayckol/gofloat/pkg/apperr"
 )
 
@@ -48,27 +48,27 @@ func (emptyBody) Schema() *z.StructSchema { return z.Struct(z.Shape{}) }
 // readTooLargeBody decodes a body cut at one byte, the way a route with a body limit does.
 func readTooLargeBody(w http.ResponseWriter, r *http.Request) error {
 	r.Body = http.MaxBytesReader(w, r.Body, 1)
-	return handlers.Decode(r, &emptyBody{})
+	return httpx.Decode(r, &emptyBody{})
 }
 
-// apiProblem runs fn through handlers.Handle for a request whose id is sampleRequestID and returns the body it answers.
+// apiProblem runs fn through httpx.Handle for a request whose id is sampleRequestID and returns the body it answers.
 func apiProblem(t *testing.T, fn func(http.ResponseWriter, *http.Request) error) map[string]any {
 	t.Helper()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/vessels", strings.NewReader(`{"name":"too long"}`))
 	rec := httptest.NewRecorder()
 	rec.Header().Set("X-Request-ID", sampleRequestID)
 
-	handlers.Handle(fn).ServeHTTP(rec, req)
+	httpx.Handle(fn).ServeHTTP(rec, req)
 
 	return parseProblem(t, rec.Body.String())
 }
 
-// writeProblemBody is the body handlers.WriteProblem writes for status.
+// writeProblemBody is the body httpx.WriteProblem writes for status.
 func writeProblemBody(t *testing.T, status int) map[string]any {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	rec.Header().Set("X-Request-ID", sampleRequestID)
-	handlers.WriteProblem(rec, status, "some.code", "Some detail.")
+	httpx.WriteProblem(rec, status, "some.code", "Some detail.")
 	return parseProblem(t, rec.Body.String())
 }
 

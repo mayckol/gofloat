@@ -9,7 +9,7 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
-	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
+	"github.com/mayckol/gofloat/internal/infra/webserver/httpx"
 )
 
 // NewMeterProvider returns a meter provider and the reader that collects what it records.
@@ -22,7 +22,7 @@ func NewMeterProvider() (*sdkmetric.MeterProvider, *sdkmetric.ManualReader) {
 // that collects it.
 func WithRejectedCounter() (context.Context, *sdkmetric.ManualReader) {
 	provider, reader := NewMeterProvider()
-	return handlers.WithRejected(context.Background(), handlers.NewRejectedCounter(provider)), reader
+	return httpx.WithRejected(context.Background(), httpx.NewRejectedCounter(provider)), reader
 }
 
 // RejectedCounts returns the http.rejected count of every reason the reader has seen.

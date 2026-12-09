@@ -18,7 +18,7 @@ import (
 
 	"github.com/mayckol/gofloat/internal/infra/telemetry"
 	"github.com/mayckol/gofloat/internal/infra/webserver"
-	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
+	"github.com/mayckol/gofloat/internal/infra/webserver/httpx"
 	"github.com/mayckol/gofloat/internal/infra/webserver/webservertest"
 )
 
@@ -175,7 +175,7 @@ func scrapeAfterOneOfEachAnswer(t *testing.T) string {
 				<-release
 				w.WriteHeader(http.StatusOK)
 			})
-			r.Get("/wait", handlers.Handle(func(_ http.ResponseWriter, r *http.Request) error {
+			r.Get("/wait", httpx.Handle(func(_ http.ResponseWriter, r *http.Request) error {
 				<-r.Context().Done()
 				return r.Context().Err()
 			}))

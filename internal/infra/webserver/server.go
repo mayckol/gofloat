@@ -19,7 +19,7 @@ import (
 
 	"github.com/mayckol/gofloat/internal/entity"
 	"github.com/mayckol/gofloat/internal/infra/lifecycle"
-	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
+	"github.com/mayckol/gofloat/internal/infra/webserver/httpx"
 	"github.com/mayckol/gofloat/internal/infra/webserver/middleware"
 )
 
@@ -97,12 +97,12 @@ func newRouter(opts Options, readiness *Readiness) http.Handler {
 		middleware.RecoverInSpan,
 		middleware.AccessLog,
 	)
-	r.NotFound(handlers.NotFound)
-	r.MethodNotAllowed(handlers.MethodNotAllowed)
+	r.NotFound(httpx.NotFound)
+	r.MethodNotAllowed(httpx.MethodNotAllowed)
 
 	r.Get("/livez", Livez)
 	r.Get("/readyz", readiness.Readyz)
-	rejected := handlers.NewRejectedCounter(meterProvider(opts))
+	rejected := httpx.NewRejectedCounter(meterProvider(opts))
 	r.Route("/api/v1", func(r chi.Router) {
 		api := chi.Chain(
 			carryRejected(rejected),
@@ -112,8 +112,8 @@ func newRouter(opts Options, readiness *Readiness) http.Handler {
 			middleware.Authenticate(opts.Authenticator),
 		)
 		r.Use(api...)
-		r.NotFound(afterAuthentication(api, handlers.NotFound))
-		r.MethodNotAllowed(afterAuthentication(api, handlers.MethodNotAllowed))
+		r.NotFound(afterAuthentication(api, httpx.NotFound))
+		r.MethodNotAllowed(afterAuthentication(api, httpx.MethodNotAllowed))
 		if opts.Routes != nil {
 			opts.Routes(r)
 		}
@@ -136,11 +136,11 @@ func tracerProvider(opts Options) trace.TracerProvider {
 }
 
 // carryRejected puts the http.rejected counter on the request context, where LoadShed and
-// handlers.Handle count their rejections.
+// httpx.Handle count their rejections.
 func carryRejected(counter metric.Int64Counter) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			next.ServeHTTP(w, r.WithContext(handlers.WithRejected(r.Context(), counter)))
+			next.ServeHTTP(w, r.WithContext(httpx.WithRejected(r.Context(), counter)))
 		})
 	}
 }
@@ -194,10 +194,10 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	return s.httpServer.Shutdown(ctx)
 }
 
-// CancelBase cancels the context every request inherits, with the cause handlers.Handle answers
+// CancelBase cancels the context every request inherits, with the cause httpx.Handle answers
 // as 503 server.shutting_down.
 func (s *Server) CancelBase() {
-	s.cancelBase(handlers.ErrShuttingDown)
+	s.cancelBase(httpx.ErrShuttingDown)
 }
 
 // Close drops every connection. A handler that is still running keeps its goroutine.

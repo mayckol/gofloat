@@ -28,6 +28,7 @@ import (
 
 	"github.com/mayckol/gofloat/internal/entity"
 	"github.com/mayckol/gofloat/internal/infra/database"
+	"github.com/mayckol/gofloat/internal/infra/database/repository"
 	"github.com/mayckol/gofloat/internal/infra/lifecycle"
 	"github.com/mayckol/gofloat/internal/infra/webserver"
 	"github.com/mayckol/gofloat/internal/infra/webserver/middleware"
@@ -38,7 +39,7 @@ import (
 const dbAuthInterval = 200 * time.Millisecond
 
 // dbAuthClient stores an active client called name with role.
-func dbAuthClient(t *testing.T, repo *database.APIAccessRepository, name string, role entity.Role) database.APIClient {
+func dbAuthClient(t *testing.T, repo *repository.APIAccessRepository, name string, role entity.Role) database.APIClient {
 	t.Helper()
 	client, err := repo.CreateClient(t.Context(), uuid.Must(uuid.NewV7()), name, string(role))
 	require.NoError(t, err)
@@ -46,7 +47,7 @@ func dbAuthClient(t *testing.T, repo *database.APIAccessRepository, name string,
 }
 
 // dbAuthKey stores a new live key of clientID, valid for an hour, and returns its text and its row.
-func dbAuthKey(t *testing.T, repo *database.APIAccessRepository, clientID uuid.UUID) (string, database.APIKey) {
+func dbAuthKey(t *testing.T, repo *repository.APIAccessRepository, clientID uuid.UUID) (string, database.APIKey) {
 	t.Helper()
 	raw, key, err := entity.GenerateKey("live")
 	require.NoError(t, err)
@@ -212,12 +213,12 @@ func dbAuthGet(t *testing.T, baseURL, key string) int {
 // TC-21: the uses of one tick go out in one UPDATE with the latest time, and touch nothing else.
 func TestUsesOfOneTickAreWrittenInOneUpdateWithTheLastTimeAndUpdatedAtUnchanged(t *testing.T) {
 	checkPool, url := testdb.New(t)
-	checkRepo := database.NewAPIAccessRepository(checkPool)
+	checkRepo := repository.NewAPIAccessRepository(checkPool)
 	client := dbAuthClient(t, checkRepo, "acme", entity.RoleViewer)
 	keyA, rowA := dbAuthKey(t, checkRepo, client.ID)
 	_, rowB := dbAuthKey(t, checkRepo, client.ID)
 	pool, queries := dbAuthTracedPool(t, url)
-	snapshot := database.NewKeySnapshot(database.NewAPIAccessRepository(pool), database.KeySnapshotOptions{
+	snapshot := database.NewKeySnapshot(repository.NewAPIAccessRepository(pool), database.KeySnapshotOptions{
 		Interval: dbAuthInterval, MaxAge: time.Minute, Logger: zap.NewNop(),
 	})
 	baseURL, stop := dbAuthLifecycle(t, pool, snapshot)
@@ -256,12 +257,12 @@ func TestUsesOfOneTickAreWrittenInOneUpdateWithTheLastTimeAndUpdatedAtUnchanged(
 // TC-22: a use no tick has written yet reaches the database at stop, before the pool closes.
 func TestAUseAfterTheLastTickIsWrittenWhenTheLifecycleStops(t *testing.T) {
 	checkPool, url := testdb.New(t)
-	checkRepo := database.NewAPIAccessRepository(checkPool)
+	checkRepo := repository.NewAPIAccessRepository(checkPool)
 	client := dbAuthClient(t, checkRepo, "acme", entity.RoleViewer)
 	key, row := dbAuthKey(t, checkRepo, client.ID)
 	pool, _ := dbAuthTracedPool(t, url)
 	// No tick comes within the test: only the write at stop can store the use.
-	snapshot := database.NewKeySnapshot(database.NewAPIAccessRepository(pool), database.KeySnapshotOptions{
+	snapshot := database.NewKeySnapshot(repository.NewAPIAccessRepository(pool), database.KeySnapshotOptions{
 		Interval: time.Minute, MaxAge: 2 * time.Minute, Logger: zap.NewNop(),
 	})
 	baseURL, stop := dbAuthLifecycle(t, pool, snapshot)
@@ -284,7 +285,7 @@ func TestAUseAfterTheLastTickIsWrittenWhenTheLifecycleStops(t *testing.T) {
 // TC-27: creating, revoking and disabling take effect within two refresh intervals, with no restart.
 func TestKeyChangesTakeEffectWithinTwoRefreshIntervals(t *testing.T) {
 	pool, _ := testdb.New(t)
-	repo := database.NewAPIAccessRepository(pool)
+	repo := repository.NewAPIAccessRepository(pool)
 	acme := dbAuthClient(t, repo, "acme", entity.RoleOperator)
 	gone := dbAuthClient(t, repo, "gone", entity.RoleViewer)
 	revokedKey, revokedRow := dbAuthKey(t, repo, acme.ID)
@@ -311,7 +312,7 @@ func TestKeyChangesTakeEffectWithinTwoRefreshIntervals(t *testing.T) {
 // TC-28: expiry is checked on every request from the stored expires_at, not only at reload.
 func TestAKeyStopsWorkingAtItsStoredExpiryWithNoReload(t *testing.T) {
 	pool, _ := testdb.New(t)
-	repo := database.NewAPIAccessRepository(pool)
+	repo := repository.NewAPIAccessRepository(pool)
 	client := dbAuthClient(t, repo, "acme", entity.RoleViewer)
 	key, row := dbAuthKey(t, repo, client.ID)
 	var expiresAt time.Time
@@ -341,7 +342,7 @@ func TestAKeyStopsWorkingAtItsStoredExpiryWithNoReload(t *testing.T) {
 // TC-29: the role stored for a client is what Require judges, and the access line names the caller.
 func TestTheStoredRoleDecidesAccessAndTheAccessLineNamesTheCallerButNeverTheSecret(t *testing.T) {
 	pool, _ := testdb.New(t)
-	repo := database.NewAPIAccessRepository(pool)
+	repo := repository.NewAPIAccessRepository(pool)
 	viewer := dbAuthClient(t, repo, "harbour-viewer", entity.RoleViewer)
 	admin := dbAuthClient(t, repo, "harbour-admin", entity.RoleAdmin)
 	viewerKey, _ := dbAuthKey(t, repo, viewer.ID)
@@ -396,7 +397,7 @@ func TestRandomKeysSendNoQueryButTheReloadsAndAWrongChecksumIsNeverLookedUp(t *t
 	_, url := testdb.New(t)
 	pool, queries := dbAuthTracedPool(t, url)
 	started := time.Now()
-	snapshot := dbAuthSnapshot(t, database.NewAPIAccessRepository(pool), dbAuthInterval, time.Minute)
+	snapshot := dbAuthSnapshot(t, repository.NewAPIAccessRepository(pool), dbAuthInterval, time.Minute)
 	store := &dbAuthCountingStore{KeyStore: snapshot}
 	srv := webserver.New(dbAuthOptions(store, time.Now, dbAuthRoutes))
 
@@ -445,7 +446,7 @@ func TestAuthOutlivesAPostgresOutageUntilTheMaxAgeAndRecoversAfterIt(t *testing.
 	pool, err := pgxpool.New(t.Context(), db.URL)
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
-	repo := database.NewAPIAccessRepository(pool)
+	repo := repository.NewAPIAccessRepository(pool)
 	client := dbAuthClient(t, repo, "acme", entity.RoleViewer)
 	validKey, validRow := dbAuthKey(t, repo, client.ID)
 	var clock atomic.Int64

@@ -1,6 +1,6 @@
 //go:build integration
 
-package database_test
+package repository_test
 
 import (
 	"testing"
@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mayckol/gofloat/internal/infra/database"
+	"github.com/mayckol/gofloat/internal/infra/database/repository"
 	"github.com/mayckol/gofloat/internal/testdb"
 )
 
@@ -16,7 +17,7 @@ import (
 // first one through, even when neither saw the other's change.
 func TestUpdateWritesOnlyAtTheVersionItRead(t *testing.T) {
 	pool, _ := testdb.New(t)
-	repo := database.NewFacilityRepository(pool)
+	repo := repository.NewFacilityRepository(pool)
 	read, err := repo.Get(t.Context(), "NLRTM")
 	require.NoError(t, err)
 

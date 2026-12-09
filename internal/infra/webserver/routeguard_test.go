@@ -11,7 +11,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mayckol/gofloat/internal/entity"
+	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
 	"github.com/mayckol/gofloat/internal/infra/webserver/middleware"
+	"github.com/mayckol/gofloat/internal/infra/webserver/routes"
 )
 
 // unguardedPaths are the only routes that may answer without a permission check.
@@ -40,7 +42,8 @@ func unguardedRoutes(t *testing.T, routes chi.Routes) []string {
 
 // productionRouter is the router built the way cmd/api builds it, with every route cmd/api mounts.
 func productionRouter() chi.Routes {
-	return newRouter(Options{Routes: (&Facilities{}).Routes}, &Readiness{}).(chi.Routes)
+	mount := routes.Mount(routes.Handlers{Facilities: &handlers.Facilities{}, Vessels: &handlers.Vessels{}})
+	return newRouter(Options{Routes: mount}, &Readiness{}).(chi.Routes)
 }
 
 func TestEveryRouteRequiresAPermission(t *testing.T) {

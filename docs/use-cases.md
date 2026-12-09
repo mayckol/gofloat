@@ -72,6 +72,7 @@ All paths are under `/api/v1`.
 | No `If-Match` | `428` |
 | `If-Match` doesn't match the current version | `412` (client re-reads and retries) |
 | New name already used | `409` `vessel.name_taken` |
+| Vessel deleted | `409` `vessel.deleted` |
 | New capacity below the weight on board | `422` `vessel.capacity_below_load` |
 
 **Postconditions:** the vessel is updated.
@@ -100,7 +101,11 @@ All paths are under `/api/v1`.
 | Vessel not found | `404` |
 | Missing or `null` location, or validation failure | `422` |
 | Unknown facility code | `422` `location.facility_not_found` |
-| `If-Match` sent and stale | `412` |
+| `If-Match` sent and stale (and the location differs) | `412` |
+| Vessel deleted | `409` `vessel.deleted` |
+
+**Alternate flows**
+- 4a. The same report again (for example re-sent by nginx after a timeout): the location is already the vessel's, so nothing changes and the vessel comes back with `200`, whatever the `If-Match` (Q36).
 
 **Postconditions:** the vessel's current location is updated; the change is in its position log and appears in the history of its in-transit cargo (UC-08).
 
@@ -120,11 +125,14 @@ All paths are under `/api/v1`.
 3. The system sets `deleted_at = now()` and `deleted_by = <the client>`, version + 1. Nothing is physically removed.
 4. The system returns `204`.
 
+**Alternate flows**
+- 4a. The same `DELETE` again (re-sent by nginx, or by the client after a lost answer): the vessel was deleted by this client at the version after its `If-Match`, so the system returns `204` again and changes nothing (Q36).
+
 **Errors**
 
 | When | Result |
 |---|---|
-| Vessel not found, or already deleted | `404` |
+| Vessel not found, or already deleted (other than 4a) | `404` |
 | No `If-Match` / stale version | `428` / `412` |
 | Cargo on board is `pending` or `in_transit` | `409` `vessel.has_active_cargo` (reassign, deliver or cancel it first) |
 
@@ -388,7 +396,8 @@ All paths are under `/api/v1`.
 
 | When | Result |
 |---|---|
-| Wrong row not found, or not of this cargo / vessel | `404` |
+| Wrong row not found, or not of this cargo / vessel | `404` (`position.not_found` for a vessel position) |
+| Vessel deleted | `409` `vessel.deleted` |
 | Missing `note` or location | `422` |
 | Trying to correct an automatic entry (`created`, `status_change`) | `422` `tracking.not_correctable` (correct the vessel position instead) |
 | Already corrected | `409` `tracking.already_corrected` / `position.already_corrected` |

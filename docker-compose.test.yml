@@ -1,0 +1,19 @@
+# The e2e stack: docker-compose.yml with these overrides, as its own compose project (make docker-test-up):
+#   docker compose -p gofloat-test -f docker-compose.yml -f docker-compose.test.yml up -d --build --wait
+# Postgres keeps its data in memory, so every start begins from a fresh, migrated and seeded database, and the
+# dev database is never touched. Only nginx is published, on loopback port 18080 (E2E_PORT).
+# It shares the dev stack's fixed subnet (deploy/nginx needs the replicas' fixed addresses), so stop the dev
+# stack first (make docker-down): two networks on one subnet do not start.
+services:
+  postgres:
+    ports: !reset []
+    volumes: !reset []
+    # uid 70 is the postgres user of the alpine image.
+    tmpfs:
+      - /var/lib/postgresql:uid=70,gid=70,mode=0755
+
+  nginx:
+    ports: !override
+      - "127.0.0.1:${E2E_PORT:-18080}:8080"
+
+volumes: !reset {}

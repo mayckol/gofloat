@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/mayckol/gofloat/internal/entity"
 	"github.com/mayckol/gofloat/internal/infra/database"
+	"github.com/mayckol/gofloat/internal/infra/database/repository"
 	"github.com/mayckol/gofloat/internal/infra/webserver/middleware"
 	"github.com/mayckol/gofloat/internal/testdb"
 )
@@ -66,7 +68,7 @@ func clientRoles(t *testing.T, pool *pgxpool.Pool) map[string]string {
 	return roles
 }
 
-func demoKeys(t *testing.T, repo *database.APIAccessRepository) map[string]database.APIKey {
+func demoKeys(t *testing.T, repo *repository.APIAccessRepository) map[string]database.APIKey {
 	t.Helper()
 	keys := map[string]database.APIKey{}
 	for _, keyID := range demoKeyIDs {
@@ -79,7 +81,7 @@ func demoKeys(t *testing.T, repo *database.APIAccessRepository) map[string]datab
 
 func TestDemoSeedCreatesOneClientPerRoleAndChangesNothingWhenRunAgain(t *testing.T) {
 	pool, _ := testdb.New(t)
-	repo := database.NewAPIAccessRepository(pool)
+	repo := repository.NewAPIAccessRepository(pool)
 	wantRoles := map[string]string{}
 	for _, demo := range demoClientRoles {
 		wantRoles[demo.client] = string(demo.role)
@@ -106,7 +108,7 @@ func TestDemoSeedCreatesOneClientPerRoleAndChangesNothingWhenRunAgain(t *testing
 
 func TestDemoSeedAddsAPrivateWarehouseOfTheDemoOperatorAndKeepsItsEdits(t *testing.T) {
 	pool, _ := testdb.New(t)
-	repo := database.NewFacilityRepository(pool)
+	repo := repository.NewFacilityRepository(pool)
 
 	applyDemoSeed(t, pool)
 
@@ -126,12 +128,40 @@ func TestDemoSeedAddsAPrivateWarehouseOfTheDemoOperatorAndKeepsItsEdits(t *testi
 	assert.Equal(t, "Renamed Demo Warehouse", again.Name, "the second seed kept the edit")
 }
 
+func TestDemoSeedAddsVesselsWithTheirFirstPositionAndKeepsTheirMoves(t *testing.T) {
+	pool, _ := testdb.New(t)
+	repo := repository.NewVesselRepository(pool)
+	aurora := uuid.MustParse("019af0d0-0000-7000-8000-000000000101")
+
+	applyDemoSeed(t, pool)
+
+	vessel, err := repo.Get(t.Context(), aurora)
+	require.NoError(t, err)
+	require.NotNil(t, vessel.Location)
+	assert.Equal(t, "DEMO-WH01", *vessel.Location.FacilityCode)
+	var vessels, positions int
+	require.NoError(t, pool.QueryRow(t.Context(), `SELECT count(*) FROM vessels`).Scan(&vessels))
+	require.NoError(t, pool.QueryRow(t.Context(), `SELECT count(*) FROM vessel_positions`).Scan(&positions))
+	assert.Equal(t, 3, vessels)
+	assert.Equal(t, 3, positions, "one first position per vessel")
+	vessel.Name = "Renamed Aurora"
+	require.NoError(t, repo.Update(t.Context(), vessel))
+
+	applyDemoSeed(t, pool)
+
+	again, err := repo.Get(t.Context(), aurora)
+	require.NoError(t, err)
+	assert.Equal(t, "Renamed Aurora", again.Name, "the second seed kept the edit")
+	require.NoError(t, pool.QueryRow(t.Context(), `SELECT count(*) FROM vessel_positions`).Scan(&positions))
+	assert.Equal(t, 3, positions, "the second seed added no position")
+}
+
 // envExampleKeyLine matches a commented demo key line of .env.example: # DEMO_<ROLE>_API_KEY=<key>.
 var envExampleKeyLine = regexp.MustCompile(`(?m)^# (DEMO_[A-Z_]+_API_KEY)=(\S+)$`)
 
 func TestEveryDemoKeyInEnvExampleAuthenticatesAsItsClientAndRole(t *testing.T) {
 	pool, _ := testdb.New(t)
-	repo := database.NewAPIAccessRepository(pool)
+	repo := repository.NewAPIAccessRepository(pool)
 	applyDemoSeed(t, pool)
 	snapshot := database.NewKeySnapshot(repo, database.KeySnapshotOptions{
 		Interval: 100 * time.Millisecond, MaxAge: time.Minute, Logger: zap.NewNop(),

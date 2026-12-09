@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mayckol/gofloat/internal/entity"
-	"github.com/mayckol/gofloat/internal/infra/database"
+	"github.com/mayckol/gofloat/internal/infra/database/repository"
 	"github.com/mayckol/gofloat/internal/service"
 	"github.com/mayckol/gofloat/internal/testbin"
 	"github.com/mayckol/gofloat/internal/testdb"
@@ -29,7 +29,7 @@ import (
 func TestClientCreateAndDisableOnTheBinary(t *testing.T) {
 	pool, databaseURL := testdb.New(t)
 	env := accessEnv(t, databaseURL)
-	repo := database.NewAPIAccessRepository(pool)
+	repo := repository.NewAPIAccessRepository(pool)
 
 	stdout, stderr, exitCode := runCLI(t, env, "client", "create", "--name", "acme", "--role", "fleet_admin")
 
@@ -114,7 +114,7 @@ func TestKeyCreatePrintsTheKeyOnceAndStoresOnlyTheHashOfItsSecretBytes(t *testin
 	require.True(t, isOneLine && !strings.Contains(key, "\n"), "stdout must be exactly one line: %q", stdout)
 	parsed, err := entity.ParseKey(key)
 	require.NoError(t, err, "stdout is not a key: %q", stdout)
-	stored, err := database.NewAPIAccessRepository(pool).KeyByID(t.Context(), parsed.KeyID)
+	stored, err := repository.NewAPIAccessRepository(pool).KeyByID(t.Context(), parsed.KeyID)
 	require.NoError(t, err)
 	assert.Equal(t, sha256.Sum256(parsed.Secret[:]), stored.SecretHash, "secret_hash must be SHA-256 of the decoded secret bytes")
 	wantStderr := fmt.Sprintf("key_id=%s expires_at=%s ", parsed.KeyID, stored.ExpiresAt.Format(time.RFC3339))
@@ -135,7 +135,7 @@ func TestKeyCreateSetsExpiresAtFromTheTTLAndTheEnv(t *testing.T) {
 	pool, databaseURL := testdb.New(t)
 	env := accessEnv(t, databaseURL)
 	createClient(t, pool, "acme")
-	repo := database.NewAPIAccessRepository(pool)
+	repo := repository.NewAPIAccessRepository(pool)
 	tests := []struct {
 		name    string
 		args    []string
@@ -169,7 +169,7 @@ func TestKeyCreateRefusesABadTTLEnvOrClient(t *testing.T) {
 	env := accessEnv(t, databaseURL)
 	createClient(t, pool, "acme")
 	createClient(t, pool, "gone")
-	_, _, err := database.NewAPIAccessRepository(pool).DisableClient(t.Context(), "gone", "alice")
+	_, _, err := repository.NewAPIAccessRepository(pool).DisableClient(t.Context(), "gone", "alice")
 	require.NoError(t, err)
 	tests := []struct {
 		name string
@@ -201,7 +201,7 @@ func TestKeyRevokeOnTheBinary(t *testing.T) {
 	pool, databaseURL := testdb.New(t)
 	env := accessEnv(t, databaseURL)
 	createClient(t, pool, "acme")
-	repo := database.NewAPIAccessRepository(pool)
+	repo := repository.NewAPIAccessRepository(pool)
 	first, second, untouched := createKey(t, pool, "acme"), createKey(t, pool, "acme"), createKey(t, pool, "acme")
 
 	revokes := []struct {
@@ -325,14 +325,14 @@ func runCLI(t *testing.T, env []string, args ...string) (stdout, stderr string, 
 
 func createClient(t *testing.T, pool *pgxpool.Pool, name string) {
 	t.Helper()
-	_, err := database.NewAPIAccessRepository(pool).CreateClient(t.Context(), uuid.New(), name, "admin")
+	_, err := repository.NewAPIAccessRepository(pool).CreateClient(t.Context(), uuid.New(), name, "admin")
 	require.NoError(t, err)
 }
 
 // createKey issues a key to the client called clientName and returns its key_id.
 func createKey(t *testing.T, pool *pgxpool.Pool, clientName string) string {
 	t.Helper()
-	access := service.NewAPIAccess(database.NewAPIAccessRepository(pool))
+	access := service.NewAPIAccess(repository.NewAPIAccessRepository(pool))
 	_, key, err := access.CreateKey(t.Context(), service.NewKey{ClientName: clientName, Env: "live"})
 	require.NoError(t, err)
 	return key.KeyID

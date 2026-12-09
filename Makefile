@@ -30,7 +30,7 @@ MIGRATE ?= go run -tags postgres github.com/golang-migrate/migrate/v4/cmd/migrat
 	test test-unit test-integration test-e2e cover \
 	migrate-up migrate-down migrate-new seed \
 	client-create client-disable key-create key-revoke \
-	deps-up docker-run docker-run-obs docker-down
+	deps-up docker-run docker-run-obs docker-down docker-test-up docker-test-down
 
 build:
 	go build -o bin/ ./cmd/api ./cmd/worker
@@ -59,12 +59,17 @@ test-unit:
 test-integration:
 	go test -tags integration ./...
 
-# go test exits 1 when the pattern matches no package, so skip it while test/e2e has no Go file.
+# The e2e tests go through nginx of the e2e stack (make docker-test-up) at E2E_BASE_URL.
 test-e2e:
-	@if find test/e2e -name '*.go' 2>/dev/null | grep -q .; then go test -tags e2e ./test/e2e/...; else echo "no e2e tests yet"; fi
+	go test -count=1 -tags e2e ./test/e2e/...
 
+# Unit + integration coverage of our own code: generated sqlc code, mocks and the test binary helper are
+# left out of coverage.out, and the target fails below COVER_MIN percent. CI runs it with GOTESTFLAGS=-race.
+COVER_MIN ?= 80
 cover:
-	go test -tags integration -coverpkg=./internal/...,./pkg/...,./configs/... -coverprofile=coverage.out ./...
+	go test $(GOTESTFLAGS) -tags integration -coverpkg=./internal/...,./pkg/...,./configs/... -coverprofile=coverage.out ./...
+	@grep -v -E '/internal/infra/database/sqlc/|/mocks/|/internal/testbin/' coverage.out > coverage.out.tmp && mv coverage.out.tmp coverage.out
+	@go tool cover -func=coverage.out | awk -v min=$(COVER_MIN) '/^total:/ { sub("%", "", $$3); print "coverage: " $$3 "% (minimum " min "%)"; if ($$3 + 0 < min) { print "coverage is below the minimum"; exit 1 } }'
 
 migrate-up:
 	$(LOAD_ENV) $(MIGRATE) -path internal/infra/database/migrations -database "$$DATABASE_URL" up
@@ -118,3 +123,13 @@ docker-run-obs:
 
 docker-down:
 	docker compose --profile obs down
+
+# The e2e stack of docker-compose.test.yml, as its own project with an in-memory database. Stop the dev
+# stack first: both use the same fixed subnet.
+TEST_COMPOSE = docker compose -p gofloat-test -f docker-compose.yml -f docker-compose.test.yml
+
+docker-test-up:
+	$(TEST_COMPOSE) up -d --build --wait
+
+docker-test-down:
+	$(TEST_COMPOSE) down
