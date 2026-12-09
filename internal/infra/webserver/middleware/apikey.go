@@ -55,11 +55,12 @@ func (a *apiKeyAuthenticator) Authenticate(w http.ResponseWriter, r *http.Reques
 		w.Header().Set("X-API-Key-Expires-At", record.ExpiresAt.UTC().Format(time.RFC3339))
 	}
 	return entity.Principal{
-		Kind:         entity.PrincipalClient,
-		ID:           record.ClientID,
-		Name:         record.ClientName,
-		Role:         record.Role,
-		CredentialID: record.KeyID,
+		Kind:                entity.PrincipalClient,
+		ID:                  record.ClientID,
+		Name:                record.ClientName,
+		Role:                record.Role,
+		CredentialID:        record.KeyID,
+		CredentialExpiresAt: record.ExpiresAt,
 	}, nil
 }
 

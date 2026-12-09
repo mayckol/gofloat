@@ -99,6 +99,9 @@ func TestARequestThatTimesOutLeavesItsConnectionUsable(t *testing.T) {
 		if err := handlers.Decode(r, &body); err != nil {
 			return err
 		}
+		if err := handlers.ValidationError(echoSchema.Validate(&body)); err != nil {
+			return err
+		}
 		return waitForContext(w, r)
 	}
 	liveContext := func(w http.ResponseWriter, r *http.Request) error {

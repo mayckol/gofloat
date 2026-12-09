@@ -60,6 +60,8 @@ jobs:
           name: coverage
           path: coverage.out
           retention-days: 7
+      - name: Integration tests
+        run: make test-integration
 
   build:
     name: Build
@@ -76,16 +78,69 @@ jobs:
     name: Docker
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      REDACT_API_KEYS: 's/gf_(test|live)_[[:alnum:]]{12}_[[:alnum:]]{49}|\<[[:alnum:]]{49}\>/[redacted API key]/g'
     steps:
       - uses: actions/checkout@v5
       # The migrate make targets run the pinned migrate CLI through go run.
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - name: Build the image and start the stack
-        run: make docker-run
-      - name: Smoke tests
-        run: bash test/e2e/smoke.sh
+      - name: Check smoke script expiry boundaries
+        run: bash test/e2e/smoke_test.sh
+      - name: Smoke tests on fresh and retained PostgreSQL volumes
+        shell: bash
+        run: |
+          smoke_log="$RUNNER_TEMP/compose-smoke.log"
+          compose_step() {
+            local label=$1 target=$2 statuses=(0 0)
+            make "$target" 2>&1 | sed -E "$REDACT_API_KEYS" || statuses=("${PIPESTATUS[@]}")
+            printf '%s exit status: %s\n' "$label" "${statuses[0]}"
+            (( statuses[0] == 0 )) || return "${statuses[0]}"
+            return "${statuses[1]}"
+          }
+          for volume in fresh-volume retained-volume; do
+            echo "::group::Smoke tests ($volume)"
+            compose_status=0
+            if [[ $volume == retained-volume ]]; then
+              compose_step "Stop after fresh-volume smoke" docker-down || compose_status=$?
+            fi
+            if (( compose_status == 0 )); then
+              compose_step "Start stack ($volume)" docker-run || compose_status=$?
+            fi
+            smoke_status=unreached
+            pipeline_status=(0 0 0)
+            if (( compose_status == 0 )); then
+              SMOKE_VOLUME="$volume" bash test/e2e/smoke.sh 2>&1 | sed -E "$REDACT_API_KEYS" | tee "$smoke_log" \
+                || pipeline_status=("${PIPESTATUS[@]}")
+              smoke_status=${pipeline_status[0]}
+            fi
+            printf 'Smoke tests (%s) exit status: %s\n' "$volume" "$smoke_status"
+            if (( compose_status != 0 )) || ! grep -q '^   GET /api/v1/logistics-sites/BRSSZ:' "$smoke_log"; then
+              echo "   GET /api/v1/logistics-sites/BRSSZ: unreached"
+            fi
+            if (( compose_status != 0 )) || ! grep -q '^   demo admin key expires_at:' "$smoke_log"; then
+              echo "   demo admin key expires_at: unreached (expired: unreached)"
+              echo "   demo admin key ping: unreached"
+              echo "   demo admin key ping retry: unreached"
+            fi
+            echo "::endgroup::"
+            (( compose_status == 0 )) || exit "$compose_status"
+            (( pipeline_status[0] == 0 )) || exit "${pipeline_status[0]}"
+            (( pipeline_status[1] == 0 && pipeline_status[2] == 0 )) || exit 1
+
+            expiry=$(sed -nE 's/^   demo admin key expires_at: (.+ UTC) \(expired: [ft]\)$/\1/p' "$smoke_log")
+            [[ -n $expiry ]] || { echo "Missing stored demo key expiry ($volume)"; exit 1; }
+            if [[ $volume == fresh-volume ]]; then
+              fresh_expiry=$expiry
+            else
+              [[ $expiry == "$fresh_expiry" ]] || {
+                echo "Retained demo key expiry: got $expiry, want $fresh_expiry"
+                exit 1
+              }
+              printf 'Retained demo key expiry matches fresh-volume expiry: %s\n' "$expiry"
+            fi
+          done
       # TC-23: the database make targets work with no migrate or psql on the runner, and deps-up and
       # seed build the image from the checkout. gofloat:dev is first re-tagged to the postgres image,
       # which cannot run `migrate`, standing for an image built on another branch: a target that
@@ -112,7 +167,12 @@ jobs:
           make seed
       - name: Compose logs
         if: failure()
-        run: docker compose logs
+        shell: bash
+        run: docker compose logs 2>&1 | sed -E "$REDACT_API_KEYS"
       - name: Stop the stack
         if: always()
-        run: make docker-down
+        run: |
+          status=0
+          make docker-down || status=$?
+          printf 'Final stack shutdown exit status: %s\n' "$status"
+          exit "$status"

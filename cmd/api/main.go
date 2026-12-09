@@ -16,9 +16,11 @@ import (
 	"github.com/mayckol/gofloat/internal/infra/database"
 	"github.com/mayckol/gofloat/internal/infra/lifecycle"
 	"github.com/mayckol/gofloat/internal/infra/logger"
+	"github.com/mayckol/gofloat/internal/infra/repository"
 	"github.com/mayckol/gofloat/internal/infra/telemetry"
 	"github.com/mayckol/gofloat/internal/infra/webserver"
 	"github.com/mayckol/gofloat/internal/infra/webserver/middleware"
+	"github.com/mayckol/gofloat/internal/service"
 )
 
 // commands run the binary's subcommands, by their first word, on every argument.
@@ -87,9 +89,11 @@ func runAPI() {
 	readiness := &webserver.Readiness{}
 	readiness.Register("postgres", database.PingCheck(pool))
 	readiness.Register("auth_keys", keys.ReadyCheck)
+	sites := service.NewLogisticsSites(repository.NewLogisticsSitesRepository(pool), database.NewTxManager(pool), keys, time.Now)
 	lc.AddServer(webserver.New(webserver.Options{
 		Listener:       listener,
 		Readiness:      readiness,
+		Routes:         webserver.LogisticsSitesRoutes(sites),
 		Authenticator:  middleware.NewAPIKeyAuthenticator(keys, time.Now),
 		RequestTimeout: cfg.HTTPRequestTimeout,
 		MaxBodyBytes:   cfg.HTTPMaxBodyBytes,

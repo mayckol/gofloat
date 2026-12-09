@@ -28,6 +28,7 @@ func Authenticate(a Authenticator) func(http.Handler) http.Handler {
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
 			principal, err := a.Authenticate(w, r)
 			if err != nil {
 				refuse(w, r, err)

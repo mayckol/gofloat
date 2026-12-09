@@ -21,6 +21,7 @@ import (
 	"github.com/mayckol/gofloat/internal/infra/lifecycle"
 	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
 	"github.com/mayckol/gofloat/internal/infra/webserver/middleware"
+	"github.com/mayckol/gofloat/internal/service"
 )
 
 // Server is what lifecycle runs and stops.
@@ -119,6 +120,22 @@ func newRouter(opts Options, readiness *Readiness) http.Handler {
 		}
 	})
 	return r
+}
+
+// LogisticsSitesRoutes registers the catalog operations under the production API prefix.
+func LogisticsSitesRoutes(sites *service.LogisticsSites) func(chi.Router) {
+	h := handlers.LogisticsSites{Service: sites}
+	return func(r chi.Router) {
+		read := r.With(middleware.Require(entity.PermLogisticsSitesRead))
+		read.Get("/logistics-sites", handlers.Handle(h.List))
+		read.Get("/logistics-sites/{code}", handlers.Handle(h.Get))
+
+		write := r.With(middleware.Require(entity.PermLogisticsSitesWrite))
+		write.Post("/logistics-sites", handlers.Handle(h.Create))
+		write.Patch("/logistics-sites/{code}", handlers.Handle(h.Patch))
+		write.Post("/logistics-sites/{code}/deactivate", handlers.Handle(h.Deactivate))
+		write.Post("/logistics-sites/{code}/reactivate", handlers.Handle(h.Reactivate))
+	}
 }
 
 func meterProvider(opts Options) metric.MeterProvider {

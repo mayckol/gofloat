@@ -29,6 +29,12 @@ failure_reported=0
 traffic_pids=()
 worker_container=""
 fresh_ids=()
+demo_expires_at=unreached
+demo_expired=unreached
+demo_state_before=unreached
+demo_state_after=unreached
+demo_ping=unreached
+demo_ping_retry=unreached
 declare -A BURST_COUNTS=()
 
 # --- failing and cleaning up ---
@@ -54,6 +60,10 @@ on_exit() {
   if (( status != 0 && failure_reported == 0 )); then
     echo "FAIL $TC: unexpected error: '$command' exited with $status" >&2
   fi
+  printf '   demo admin key expires_at: %s (expired: %s)\n' "$demo_expires_at" "$demo_expired"
+  printf '   demo admin key observations (expired|revoked|client disabled): %s -> %s\n' "$demo_state_before" "$demo_state_after"
+  printf '   demo admin key ping: %s\n' "$demo_ping"
+  printf '   demo admin key ping retry: %s\n' "$demo_ping_retry"
   for pid in "${traffic_pids[@]}"; do
     kill "$pid" 2>/dev/null || true
   done
@@ -439,11 +449,12 @@ smoke_key=""
 smoke_key_id=""
 
 # key_answers STATUS KEY sends two pings with KEY in a row, one to each replica under round robin,
-# and succeeds when both answer STATUS.
+# and succeeds when both answer STATUS and, if supplied, the expected problem code.
 key_answers() {
   for _ in 1 2; do
     req GET /api/v1/ping --max-time 3 -H "X-API-Key: $2"
     [[ $STATUS == "$1" ]] || return 1
+    [[ -z ${3-} ]] || [[ $(demo_ping_result) == "$1 $3" ]] || return 1
   done
 }
 
@@ -459,14 +470,24 @@ tc11_smoke_key_served() {
   check "TC-11 (keys) make client-create and make key-create give smoke its own admin key, served by both replicas within 15 s"
   run_make "$WORK/client-create.out" client-create name="$smoke_client" role=admin
   # stdout is captured alone, as a script would: it must hold the key and nothing else.
-  smoke_key=$(make key-create client="$smoke_client" ttl=1h 2> "$WORK/key-create.err") \
-    || fail "make key-create client=$smoke_client ttl=1h" "exit code $?, stderr $(head -c 300 "$WORK/key-create.err")" "exit code 0"
+  smoke_key=$(make key-create client="$smoke_client" ttl=1h 2> /dev/null) \
+    || fail "make key-create client=$smoke_client ttl=1h" "exit code $?" "exit code 0"
   [[ $smoke_key =~ ^gf_(live|test)_[0-9A-Za-z]{12}_[0-9A-Za-z]{49}$ ]] \
     || fail "stdout of make key-create" "$(wc -l <<< "$smoke_key") line(s), ${#smoke_key} characters" "exactly one line, the key"
   smoke_key_id=${smoke_key:8:12}
   poll 15 0.5 key_answers 404 "$smoke_key" \
     || fail "GET /api/v1/ping with smoke's key to both replicas within 15 s" "status $STATUS (curl exit $CURL_RC), body $(head -c 200 "$WORK/resp.b")" "404 route.not_found"
   expect_problem 404 "Not Found" route.not_found
+}
+
+tc14_logistics_sites_catalog() {
+  check "TC-14 (Logistics sites) the smoke admin key can read BRSSZ through nginx"
+  local site
+  req GET /api/v1/logistics-sites/BRSSZ -H "X-API-Key: $smoke_key"
+  expect_eq "GET /api/v1/logistics-sites/BRSSZ status" "$STATUS" 200
+  site=$(jq -ec 'select(has("deactivated_at")) | [.code, .name, .deactivated_at == null]' "$WORK/resp.b")
+  expect_eq "logistics site code, name and active state" "$site" '["BRSSZ","Santos",true]'
+  echo "   GET /api/v1/logistics-sites/BRSSZ: $STATUS $site"
 }
 
 # access_identity REQUEST_ID prints [client, role, key_id] of the api access line ("request") with that request_id.
@@ -480,24 +501,68 @@ psql_value() {
   docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "$1"' sh "$1"
 }
 
-# The demo keys expire 90 days after the first seed and are never renewed, so the answer follows the
-# expires_at of the seeded row: smoke passes on an old dev volume too, and names the fix.
+demo_ping_result() {
+  local code
+  code=$(jq -er '.code | strings | select(test("^[a-z_]+\\.[a-z_]+$"))' "$WORK/resp.b" 2> /dev/null) || code=unavailable
+  printf '%s %s\n' "$STATUS" "$code"
+}
+
+demo_key_observation() {
+  psql_value "SELECT k.expires_at AT TIME ZONE 'UTC', k.expires_at <= now(),
+                     k.revoked_at IS NOT NULL, c.disabled_at IS NOT NULL
+              FROM api_keys k JOIN api_clients c ON c.id = k.client_id WHERE k.key_id = '$1'" 2> /dev/null
+}
+
+# Observe key usability on both sides of the request so expiry during ping is
+# compatible with either first response. Revocation and disablement propagate
+# through the replicas' snapshots, while expiry is enforced at the deadline.
 tc11_demo_admin_key() {
-  check "TC-11 (keys) the demo admin key of .env.example gets 404 until its seeded expires_at, 401 after it"
-  local key has_expired
+  check "TC-11 (keys) the demo admin key of .env.example gets 404 while usable and 401 once unusable"
+  local key key_id before after expires_at observed_expiry state_pattern='^[ft]\|[ft]\|[ft]$'
   key=$(sed -n 's/^# DEMO_ADMIN_API_KEY=//p' .env.example)
   [[ $key =~ ^gf_test_[0-9A-Za-z]{12}_[0-9A-Za-z]{49}$ ]] \
-    || fail "DEMO_ADMIN_API_KEY line of .env.example" "\"$key\"" "one well-formed gf_test_ key"
-  has_expired=$(psql_value "SELECT expires_at <= now() FROM api_keys WHERE key_id = '${key:8:12}'" 2>&1 || true)
+    || fail "DEMO_ADMIN_API_KEY line of .env.example" "missing or malformed value" "one well-formed gf_test_ key"
+  key_id=${key:8:12}
+  before=$(demo_key_observation "$key_id") \
+    || fail "reading demo admin key expiry" "exit code $?" "exit code 0"
+  IFS='|' read -r expires_at demo_state_before <<< "$before"
+  [[ $expires_at =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?$ ]] \
+    || fail "demo admin key expiry" "missing or malformed timestamp" "a seeded UTC timestamp"
+  demo_expires_at="$expires_at UTC"
+  [[ $demo_state_before =~ $state_pattern ]] || fail "demo admin key state before ping" "missing or malformed flags" "three t/f flags"
+  demo_expired=${demo_state_before:0:1}
+
   req GET /api/v1/ping -H "X-API-Key: $key"
-  case $has_expired in
-    f) expect_problem 404 "Not Found" route.not_found ;;
-    t)
-      expect_problem 401 "Unauthorized" auth.unauthenticated
-      echo "   the demo keys have expired: run docker compose down -v (it deletes the dev database), then make docker-run, for fresh ones"
-      ;;
-    *) fail "expires_at <= now() of the seeded key_id ${key:8:12}" "\"$has_expired\"" "t or f (is the seed applied?)" ;;
-  esac
+  demo_ping=$(demo_ping_result)
+  after=$(demo_key_observation "$key_id") \
+    || fail "reading demo admin key state after ping" "exit code $?" "exit code 0"
+  IFS='|' read -r observed_expiry demo_state_after <<< "$after"
+  expect_eq "demo admin key expiry after ping" "$observed_expiry" "$expires_at"
+  [[ $demo_state_after =~ $state_pattern ]] || fail "demo admin key state after ping" "missing or malformed flags" "three t/f flags"
+
+  if [[ $demo_state_before == 'f|f|f' && $demo_state_after == 'f|f|f' ]]; then
+    demo_ping_retry="not applicable"
+    expect_problem 404 "Not Found" route.not_found
+    return
+  fi
+  if [[ $demo_expired == f && $STATUS == 404 ]]; then
+    expect_problem 404 "Not Found" route.not_found
+  else
+    expect_problem 401 "Unauthorized" auth.unauthenticated "Authentication is required."
+  fi
+  if [[ ${demo_state_after:0:1} == f ]]; then
+    poll 15 0.5 key_answers 401 "$key" auth.unauthenticated \
+      || fail "demo admin key on both replicas within 15 s" "$(demo_ping_result)" "401 auth.unauthenticated"
+    local retry_status=0
+    key_answers 401 "$key" auth.unauthenticated || retry_status=$?
+    demo_ping_retry=$(demo_ping_result)
+    (( retry_status == 0 )) \
+      || fail "demo admin key retry on both replicas" "$demo_ping_retry" "401 auth.unauthenticated"
+    return
+  fi
+  req GET /api/v1/ping -H "X-API-Key: $key"
+  demo_ping_retry=$(demo_ping_result)
+  expect_problem 401 "Unauthorized" auth.unauthenticated "Authentication is required."
 }
 
 # Run before TC-14: the make targets run in api-1, which TC-14 and TC-15 stop.
@@ -816,6 +881,8 @@ tc15b_both_apis_down() {
 
 # --- run order ---
 
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
+
 tc4_stack_is_up
 tc22_one_shots_in_order
 tc2_non_root
@@ -826,6 +893,7 @@ tc21_postgres_on_loopback_only
 tc16_telemetry_metrics_served
 tc20_readyz_follows_postgres
 tc11_smoke_key_served
+tc14_logistics_sites_catalog
 
 refill
 tc6_request_ids

@@ -35,18 +35,11 @@ var demoClientRoles = map[string]struct {
 
 var demoKeyIDs = []string{"DemoViewer01", "DemoTracker1", "DemoOperator", "DemoFleetAdm", "DemoAdmin001"}
 
-// applyDemoSeed runs the seed file as the compose seed service does: the whole file, as written.
-func applyDemoSeed(t *testing.T, pool *pgxpool.Pool) {
-	t.Helper()
-	sql, err := os.ReadFile("seed/001_demo_api_clients.sql")
-	require.NoError(t, err)
-	_, err = pool.Exec(t.Context(), string(sql))
-	require.NoError(t, err, "applying the demo seed")
-}
+const demoOperatorID = "019af0d0-0000-7000-8000-000000000003"
 
-func clientRoles(t *testing.T, pool *pgxpool.Pool) map[string]string {
+func demoRoles(t *testing.T, pool *pgxpool.Pool) map[string]string {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), "SELECT name, role::text FROM api_clients")
+	rows, err := pool.Query(t.Context(), "SELECT name, role::text FROM api_clients WHERE name LIKE 'demo-%'")
 	require.NoError(t, err)
 	roles := map[string]string{}
 	var name, role string
@@ -69,17 +62,42 @@ func demoKeys(t *testing.T, repo *database.APIAccessRepository) map[string]datab
 	return keys
 }
 
-func TestDemoSeedCreatesOneClientPerRoleAndChangesNothingWhenRunAgain(t *testing.T) {
+func TestDemoSeedPreservesEditedWarehouseAndRevokedKeys(t *testing.T) {
 	pool, _ := testdb.New(t)
 	repo := database.NewAPIAccessRepository(pool)
+	_, err := pool.Exec(t.Context(), `
+		INSERT INTO api_clients (id, name, role)
+		VALUES ('019af0d0-0000-7000-8000-000000000022', 'another-operator', 'operator')
+	`)
+	require.NoError(t, err)
 	wantRoles := map[string]string{}
 	for _, demo := range demoClientRoles {
 		wantRoles[demo.client] = string(demo.role)
 	}
 
-	applyDemoSeed(t, pool)
+	require.NoError(t, testdb.ApplyDemoSeed(t, pool))
 
-	require.Equal(t, wantRoles, clientRoles(t, pool), "demo clients after the first seed")
+	require.Equal(t, wantRoles, demoRoles(t, pool), "demo clients after the first seed")
+	var code, name, owner, creator, updater string
+	var latitude, longitude float64
+	var version int
+	var active bool
+	err = pool.QueryRow(t.Context(), `
+		SELECT code, name, owner_client_id::text, created_by::text, updated_by::text,
+			latitude, longitude, version, deactivated_at IS NULL AND deactivated_by IS NULL
+		FROM logistics_sites WHERE kind = 'warehouse'
+	`).Scan(&code, &name, &owner, &creator, &updater, &latitude, &longitude, &version, &active)
+	require.NoError(t, err)
+	assert.Equal(t, "DEMO-WH01", code)
+	assert.Equal(t, "Demo Warehouse", name)
+	assert.Equal(t, demoOperatorID, owner)
+	assert.Equal(t, owner, creator)
+	assert.Equal(t, owner, updater)
+	assert.Equal(t, -23.930, latitude)
+	assert.Equal(t, -46.340, longitude)
+	assert.Equal(t, 1, version)
+	assert.True(t, active)
+
 	first := demoKeys(t, repo)
 	for keyID, key := range first {
 		assert.Equal(t, "test", key.Env, "env of %s", keyID)
@@ -90,10 +108,79 @@ func TestDemoSeedCreatesOneClientPerRoleAndChangesNothingWhenRunAgain(t *testing
 	require.NoError(t, err)
 	first["DemoViewer01"] = revoked
 
-	applyDemoSeed(t, pool)
+	exec(t, pool, `
+		UPDATE logistics_sites SET name = 'Renamed Demo Warehouse', latitude = -23.934, longitude = -46.345, version = 3,
+			updated_at = now() + interval '1 day', deactivated_at = now() + interval '2 days',
+			updated_by = (SELECT id FROM api_clients WHERE name = 'demo-fleet-admin'),
+			deactivated_by = (SELECT id FROM api_clients WHERE name = 'demo-admin')
+		WHERE code = 'DEMO-WH01'
+	`)
+	const warehouses = "SELECT to_jsonb(p)::text FROM logistics_sites p WHERE kind = 'warehouse' ORDER BY code"
+	edited := jsonRows(t, pool, warehouses)
+	require.Len(t, edited, 1, "warehouses before reseed")
 
-	assert.Equal(t, wantRoles, clientRoles(t, pool), "demo clients after the second seed")
+	require.NoError(t, testdb.ApplyDemoSeed(t, pool))
+
+	assert.Equal(t, edited, jsonRows(t, pool, warehouses), "complete warehouse state after reseed")
+	assert.Equal(t, wantRoles, demoRoles(t, pool), "demo clients after the second seed")
 	assert.Equal(t, first, demoKeys(t, repo), "the second seed changed a demo key")
+}
+
+func TestDemoSeedRejectsConflictingWarehouseOwner(t *testing.T) {
+	for _, tt := range []struct {
+		name, clientID, clientName, role string
+		hasWarehouse                     bool
+	}{
+		{"reserved ID only", demoOperatorID, "another-operator", "operator", false},
+		{"reserved ID owns existing warehouse", demoOperatorID, "another-operator", "operator", true},
+		{"reserved name only", "019af0d0-0000-7000-8000-000000000022", "demo-operator", "operator", false},
+		{"reserved ID and name with wrong role", demoOperatorID, "demo-operator", "viewer", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pool, _ := testdb.New(t)
+			_, err := pool.Exec(t.Context(), "INSERT INTO api_clients (id, name, role) VALUES ($1, $2, $3)",
+				tt.clientID, tt.clientName, tt.role)
+			require.NoError(t, err)
+			if tt.hasWarehouse {
+				_, err := pool.Exec(t.Context(), `
+					INSERT INTO logistics_sites (code, name, kind, latitude, longitude, owner_client_id, created_by, updated_by)
+					VALUES ('DEMO-WH01', 'Existing Warehouse', 'warehouse', 10, 20, $1, $1, $1)`, tt.clientID)
+				require.NoError(t, err)
+			}
+			const warehouses = "SELECT to_jsonb(p)::text FROM logistics_sites p WHERE kind = 'warehouse' ORDER BY code"
+			beforeWarehouses := jsonRows(t, pool, warehouses)
+			repo := database.NewAPIAccessRepository(pool)
+			before, err := repo.ClientByName(t.Context(), tt.clientName)
+			require.NoError(t, err)
+
+			err = testdb.ApplyDemoSeed(t, pool)
+			require.ErrorContains(t, err, "002_demo_logistics_sites.sql: ERROR: cannot seed warehouse DEMO-WH01: expected demo-operator client")
+
+			after, err := repo.ClientByName(t.Context(), tt.clientName)
+			require.NoError(t, err)
+			assert.Equal(t, before, after, "seed changed the conflicting client")
+			assert.Equal(t, beforeWarehouses, jsonRows(t, pool, warehouses), "seed changed the warehouses")
+			assert.Empty(t, jsonRows(t, pool, "SELECT key_id FROM api_keys WHERE key_id = 'DemoOperator'"))
+		})
+	}
+}
+
+func TestDemoSeedRejectsWarehouseCodeOwnedByAnotherOperator(t *testing.T) {
+	pool, _ := testdb.New(t)
+	exec(t, pool, `INSERT INTO api_clients (id, name, role)
+		VALUES ('019af0d0-0000-7000-8000-000000000022', 'another-operator', 'operator')`)
+	exec(t, pool, `
+		INSERT INTO logistics_sites (code, name, kind, latitude, longitude, owner_client_id, created_by, updated_by)
+		SELECT 'DEMO-WH01', 'Existing Warehouse', 'warehouse', 10, 20, id, id, id
+		FROM api_clients WHERE name = 'another-operator'
+	`)
+	const warehouse = "SELECT to_jsonb(p)::text FROM logistics_sites p WHERE code = 'DEMO-WH01'"
+	before := jsonRows(t, pool, warehouse)
+	require.Len(t, before, 1)
+
+	err := testdb.ApplyDemoSeed(t, pool)
+	require.ErrorContains(t, err, "cannot seed warehouse DEMO-WH01: code collides")
+	assert.Equal(t, before, jsonRows(t, pool, warehouse))
 }
 
 // envExampleKeyLine matches a commented demo key line of .env.example: # DEMO_<ROLE>_API_KEY=<key>.
@@ -102,7 +189,7 @@ var envExampleKeyLine = regexp.MustCompile(`(?m)^# (DEMO_[A-Z_]+_API_KEY)=(\S+)$
 func TestEveryDemoKeyInEnvExampleAuthenticatesAsItsClientAndRole(t *testing.T) {
 	pool, _ := testdb.New(t)
 	repo := database.NewAPIAccessRepository(pool)
-	applyDemoSeed(t, pool)
+	require.NoError(t, testdb.ApplyDemoSeed(t, pool))
 	snapshot := database.NewKeySnapshot(repo, database.KeySnapshotOptions{
 		Interval: 100 * time.Millisecond, MaxAge: time.Minute, Logger: zap.NewNop(),
 	})

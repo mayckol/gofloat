@@ -201,13 +201,14 @@ type echoBody struct {
 	Name string `json:"name" zog:"name"`
 }
 
-func (echoBody) Schema() *z.StructSchema {
-	return z.Struct(z.Shape{"Name": z.String().Required()})
-}
+var echoSchema = z.Struct(z.Shape{"Name": z.String().Required()})
 
 func echoRoute(w http.ResponseWriter, r *http.Request) error {
 	var body echoBody
 	if err := handlers.Decode(r, &body); err != nil {
+		return err
+	}
+	if err := handlers.ValidationError(echoSchema.Validate(&body)); err != nil {
 		return err
 	}
 	return handlers.JSON(w, http.StatusOK, body, handlers.JSONOptions{})

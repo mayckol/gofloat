@@ -14,3 +14,7 @@ Demo data for local runs only. These files are never part of the migrations and 
 - Only the SHA-256 of each key's 32 secret bytes is stored, as `secret_hash`. Changing a key here means changing its line in `.env.example` too: an integration test checks that every key there authenticates as its client and role.
 - A key gets `expires_at` = 90 days after the first seed. Later runs insert nothing, so they never renew it: a demo key that expired stays expired, and one that was revoked stays revoked.
 - `make docker-down` keeps the database, and the keys with it. For fresh keys, run `docker compose down -v` (it deletes the dev database) and then `make docker-run`.
+
+## Demo warehouse
+
+`002_demo_logistics_sites.sql` creates `DEMO-WH01` for the `demo-operator` client installed by `001_demo_api_clients.sql`. This is a private logistics site. Later seed runs preserve edits, deactivation and audit history.
