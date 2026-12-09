@@ -140,3 +140,31 @@ type Facility struct {
 	UpdatedAt     pgtype.Timestamptz
 	UpdatedBy     pgtype.UUID
 }
+
+type Vessel struct {
+	ID             pgtype.UUID
+	Name           string
+	CapacityTonnes float64
+	Latitude       *float64
+	Longitude      *float64
+	FacilityCode   pgtype.Text
+	Version        int64
+	CreatedAt      pgtype.Timestamptz
+	CreatedBy      pgtype.UUID
+	UpdatedAt      pgtype.Timestamptz
+	UpdatedBy      pgtype.UUID
+	DeletedAt      pgtype.Timestamptz
+	DeletedBy      pgtype.UUID
+}
+
+type VesselPosition struct {
+	ID           pgtype.UUID
+	VesselID     pgtype.UUID
+	Latitude     float64
+	Longitude    float64
+	FacilityCode pgtype.Text
+	RecordedAt   pgtype.Timestamptz
+	CorrectsID   pgtype.UUID
+	Note         pgtype.Text
+	CreatedBy    pgtype.UUID
+}

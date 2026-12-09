@@ -3,7 +3,7 @@ package middleware
 import (
 	"net/http"
 
-	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
+	"github.com/mayckol/gofloat/internal/infra/webserver/httpx"
 )
 
 // LoadShed lets at most maxInFlight requests run at once. A request beyond that is answered
@@ -17,8 +17,8 @@ func LoadShed(maxInFlight int) func(http.Handler) http.Handler {
 			case slots <- struct{}{}:
 				defer func() { <-slots }()
 			default:
-				handlers.WriteOverloaded(w)
-				handlers.CountRejected(r.Context(), "server.overloaded")
+				httpx.WriteOverloaded(w)
+				httpx.CountRejected(r.Context(), "server.overloaded")
 				return
 			}
 			next.ServeHTTP(w, r)

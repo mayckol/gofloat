@@ -73,14 +73,18 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
   internal/dto/                     # JSON request/response shapes, location, page, problem
   internal/service/                 # SERVICES: business logic; depends only on the repository interfaces
   internal/service/mocks/           # service mocks for handler tests
-  internal/infra/database/          # REPOSITORIES: interfaces.go (every repository interface + TxManager) and their Postgres implementations
+  internal/infra/database/          # interfaces.go (every repository interface + TxManager), pool, transactions, error sentinels, migrations
+  internal/infra/database/repository/  # REPOSITORIES: the Postgres implementations of interfaces.go (sqlc rows -> internal/entity)
   internal/infra/database/mocks/    # mockgen output of interfaces.go
   internal/infra/database/migrations/  # golang-migrate SQL, embedded in the binary
   internal/infra/database/queries/  # sqlc input
   internal/infra/database/seed/     # demo data only (demo clients, keys, vessels): never run by migrations or a production boot
   internal/infra/database/sqlc/     # sqlc output (generated)
   internal/infra/webserver/         # HANDLERS: server.go (chi router, /livez, /readyz), health.go
-  internal/infra/webserver/handlers/    # Handle adapter, decode/respond helpers, *_handlers.go
+  internal/infra/webserver/routes/      # routes.go: each path and method -> Require(permission) -> handler
+  internal/infra/webserver/routes/      # routes.Mount: each path and method -> Require(permission) -> handler
+  internal/infra/webserver/handlers/    # route handlers: facilities.go, vessels.go (parse -> service -> send)
+  internal/infra/webserver/httpx/       # Handle adapter, problem+json writer, Decode, IfMatch, JSON responder
   internal/infra/webserver/middleware/  # recover, request id, access log, timeout, body limit, load shed, auth, require
   internal/infra/messaging/         # Kafka client, outbox relay, consumer
   internal/infra/logger/            # zap + request context
@@ -171,17 +175,17 @@ Each wave includes: migration (with `down`), sqlc queries, repository (integrati
 **Done when:** a `fleet_admin` key adds a warehouse owned by client A, edits it and deactivates it; client A's `viewer` sees it and client B's gets `404`; a `viewer` key gets `403` on `POST /facilities`; a second facility with the same code gets `409`; the lookup returns `facility_not_found` for client B and `facility_inactive` after deactivation. Tests run as integration tests (testcontainers Postgres + `httptest.Server`), as in Wave 1.6.
 
 ### Wave 2.1: Vessels, position log, contract and e2e setup
-- [ ] Migrations:
+- [x] Migrations:
   - `vessels` (id, name, capacity_tonnes > 0, latitude, longitude, facility_code FK, version, created_at, updated_at, created_by, updated_by, deleted_at, deleted_by) with the A6 CHECKs; UNIQUE index on `lower(name) WHERE deleted_at IS NULL`; index `(created_at, id) WHERE deleted_at IS NULL`
   - `vessel_positions` (id, vessel_id FK `ON DELETE RESTRICT`, latitude, longitude NOT NULL, facility_code FK, recorded_at, corrects_id, note, created_by); index `(vessel_id, recorded_at, id)`; UNIQUE `(corrects_id) WHERE corrects_id IS NOT NULL`; triggers rejecting UPDATE/DELETE/TRUNCATE
   - Coordinates are `numeric(9,6)`: Postgres rounds a 7th decimal with no error (1.2345678 is stored as 1.234568), so request validation rejects more than 6 decimals (A6) before a value reaches the database
-- [ ] `POST/GET/GET{id}/PATCH/DELETE /api/v1/vessels` (PATCH: name and capacity only); `PUT /api/v1/vessels/{id}/location` (Q24, `If-Match` optional); pagination; `ETag`; `If-Match` required on PATCH/DELETE; DELETE is a soft delete (A3); `GET /vessels?include_deleted=true`; `POST /vessels/{id}/positions/{position_id}/correction` (UC-14); every write sets `created_by` / `updated_by` from the `Principal` (Q27)
-- [ ] Vessel create and every location change insert one `vessel_positions` row in the same transaction; a facility-only location takes the facility's coordinates
-- [ ] `PUT` and `DELETE` handlers are safe to repeat: nginx re-sends them once after a send error or a read timeout (`proxy_next_upstream error timeout`); the mechanism is chosen in this wave (for example, the location `PUT` ignores an identical report replayed with the same `X-Request-ID`)
-- [ ] Permission `internal:read` (in the role map since 2.0, Q34): vessel reads without it return the location with `facility_code` only (or a `null` facility for at sea or a facility the client may not see), never coordinates. The projection happens in the service, and the OpenAPI schema marks latitude and longitude as optional
-- [ ] `internal/infra/database/seed/` demo vessels, applied by the compose `seed` service and by `make seed`
-- [ ] `docker-compose.test.yml` (API + Postgres, isolated ports and volumes) + e2e harness (HTTP client through nginx, API key, helpers) + `kin-openapi` check of every e2e response against `api/openapi.yaml`
-- [ ] Coverage gate turned on (see Wave 3.1 for the rule)
+- [x] `POST/GET/GET{id}/PATCH/DELETE /api/v1/vessels` (PATCH: name and capacity only); `PUT /api/v1/vessels/{id}/location` (Q24, `If-Match` optional); pagination; `ETag`; `If-Match` required on PATCH/DELETE; DELETE is a soft delete (A3); `GET /vessels?include_deleted=true`; `POST /vessels/{id}/positions/{position_id}/correction` (UC-14); every write sets `created_by` / `updated_by` from the `Principal` (Q27)
+- [x] Vessel create and every location change insert one `vessel_positions` row in the same transaction; a facility-only location takes the facility's coordinates
+- [x] `PUT` and `DELETE` handlers are safe to repeat: nginx re-sends them once after a send error or a read timeout (`proxy_next_upstream error timeout`); an identical location report changes nothing, and the same `DELETE` from the client that made it answers `204` again (Q36)
+- [x] Permission `internal:read` (in the role map since 2.0, Q34): vessel reads without it return the location with `facility_code` only (or a `null` facility for at sea or a facility the client may not see), never coordinates. The projection happens in the service, and the OpenAPI schema marks latitude and longitude as optional
+- [x] `internal/infra/database/seed/` demo vessels, applied by the compose `seed` service and by `make seed`
+- [x] `docker-compose.test.yml` (API + Postgres, isolated ports and volumes; `make docker-test-up`, project `gofloat-test`, in-memory database, nginx on `127.0.0.1:18080`) + e2e harness (HTTP client through nginx, API key, helpers) + `kin-openapi` check of every e2e response against `api/openapi.yaml`
+- [x] Coverage gate turned on (see Wave 3.1 for the rule)
 
 **Done when:** CRUD works through nginx; a stale `If-Match` returns 412; a missing one returns 428; moving a vessel twice leaves 3 position rows (create + 2 moves); an unknown facility code returns 422; a port-only location stores the port's coordinates; every e2e response matches the spec; a deleted vessel is hidden from the list, still readable by id, refuses a new position, and its name can be reused; correcting the latest position moves the vessel; a `viewer` key reading a vessel gets no coordinates while a `fleet_admin` key gets them.
 

@@ -16,6 +16,7 @@ import (
 
 	"github.com/mayckol/gofloat/internal/entity"
 	"github.com/mayckol/gofloat/internal/infra/database"
+	"github.com/mayckol/gofloat/internal/infra/database/repository"
 	"github.com/mayckol/gofloat/pkg/apperr"
 )
 
@@ -30,11 +31,11 @@ var errTTLOutOfRange = fmt.Errorf("%w: the TTL must be above 0 and at most 90d",
 // APIAccess creates and disables API clients and issues and revokes their keys. Rows are never
 // deleted, and a second disable or revoke keeps the first one's time and person.
 type APIAccess struct {
-	repo *database.APIAccessRepository
+	repo *repository.APIAccessRepository
 }
 
 // NewAPIAccess returns the service on repo.
-func NewAPIAccess(repo *database.APIAccessRepository) *APIAccess {
+func NewAPIAccess(repo *repository.APIAccessRepository) *APIAccess {
 	return &APIAccess{repo: repo}
 }
 

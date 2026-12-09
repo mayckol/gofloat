@@ -6,7 +6,7 @@ import (
 
 	"github.com/mayckol/gofloat/internal/entity"
 	"github.com/mayckol/gofloat/internal/infra/logger"
-	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
+	"github.com/mayckol/gofloat/internal/infra/webserver/httpx"
 	"github.com/mayckol/gofloat/pkg/apperr"
 )
 
@@ -43,12 +43,12 @@ func Authenticate(a Authenticator) func(http.Handler) http.Handler {
 // other error, so an error the authenticator did not plan for still refuses the request.
 func refuse(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, apperr.ErrUnavailable) {
-		handlers.WriteAuthUnavailable(w)
-		handlers.CountRejected(r.Context(), "auth.unavailable")
+		httpx.WriteAuthUnavailable(w)
+		httpx.CountRejected(r.Context(), "auth.unavailable")
 		return
 	}
-	handlers.WriteUnauthenticated(w)
-	handlers.CountRejected(r.Context(), "auth.unauthenticated")
+	httpx.WriteUnauthenticated(w)
+	httpx.CountRejected(r.Context(), "auth.unauthenticated")
 }
 
 // refuseAll stands in for a missing Authenticator.

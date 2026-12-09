@@ -11,6 +11,7 @@ import (
 
 	"github.com/mayckol/gofloat/internal/entity"
 	"github.com/mayckol/gofloat/internal/infra/database"
+	"github.com/mayckol/gofloat/internal/infra/database/repository"
 	"github.com/mayckol/gofloat/internal/service"
 	"github.com/mayckol/gofloat/internal/testdb"
 	"github.com/mayckol/gofloat/pkg/apperr"
@@ -20,7 +21,7 @@ import (
 // unknown as a missing one, and a deactivated one is refused.
 func TestLookupRefusesAnUnknownAHiddenAndADeactivatedFacility(t *testing.T) {
 	pool, _ := testdb.New(t)
-	access := service.NewAPIAccess(database.NewAPIAccessRepository(pool))
+	access := service.NewAPIAccess(repository.NewAPIAccessRepository(pool))
 	clientA, err := access.CreateClient(t.Context(), "acme", "viewer")
 	require.NoError(t, err)
 	clientB, err := access.CreateClient(t.Context(), "globex", "viewer")
@@ -28,7 +29,7 @@ func TestLookupRefusesAnUnknownAHiddenAndADeactivatedFacility(t *testing.T) {
 	callerA := entity.Principal{ID: clientA.ID, Role: entity.RoleViewer}
 	callerB := entity.Principal{ID: clientB.ID, Role: entity.RoleViewer}
 	admin := entity.Principal{ID: clientA.ID, Role: entity.RoleFleetAdmin}
-	facilities := service.NewFacilities(database.NewFacilityRepository(pool), database.NewTxManager(pool), time.Now)
+	facilities := service.NewFacilities(repository.NewFacilityRepository(pool), database.NewTxManager(pool), time.Now)
 	warehouse, err := facilities.Create(t.Context(), admin, entity.Facility{
 		Code: "ACME-WH01", Name: "Acme Warehouse 1", Kind: "warehouse", Latitude: 51.9, Longitude: 4.1,
 		OwnerClientID: &clientA.ID,
@@ -59,7 +60,7 @@ func assertLookupCode(t *testing.T, facilities *service.Facilities, p entity.Pri
 // Two edits that read the same version: the second to write gets 412, not a silent overwrite.
 func TestTheSecondOfTwoEditsAtTheSameVersionIsStale(t *testing.T) {
 	pool, _ := testdb.New(t)
-	facilities := service.NewFacilities(database.NewFacilityRepository(pool), database.NewTxManager(pool), time.Now)
+	facilities := service.NewFacilities(repository.NewFacilityRepository(pool), database.NewTxManager(pool), time.Now)
 	admin := entity.Principal{Role: entity.RoleAdmin}
 	first, second := "Rotterdam Europoort", "Rotterdam Maasvlakte"
 

@@ -12,7 +12,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/mayckol/gofloat/internal/infra/logger"
-	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
+	"github.com/mayckol/gofloat/internal/infra/webserver/httpx"
 )
 
 // ReadinessCheck reports whether one dependency can serve: nil when it can.
@@ -53,7 +53,7 @@ func (rd *Readiness) MarkNotReady() {
 // Livez answers while the process is serving. It does not depend on readiness: a process that is
 // draining must stay alive until it has finished.
 func Livez(w http.ResponseWriter, _ *http.Request) {
-	_ = handlers.JSON(w, http.StatusOK, map[string]string{"status": "ok"}, handlers.JSONOptions{})
+	_ = httpx.JSON(w, http.StatusOK, map[string]string{"status": "ok"}, httpx.JSONOptions{})
 }
 
 // Readyz runs every check, on every request, and answers 200 when all pass.
@@ -70,7 +70,7 @@ func (rd *Readiness) Readyz(w http.ResponseWriter, r *http.Request) {
 		writeNotReady(w, r, failed)
 		return
 	}
-	_ = handlers.JSON(w, http.StatusOK, map[string]string{"status": "ready"}, handlers.JSONOptions{})
+	_ = httpx.JSON(w, http.StatusOK, map[string]string{"status": "ready"}, httpx.JSONOptions{})
 }
 
 // answerIfShuttingDown writes 503 server.shutting_down once MarkNotReady has run, and reports whether it did.
@@ -78,7 +78,7 @@ func (rd *Readiness) answerIfShuttingDown(w http.ResponseWriter) bool {
 	if !rd.isShuttingDown.Load() {
 		return false
 	}
-	handlers.WriteShuttingDown(w)
+	httpx.WriteShuttingDown(w)
 	return true
 }
 
@@ -135,5 +135,5 @@ func writeNotReady(w http.ResponseWriter, r *http.Request, failed []failedCheck)
 		log.Warn("readiness check failed", zap.String("check", f.name), zap.Error(f.err))
 		names[i] = f.name
 	}
-	handlers.WriteProblem(w, http.StatusServiceUnavailable, "server.not_ready", "Not ready: "+strings.Join(names, ", ")+".")
+	httpx.WriteProblem(w, http.StatusServiceUnavailable, "server.not_ready", "Not ready: "+strings.Join(names, ", ")+".")
 }

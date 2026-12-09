@@ -31,7 +31,7 @@ import (
 	"github.com/mayckol/gofloat/internal/infra/logger"
 	"github.com/mayckol/gofloat/internal/infra/telemetry"
 	"github.com/mayckol/gofloat/internal/infra/webserver"
-	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
+	"github.com/mayckol/gofloat/internal/infra/webserver/httpx"
 	"github.com/mayckol/gofloat/internal/infra/webserver/webservertest"
 )
 
@@ -48,7 +48,7 @@ func testOptions(routes func(r chi.Router)) webserver.Options {
 }
 
 func okRoute(w http.ResponseWriter, _ *http.Request) {
-	_ = handlers.JSON(w, http.StatusOK, map[string]string{"status": "fine"}, handlers.JSONOptions{})
+	_ = httpx.JSON(w, http.StatusOK, map[string]string{"status": "fine"}, httpx.JSONOptions{})
 }
 
 func panicRoute(http.ResponseWriter, *http.Request) {
@@ -207,10 +207,10 @@ func (echoBody) Schema() *z.StructSchema {
 
 func echoRoute(w http.ResponseWriter, r *http.Request) error {
 	var body echoBody
-	if err := handlers.Decode(r, &body); err != nil {
+	if err := httpx.Decode(r, &body); err != nil {
 		return err
 	}
-	return handlers.JSON(w, http.StatusOK, body, handlers.JSONOptions{})
+	return httpx.JSON(w, http.StatusOK, body, httpx.JSONOptions{})
 }
 
 func TestUnknownPathsAndWrongMethodsGetProblemJSONWithTheRequestID(t *testing.T) {
@@ -388,7 +388,7 @@ func TestNewExportsBothRejectionSeriesAtZeroAndCountsTheRejectionsOfTheAPIRoutes
 			provider, reader := webservertest.NewMeterProvider()
 			opts := testOptions(func(r chi.Router) {
 				r.Get("/block", block.route)
-				r.Get("/wait", handlers.Handle(func(_ http.ResponseWriter, r *http.Request) error {
+				r.Get("/wait", httpx.Handle(func(_ http.ResponseWriter, r *http.Request) error {
 					<-r.Context().Done()
 					return r.Context().Err()
 				}))
@@ -414,7 +414,7 @@ func TestZeroLimitOptionsServeAnAPIRequestWithABody(t *testing.T) {
 		return echoRoute(w, r)
 	}
 	srv := webserver.New(webserver.Options{
-		Routes:        func(r chi.Router) { r.Post("/echo", handlers.Handle(echoWithinDeadline)) },
+		Routes:        func(r chi.Router) { r.Post("/echo", httpx.Handle(echoWithinDeadline)) },
 		Authenticator: webservertest.AdminAuthenticator{},
 	})
 	rec := httptest.NewRecorder()
@@ -427,7 +427,7 @@ func TestZeroLimitOptionsServeAnAPIRequestWithABody(t *testing.T) {
 
 func TestAnAPIBodyOfTheLimitIsReadAndOneByteMoreGets413(t *testing.T) {
 	const limit = 64
-	opts := testOptions(func(r chi.Router) { r.Post("/echo", handlers.Handle(echoRoute)) })
+	opts := testOptions(func(r chi.Router) { r.Post("/echo", httpx.Handle(echoRoute)) })
 	opts.MaxBodyBytes = limit
 	srv := webserver.New(opts)
 	tests := []struct {
@@ -470,7 +470,7 @@ func TestAPIRequestsGetOneServerSpanWhoseIDsAreOnTheirLinesAndOtherPathsGetNone(
 		{"readyz", "/readyz", 0, []string{"request"}},
 		{"path that only starts like the api", "/api/v10", 0, []string{"request"}},
 	}
-	failing := handlers.Handle(func(http.ResponseWriter, *http.Request) error { return errors.New("db down") })
+	failing := httpx.Handle(func(http.ResponseWriter, *http.Request) error { return errors.New("db down") })
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			opts, recorder, _ := withTelemetry(testOptions(func(r chi.Router) { r.Get("/fail", failing) }))

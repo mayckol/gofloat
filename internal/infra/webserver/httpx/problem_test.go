@@ -1,4 +1,4 @@
-package handlers_test
+package httpx_test
 
 import (
 	"context"
@@ -18,7 +18,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/mayckol/gofloat/internal/infra/logger"
-	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
+	"github.com/mayckol/gofloat/internal/infra/webserver/httpx"
 	"github.com/mayckol/gofloat/pkg/apperr"
 )
 
@@ -34,7 +34,7 @@ func handle(t *testing.T, ctx context.Context, fn func(http.ResponseWriter, *htt
 	rec := httptest.NewRecorder()
 	rec.Header().Set("X-Request-ID", requestID)
 
-	handlers.Handle(fn).ServeHTTP(rec, req)
+	httpx.Handle(fn).ServeHTTP(rec, req)
 
 	return rec, logs
 }
@@ -159,9 +159,9 @@ func TestAuthWritersAnswerTheirProblemWithOnlyTheHeaderOfTheirStatus(t *testing.
 		wantHeader   string
 		wantHeaderIs string
 	}{
-		{name: "unauthenticated challenges", write: handlers.WriteUnauthenticated, wantStatus: 401, wantTitle: "Unauthorized",
+		{name: "unauthenticated challenges", write: httpx.WriteUnauthenticated, wantStatus: 401, wantTitle: "Unauthorized",
 			wantCode: "auth.unauthenticated", wantDetail: "Authentication is required.", wantHeader: "WWW-Authenticate", wantHeaderIs: `ApiKey realm="gofloat"`},
-		{name: "auth unavailable asks to retry", write: handlers.WriteAuthUnavailable, wantStatus: 503, wantTitle: "Service Unavailable",
+		{name: "auth unavailable asks to retry", write: httpx.WriteAuthUnavailable, wantStatus: 503, wantTitle: "Service Unavailable",
 			wantCode: "auth.unavailable", wantDetail: "The service cannot check API keys right now. Retry the request.", wantHeader: "Retry-After", wantHeaderIs: "1"},
 	}
 	for _, tt := range tests {
@@ -225,7 +225,7 @@ func TestHandleAnswersAnUnknownErrorWithAGenericInternalProblemAndLogsTheCause(t
 
 func TestHandleLeavesAStartedResponseAsSentAndLogsTheLateError(t *testing.T) {
 	writeThenFail := func(w http.ResponseWriter, _ *http.Request) error {
-		if err := handlers.JSON(w, http.StatusCreated, map[string]string{"id": "v1"}, handlers.JSONOptions{}); err != nil {
+		if err := httpx.JSON(w, http.StatusCreated, map[string]string{"id": "v1"}, httpx.JSONOptions{}); err != nil {
 			return err
 		}
 		return errors.New("client went away")
@@ -245,12 +245,12 @@ func TestHandleLeavesAStartedResponseAsSentAndLogsTheLateError(t *testing.T) {
 func TestHandleAnswersAnHTTPErrorWithItsOwnStatusAndCode(t *testing.T) {
 	tests := []struct {
 		name       string
-		err        *handlers.HTTPError
+		err        *httpx.HTTPError
 		wantLogged bool
 	}{
-		{name: "bad request", err: &handlers.HTTPError{Status: 400, Code: "request.malformed", Detail: "The body is not valid JSON.", Err: errors.New("invalid character 'x'")}},
-		{name: "body too large", err: &handlers.HTTPError{Status: 413, Code: "request.too_large", Detail: "The body is too large."}},
-		{name: "a server fault is logged", err: &handlers.HTTPError{Status: 502, Code: "upstream.failed", Detail: "The upstream failed.", Err: errors.New("dial tcp 10.0.0.5: refused")},
+		{name: "bad request", err: &httpx.HTTPError{Status: 400, Code: "request.malformed", Detail: "The body is not valid JSON.", Err: errors.New("invalid character 'x'")}},
+		{name: "body too large", err: &httpx.HTTPError{Status: 413, Code: "request.too_large", Detail: "The body is too large."}},
+		{name: "a server fault is logged", err: &httpx.HTTPError{Status: 502, Code: "upstream.failed", Detail: "The upstream failed.", Err: errors.New("dial tcp 10.0.0.5: refused")},
 			wantLogged: true},
 	}
 	for _, tt := range tests {
@@ -276,7 +276,7 @@ func (lateContext) Deadline() (time.Time, bool) { return time.Now().Add(-time.Se
 func TestHandleAnswers503OnlyWhenTheErrorComesAfterTheShutdownOrTheDeadline(t *testing.T) {
 	shutdownCtx := func(t *testing.T) context.Context {
 		ctx, cancel := context.WithCancelCause(context.Background())
-		cancel(handlers.ErrShuttingDown)
+		cancel(httpx.ErrShuttingDown)
 		return ctx
 	}
 	expiredCtx := func(t *testing.T) context.Context {

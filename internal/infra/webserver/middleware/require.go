@@ -4,7 +4,7 @@ import (
 	"net/http"
 
 	"github.com/mayckol/gofloat/internal/entity"
-	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
+	"github.com/mayckol/gofloat/internal/infra/webserver/httpx"
 )
 
 // Require lets a request through only when the role of its Principal grants permission. A request
@@ -26,13 +26,13 @@ func (q requirement) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		principal, isAuthenticated := entity.PrincipalFrom(r.Context())
 		if !isAuthenticated {
-			handlers.WriteUnauthenticated(w)
-			handlers.CountRejected(r.Context(), "auth.unauthenticated")
+			httpx.WriteUnauthenticated(w)
+			httpx.CountRejected(r.Context(), "auth.unauthenticated")
 			return
 		}
 		if !principal.Role.Has(q.permission) {
-			handlers.WriteForbidden(w)
-			handlers.CountRejected(r.Context(), "auth.forbidden")
+			httpx.WriteForbidden(w)
+			httpx.CountRejected(r.Context(), "auth.forbidden")
 			return
 		}
 		next.ServeHTTP(w, r)

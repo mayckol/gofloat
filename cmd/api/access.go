@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/mayckol/gofloat/internal/infra/database"
+	"github.com/mayckol/gofloat/internal/infra/database/repository"
 	"github.com/mayckol/gofloat/internal/service"
 )
 
@@ -52,7 +53,7 @@ func runAccess(args []string) {
 	defer pool.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.DBConnectTimeout)
 	defer cancel()
-	if err := command(ctx, service.NewAPIAccess(database.NewAPIAccessRepository(pool)), args[2:]); err != nil {
+	if err := command(ctx, service.NewAPIAccess(repository.NewAPIAccessRepository(pool)), args[2:]); err != nil {
 		fail(name, err)
 	}
 }

@@ -90,8 +90,9 @@ The table answers three questions for each entity: why it exists, whether a row 
 **Rules:**
 - Lowering `capacity_tonnes` below the weight it currently carries (cargo `pending` or `in_transit`) is rejected with `422` (A5).
 - The location changes only through `PUT /vessels/{id}/location` (Q24); every change appends a `VesselPosition` row in the same transaction (Q19).
-- `DELETE` is a soft delete: sets `deleted_at` and `deleted_by`. Refused with `409 vessel.has_active_cargo` while any cargo on board is `pending` or `in_transit` (reassign or deliver it first). A second delete returns `404` (A3).
+- `DELETE` is a soft delete: sets `deleted_at` and `deleted_by`. Refused with `409 vessel.has_active_cargo` while any cargo on board is `pending` or `in_transit` (reassign or deliver it first). A second delete returns `404` (A3), except the same `DELETE` re-sent by the client that made it, which gets `204` again (Q36).
 - A deleted vessel is still returned by `GET /vessels/{id}` (with `deleted_at`), hidden from `GET /vessels` unless `?include_deleted=true`, and refuses new cargo, reassignment and positions (`vessel.deleted`).
+- Reads without `internal:read` get the customer view of the location (Q34): no coordinates, and `facility_code` only for a facility the caller may see (public, or its own private one); otherwise `null`, as at sea.
 
 **Indexes:** UNIQUE `lower(name) WHERE deleted_at IS NULL`; `(created_at, id) WHERE deleted_at IS NULL` for the default list (the rare `include_deleted` list reads the small table without it).
 

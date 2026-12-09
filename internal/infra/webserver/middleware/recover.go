@@ -12,7 +12,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/mayckol/gofloat/internal/infra/logger"
-	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
+	"github.com/mayckol/gofloat/internal/infra/webserver/httpx"
 )
 
 // Recover turns a panic in a later handler into a 500 problem+json and one error log line.
@@ -73,7 +73,7 @@ func answerPanic(w *startedWriter, log *zap.Logger, panicValue any) {
 	if w.hasStarted {
 		return
 	}
-	handlers.WriteInternal(w)
+	httpx.WriteInternal(w)
 }
 
 // startedWriter remembers whether the response has started, because a second status or a

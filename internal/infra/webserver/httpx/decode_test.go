@@ -1,4 +1,4 @@
-package handlers_test
+package httpx_test
 
 import (
 	"context"
@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
+	"github.com/mayckol/gofloat/internal/infra/webserver/httpx"
 )
 
 type location struct {
@@ -62,7 +62,7 @@ func decodeVessel(t *testing.T, body io.Reader, limit int64) (*httptest.Response
 	var dst vesselBody
 	rec, _ := handle(t, context.Background(), func(w http.ResponseWriter, r *http.Request) error {
 		r.Body = http.MaxBytesReader(w, io.NopCloser(body), limit)
-		return handlers.Decode(r, &dst)
+		return httpx.Decode(r, &dst)
 	})
 	return rec, dst
 }

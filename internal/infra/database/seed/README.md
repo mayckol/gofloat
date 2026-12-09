@@ -18,3 +18,7 @@ Demo data for local runs only. These files are never part of the migrations and 
 ## Demo facility
 
 `002_demo_facilities.sql` adds `DEMO-WH01`, a private warehouse owned by `demo-operator`. The demo viewer key gets `404` for it and the demo tracker, fleet admin and admin keys see it (`internal:read`). The 20 public seaports come from migration `000003`, not from the seed. A second run keeps the warehouse as it is, edits included.
+
+## Demo vessels
+
+`003_demo_vessels.sql` adds three vessels, each with its first position: `Demo Aurora` at `DEMO-WH01`, `Demo Borealis` at `NLRTM` and `Demo Cygnus` at sea. Reading `Demo Aurora` shows the three views of a location (Q34): the demo viewer key sees no facility, the demo operator key sees `DEMO-WH01`, and keys with `internal:read` also see the coordinates. A second run adds nothing, so moves and edits made through the API are kept.

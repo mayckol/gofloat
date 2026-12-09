@@ -157,6 +157,177 @@ paths:
         "412": {$ref: "#/components/responses/PreconditionFailed"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
         "428": {$ref: "#/components/responses/PreconditionRequired"}
+  /vessels:
+    get:
+      operationId: listVessels
+      summary: List vessels, newest first
+      description: >-
+        Deleted vessels are left out unless include_deleted is true. Without internal:read each location
+        shows only its facility (Q34). Needs vessels:read.
+      tags: [Vessels]
+      parameters:
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+        - name: cursor
+          in: query
+          description: The next_cursor of the page before. Opaque.
+          schema: {type: string}
+        - name: include_deleted
+          in: query
+          schema: {type: boolean, default: false}
+      responses:
+        "200":
+          description: One page of vessels.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/VesselList"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "422": {$ref: "#/components/responses/ValidationFailed"}
+    post:
+      operationId: createVessel
+      summary: Register a vessel
+      description: >-
+        With a location, its first position is logged in the same transaction; a facility-only location
+        takes the facility's coordinates. Needs vessels:write.
+      tags: [Vessels]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/CreateVessel"}
+      responses:
+        "201":
+          description: The vessel, at version 1.
+          headers:
+            Location: {$ref: "#/components/headers/Location"}
+            ETag: {$ref: "#/components/headers/ETag"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Vessel"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/ValidationFailed"}
+  /vessels/{id}:
+    parameters:
+      - $ref: "#/components/parameters/VesselID"
+    get:
+      operationId: getVessel
+      summary: Read one vessel, deleted or not
+      description: Without internal:read the location shows only its facility (Q34). Needs vessels:read.
+      tags: [Vessels]
+      responses:
+        "200": {$ref: "#/components/responses/VesselAnswer"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "422": {$ref: "#/components/responses/ValidationFailed"}
+    patch:
+      operationId: editVessel
+      summary: Change a vessel's name or capacity
+      description: >-
+        A field left out stays as it is. The location changes only through PUT /vessels/{id}/location.
+        A deleted vessel is 409 vessel.deleted. Needs vessels:write.
+      tags: [Vessels]
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/EditVessel"}
+      responses:
+        "200": {$ref: "#/components/responses/VesselAnswer"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "412": {$ref: "#/components/responses/PreconditionFailed"}
+        "422": {$ref: "#/components/responses/ValidationFailed"}
+        "428": {$ref: "#/components/responses/PreconditionRequired"}
+    delete:
+      operationId: deleteVessel
+      summary: Delete a vessel (soft)
+      description: >-
+        The vessel stays readable by id, with deleted_at and deleted_by, and its history is kept; its
+        name may be used again. The same DELETE sent again by the client that deleted it gets 204 again;
+        any other DELETE of a deleted vessel gets 404. Needs vessels:delete.
+      tags: [Vessels]
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "204":
+          description: Deleted.
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "412": {$ref: "#/components/responses/PreconditionFailed"}
+        "422": {$ref: "#/components/responses/ValidationFailed"}
+        "428": {$ref: "#/components/responses/PreconditionRequired"}
+  /vessels/{id}/location:
+    parameters:
+      - $ref: "#/components/parameters/VesselID"
+    put:
+      operationId: moveVessel
+      summary: Report where a vessel is
+      description: >-
+        Replaces the location and logs it as a new position, in one transaction. If-Match is optional
+        (Q24). A report of the location the vessel already has changes nothing and answers 200, whatever
+        the If-Match, so a re-sent PUT is safe. A deleted vessel is 409 vessel.deleted. Needs
+        vessels:location.
+      tags: [Vessels]
+      parameters:
+        - $ref: "#/components/parameters/IfMatchOptional"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/MoveVessel"}
+      responses:
+        "200": {$ref: "#/components/responses/VesselAnswer"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "412": {$ref: "#/components/responses/PreconditionFailed"}
+        "422": {$ref: "#/components/responses/ValidationFailed"}
+  /vessels/{id}/positions/{position_id}/correction:
+    parameters:
+      - $ref: "#/components/parameters/VesselID"
+      - name: position_id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    post:
+      operationId: correctVesselPosition
+      summary: Correct a wrong vessel position
+      description: >-
+        Adds a position that replaces the wrong one, which stays in the log. When the wrong one was the
+        vessel's latest, the vessel moves to the corrected location (version + 1). A position corrected
+        already is 409 position.already_corrected. Needs vessels:location.
+      tags: [Vessels]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/CorrectPosition"}
+      responses:
+        "201":
+          description: The correction.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/VesselPosition"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/ValidationFailed"}
 components:
   parameters:
     FacilityCode:
@@ -164,6 +335,18 @@ components:
       in: path
       required: true
       schema: {type: string, pattern: "^[A-Z0-9][A-Z0-9-]{2,15}$", example: NLRTM}
+    VesselID:
+      name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    IfMatchOptional:
+      name: If-Match
+      in: header
+      required: false
+      description: >-
+        When sent, the ETag of the version the change is based on; a stale one is 412.
+      schema: {type: string, example: '"3"'}
     IfMatch:
       name: If-Match
       in: header
@@ -185,6 +368,13 @@ components:
       description: >-
         An API key in the format gf_<env>_<key_id>_<secret><checksum>. Every operation needs one.
   responses:
+    VesselAnswer:
+      description: The vessel, as the caller may see it.
+      headers:
+        ETag: {$ref: "#/components/headers/ETag"}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Vessel"}
     FacilityAnswer:
       description: The facility, at its next version, or unchanged when it already was in that state.
       headers:
@@ -198,14 +388,17 @@ components:
         application/problem+json:
           schema: {$ref: "#/components/schemas/Problem"}
     NotFound:
-      description: No such resource, or one the caller may not see (for a facility, facility.not_found).
+      description: >-
+        No such resource, or one the caller may not see: facility.not_found, vessel.not_found or
+        position.not_found (no position with this id on this vessel).
       content:
         application/problem+json:
           schema: {$ref: "#/components/schemas/Problem"}
     Conflict:
       description: >-
-        The change breaks a business rule. For a facility: facility.code_taken or facility.name_taken
-        (another active facility has the name, case ignored).
+        The change breaks a business rule: facility.code_taken, facility.name_taken (another active
+        facility has the name, case ignored), vessel.name_taken (another vessel in service has it, case
+        ignored), vessel.deleted or position.already_corrected.
       content:
         application/problem+json:
           schema: {$ref: "#/components/schemas/Problem"}
@@ -221,8 +414,10 @@ components:
           schema: {$ref: "#/components/schemas/Problem"}
     ValidationFailed:
       description: >-
-        A field or parameter is invalid (validation.failed), or the owner is not a known client
-        (facility.owner_not_found). errors lists every field; no message repeats the value sent.
+        A field or parameter is invalid (validation.failed), the owner is not a known client
+        (facility.owner_not_found), or a location names a facility that is unknown or hidden from the
+        caller (location.facility_not_found) or deactivated (location.facility_inactive). errors lists
+        every field; no message repeats the value sent.
       content:
         application/problem+json:
           schema: {$ref: "#/components/schemas/ValidationProblem"}
@@ -349,3 +544,94 @@ components:
         kind: {$ref: "#/components/schemas/FacilityKind"}
         latitude: {type: number, minimum: -90, maximum: 90}
         longitude: {type: number, minimum: -180, maximum: 180}
+    Location:
+      type: object
+      description: >-
+        Where a vessel is. facility_code null means at sea, or at a facility the caller may not see.
+        latitude and longitude are only in the view of internal:read keys (Q34).
+      required: [facility_code]
+      properties:
+        latitude: {type: number, minimum: -90, maximum: 90}
+        longitude: {type: number, minimum: -180, maximum: 180}
+        facility_code: {type: [string, "null"], example: NLRTM}
+    LocationInput:
+      type: object
+      additionalProperties: false
+      description: >-
+        Coordinates, a facility code, or both. A facility-only location takes the facility's coordinates.
+        Coordinates have at most 6 decimals.
+      properties:
+        latitude: {type: number, minimum: -90, maximum: 90}
+        longitude: {type: number, minimum: -180, maximum: 180}
+        facility_code: {type: string, pattern: "^[A-Z0-9][A-Z0-9-]{2,15}$"}
+    Vessel:
+      type: object
+      description: >-
+        A ship that carries cargo. created_by, updated_by and deleted_by are the API clients that made
+        the change (Q27).
+      required: [id, name, capacity_tonnes, location, version, created_at, created_by, updated_at, updated_by, deleted_at, deleted_by]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string, example: Aurora}
+        capacity_tonnes: {type: number, exclusiveMinimum: 0, maximum: 1000000}
+        location:
+          oneOf:
+            - $ref: "#/components/schemas/Location"
+            - type: "null"
+        version: {type: integer, minimum: 1}
+        created_at: {type: string, format: date-time}
+        created_by: {type: string, format: uuid}
+        updated_at: {type: string, format: date-time}
+        updated_by: {type: string, format: uuid}
+        deleted_at: {type: [string, "null"], format: date-time}
+        deleted_by: {type: [string, "null"], format: uuid}
+    VesselList:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items: {$ref: "#/components/schemas/Vessel"}
+        next_cursor:
+          type: [string, "null"]
+          description: Pass as cursor for the next page; null on the last page.
+    CreateVessel:
+      type: object
+      additionalProperties: false
+      required: [name, capacity_tonnes]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 100, description: Stored without surrounding spaces.}
+        capacity_tonnes: {type: number, exclusiveMinimum: 0, maximum: 1000000, description: At most 3 decimals.}
+        location:
+          oneOf:
+            - $ref: "#/components/schemas/LocationInput"
+            - type: "null"
+    EditVessel:
+      type: object
+      additionalProperties: false
+      properties:
+        name: {type: string, minLength: 1, maxLength: 100}
+        capacity_tonnes: {type: number, exclusiveMinimum: 0, maximum: 1000000}
+    MoveVessel:
+      type: object
+      additionalProperties: false
+      required: [location]
+      properties:
+        location: {$ref: "#/components/schemas/LocationInput"}
+    CorrectPosition:
+      type: object
+      additionalProperties: false
+      required: [location, note]
+      properties:
+        location: {$ref: "#/components/schemas/LocationInput"}
+        note: {type: string, minLength: 1, maxLength: 500, description: Why the position was wrong.}
+    VesselPosition:
+      type: object
+      required: [id, vessel_id, location, recorded_at, corrects_id, note]
+      properties:
+        id: {type: string, format: uuid}
+        vessel_id: {type: string, format: uuid}
+        location: {$ref: "#/components/schemas/Location"}
+        recorded_at: {type: string, format: date-time}
+        corrects_id: {type: [string, "null"], format: uuid}
+        note: {type: [string, "null"]}

@@ -1,4 +1,4 @@
-package handlers_test
+package httpx_test
 
 import (
 	"context"
@@ -9,14 +9,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
+	"github.com/mayckol/gofloat/internal/infra/webserver/httpx"
 )
 
 // A body that cannot be encoded must leave the response untouched, so Handle can still answer 500
 // instead of a 2xx status followed by a problem body.
 func TestJSONWritesNothingWhenTheBodyCannotBeEncoded(t *testing.T) {
 	rec, _ := handle(t, context.Background(), func(w http.ResponseWriter, _ *http.Request) error {
-		return handlers.JSON(w, http.StatusCreated, map[string]any{"bad": make(chan int)}, handlers.JSONOptions{Version: 3, Location: "/api/v1/vessels/42"})
+		return httpx.JSON(w, http.StatusCreated, map[string]any{"bad": make(chan int)}, httpx.JSONOptions{Version: 3, Location: "/api/v1/vessels/42"})
 	})
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
@@ -29,14 +29,14 @@ func TestJSON(t *testing.T) {
 	tests := []struct {
 		name         string
 		status       int
-		opts         handlers.JSONOptions
+		opts         httpx.JSONOptions
 		wantETag     string
 		wantLocation string
 	}{
 		{
 			name:         "version and location",
 			status:       http.StatusCreated,
-			opts:         handlers.JSONOptions{Version: 3, Location: "/api/v1/vessels/42"},
+			opts:         httpx.JSONOptions{Version: 3, Location: "/api/v1/vessels/42"},
 			wantETag:     `"3"`,
 			wantLocation: "/api/v1/vessels/42",
 		},
@@ -50,7 +50,7 @@ func TestJSON(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
 
-			err := handlers.JSON(rec, tt.status, map[string]string{"id": "42"}, tt.opts)
+			err := httpx.JSON(rec, tt.status, map[string]string{"id": "42"}, tt.opts)
 
 			require.NoError(t, err)
 			res := rec.Result()

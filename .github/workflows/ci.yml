@@ -49,12 +49,8 @@ jobs:
         run: make test-unit
       # Includes the unit tests again, with the race detector and coverage.
       # The runner has Docker, which the integration tests need from Wave 1.4 on.
-      - name: Unit + integration tests, race detector, coverage
-        run: go test -race -tags integration -coverpkg=./internal/...,./pkg/...,./configs/... -coverprofile=coverage.out ./...
-      - name: Coverage summary
-        run: go tool cover -func=coverage.out | tail -1
-      - name: E2E tests
-        run: make test-e2e
+      - name: Unit + integration tests, race detector, coverage gate (80%)
+        run: make cover GOTESTFLAGS=-race
       - uses: actions/upload-artifact@v7
         with:
           name: coverage
@@ -82,6 +78,17 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+      # The e2e stack (docker-compose.test.yml) first: it shares the dev stack's fixed subnet.
+      - name: E2E tests against the e2e stack
+        run: |
+          make docker-test-up
+          make test-e2e
+      - name: E2E stack logs
+        if: failure()
+        run: docker compose -p gofloat-test -f docker-compose.yml -f docker-compose.test.yml logs
+      - name: Stop the e2e stack
+        if: always()
+        run: make docker-test-down
       - name: Build the image and start the stack
         run: make docker-run
       - name: Smoke tests

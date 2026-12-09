@@ -14,11 +14,14 @@ import (
 
 	"github.com/mayckol/gofloat/configs"
 	"github.com/mayckol/gofloat/internal/infra/database"
+	"github.com/mayckol/gofloat/internal/infra/database/repository"
 	"github.com/mayckol/gofloat/internal/infra/lifecycle"
 	"github.com/mayckol/gofloat/internal/infra/logger"
 	"github.com/mayckol/gofloat/internal/infra/telemetry"
 	"github.com/mayckol/gofloat/internal/infra/webserver"
+	"github.com/mayckol/gofloat/internal/infra/webserver/handlers"
 	"github.com/mayckol/gofloat/internal/infra/webserver/middleware"
+	"github.com/mayckol/gofloat/internal/infra/webserver/routes"
 	"github.com/mayckol/gofloat/internal/service"
 )
 
@@ -76,7 +79,7 @@ func runAPI() {
 		pool.Close()
 		return nil
 	})
-	keys := database.NewKeySnapshot(database.NewAPIAccessRepository(pool), database.KeySnapshotOptions{
+	keys := database.NewKeySnapshot(repository.NewAPIAccessRepository(pool), database.KeySnapshotOptions{
 		Interval:      cfg.AuthRefreshInterval,
 		MaxAge:        cfg.AuthMaxSnapshotAge,
 		MeterProvider: tel.MeterProvider(),
@@ -88,12 +91,15 @@ func runAPI() {
 	readiness := &webserver.Readiness{}
 	readiness.Register("postgres", database.PingCheck(pool))
 	readiness.Register("auth_keys", keys.ReadyCheck)
-	facilities := webserver.NewFacilities(service.NewFacilities(
-		database.NewFacilityRepository(pool), database.NewTxManager(pool), time.Now))
+	txManager := database.NewTxManager(pool)
+	facilityService := service.NewFacilities(repository.NewFacilityRepository(pool), txManager, time.Now)
+	facilities := handlers.NewFacilities(facilityService)
+	vessels := handlers.NewVessels(service.NewVessels(
+		repository.NewVesselRepository(pool), facilityService, txManager, time.Now))
 	lc.AddServer(webserver.New(webserver.Options{
 		Listener:       listener,
 		Readiness:      readiness,
-		Routes:         facilities.Routes,
+		Routes:         routes.Mount(routes.Handlers{Facilities: facilities, Vessels: vessels}),
 		Authenticator:  middleware.NewAPIKeyAuthenticator(keys, time.Now),
 		RequestTimeout: cfg.HTTPRequestTimeout,
 		MaxBodyBytes:   cfg.HTTPMaxBodyBytes,
