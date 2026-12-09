@@ -14,10 +14,10 @@ The challenge names no roles. API callers get one of **five roles** (Q22 in [`de
 
 | Role | Kind | Purpose | Reaches the system through |
 |---|---|---|---|
-| `viewer` | API client | Reads vessels, cargoes, history and places | HTTP API via nginx, with an API key |
+| `viewer` | API client | Reads vessels, cargoes, history and facilities | HTTP API via nginx, with an API key |
 | `tracker` | API client | Reports movements: vessel locations, cargo status, tracking entries | HTTP API |
 | `operator` | API client | Books and manages cargo through its whole life | HTTP API |
-| `fleet_admin` | API client | Manages the fleet and the places: registers, edits, moves and removes vessels; adds, edits and deactivates places | HTTP API |
+| `fleet_admin` | API client | Manages the fleet and the facilities: registers, edits, moves and removes vessels; adds, edits and deactivates facilities | HTTP API |
 | `admin` | API client | Everything an API client can do (demo, support) | HTTP API |
 | Outbox relay | Internal process (worker) | Publishes cargo status events from the database to Kafka | Postgres + Kafka |
 | Event consumer | Internal process (worker) | Records published events in the audit table | Kafka + Postgres |
@@ -32,25 +32,25 @@ Every API client is a row in `api_clients` with exactly one role, and holds one 
 
 | Permission | viewer | tracker | operator | fleet_admin | admin |
 |---|---|---|---|---|---|
-| `vessels:read`, `cargoes:read`, `tracking:read`, `places:read` | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `vessels:read`, `cargoes:read`, `tracking:read`, `facilities:read` | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `vessels:write` (create; edit name, capacity) | | | | ✓ | ✓ |
 | `vessels:location` (report or correct a vessel's position) | | ✓ | | ✓ | ✓ |
 | `vessels:delete` (soft delete: marks the ship out of service) | | | | ✓ | ✓ |
-| `places:write` (add, edit, deactivate and reactivate places: ports, terminals, warehouses, depots) | | | | ✓ | ✓ |
+| `facilities:write` (add, edit, deactivate and reactivate facilities: ports, terminals, warehouses, depots) | | | | ✓ | ✓ |
 | `cargoes:write` (create; edit description, weight, vessel; cancel) | | | ✓ | | ✓ |
 | `cargoes:status` (pending → in transit → delivered) | | ✓ | ✓ | | ✓ |
 | `tracking:write` (add or correct a tracking entry) | | ✓ | ✓ | | ✓ |
 | `cargoes:all` (see every client's cargo, not only its own) | | ✓ | | ✓ | ✓ |
-| `internal:read` (exact coordinates, raw vessel positions, full history; without it: place only, milestones, customer entries) | | ✓ | | ✓ | ✓ |
+| `internal:read` (exact coordinates, raw vessel positions, full history; without it: facility only, milestones, customer entries) | | ✓ | | ✓ | ✓ |
 
-**Whose cargo:** a cargo belongs to the client that created it. `viewer` and `operator` are customer systems: they see and change only their own cargo, and someone else's cargo answers `404` as if it didn't exist. `tracker`, `fleet_admin` and `admin` are the platform's own systems and see all. Vessels and public places are shared by everyone; a client's private place (a warehouse, a depot) is seen only by that client and the platform (Q21, Q28).
+**Whose cargo:** a cargo belongs to the client that created it. `viewer` and `operator` are customer systems: they see and change only their own cargo, and someone else's cargo answers `404` as if it didn't exist. `tracker`, `fleet_admin` and `admin` are the platform's own systems and see all. Vessels and public facilities are shared by everyone; a client's private facility (a warehouse, a depot) is seen only by that client and the platform (Q21, Q28).
 
-**What they see (Q34):** customer systems get the customer view. A location shows only the place (or "at sea"), never coordinates. A cargo's history shows milestones: created, status changes, arrivals at and departures from places, and the tracking entries meant for the customer (its own, or platform entries marked `visibility = customer`), with corrections shown only in their latest version. The platform's systems (`internal:read`) see the internal view: exact coordinates, raw vessel positions and every entry.
+**What they see (Q34):** customer systems get the customer view. A location shows only the facility (or "at sea"), never coordinates. A cargo's history shows milestones: created, status changes, arrivals at and departures from facilities, and the tracking entries meant for the customer (its own, or platform entries marked `visibility = customer`), with corrections shown only in their latest version. The platform's systems (`internal:read`) see the internal view: exact coordinates, raw vessel positions and every entry.
 
 ### viewer
 - **Typical client:** a dashboard or a customer portal.
 - **Purpose:** look things up without any risk of changing them.
-- **Can:** read vessels, cargoes, tracking history, places.
+- **Can:** read vessels, cargoes, tracking history, facilities.
 - **Cannot:** any write (`403`).
 
 ### tracker
@@ -67,8 +67,8 @@ Every API client is a row in `api_clients` with exactly one role, and holds one 
 
 ### fleet_admin
 - **Typical client:** the fleet management system.
-- **Purpose:** keep the fleet register and the list of places correct.
-- **Can:** everything `viewer` can; create and edit vessels; report vessel locations; delete vessels (soft delete; refused while cargo on board is pending or in transit); add, edit, deactivate and reactivate places.
+- **Purpose:** keep the fleet register and the list of facilities correct.
+- **Can:** everything `viewer` can; create and edit vessels; report vessel locations; delete vessels (soft delete; refused while cargo on board is pending or in transit); add, edit, deactivate and reactivate facilities.
 - **Cannot:** create or edit cargo, change cargo status, add tracking entries.
 
 ### admin

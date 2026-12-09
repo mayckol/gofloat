@@ -15,16 +15,17 @@ import (
 // docs/decisions.md:202-208. The strings are literal, so a typo in a constant fails too.
 func TestRolesGrantExactlyTheirRowOfTheTable(t *testing.T) {
 	permissions := []string{
-		"vessels:read", "cargoes:read", "tracking:read", "ports:read",
+		"vessels:read", "cargoes:read", "tracking:read", "facilities:read",
 		"vessels:write", "vessels:location", "vessels:delete",
 		"cargoes:write", "cargoes:status", "tracking:write", "cargoes:all",
+		"facilities:write", "internal:read",
 	}
-	reads := []string{"vessels:read", "cargoes:read", "tracking:read", "ports:read"}
+	reads := []string{"vessels:read", "cargoes:read", "tracking:read", "facilities:read"}
 	granted := map[string][]string{
 		"viewer":      reads,
-		"tracker":     append([]string{"vessels:location", "cargoes:status", "tracking:write", "cargoes:all"}, reads...),
+		"tracker":     append([]string{"vessels:location", "cargoes:status", "tracking:write", "cargoes:all", "internal:read"}, reads...),
 		"operator":    append([]string{"cargoes:write", "cargoes:status", "tracking:write"}, reads...),
-		"fleet_admin": append([]string{"vessels:write", "vessels:location", "vessels:delete", "cargoes:all"}, reads...),
+		"fleet_admin": append([]string{"vessels:write", "vessels:location", "vessels:delete", "cargoes:all", "facilities:write", "internal:read"}, reads...),
 		"admin":       permissions,
 	}
 

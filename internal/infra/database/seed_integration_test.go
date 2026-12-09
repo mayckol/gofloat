@@ -5,7 +5,9 @@ package database_test
 import (
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"testing"
 	"time"
 
@@ -35,13 +37,19 @@ var demoClientRoles = map[string]struct {
 
 var demoKeyIDs = []string{"DemoViewer01", "DemoTracker1", "DemoOperator", "DemoFleetAdm", "DemoAdmin001"}
 
-// applyDemoSeed runs the seed file as the compose seed service does: the whole file, as written.
+// applyDemoSeed runs the seed files as the compose seed service does: every file, whole, in name order.
 func applyDemoSeed(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	sql, err := os.ReadFile("seed/001_demo_api_clients.sql")
+	files, err := filepath.Glob("seed/*.sql")
 	require.NoError(t, err)
-	_, err = pool.Exec(t.Context(), string(sql))
-	require.NoError(t, err, "applying the demo seed")
+	require.NotEmpty(t, files)
+	slices.Sort(files)
+	for _, file := range files {
+		sql, err := os.ReadFile(file)
+		require.NoError(t, err)
+		_, err = pool.Exec(t.Context(), string(sql))
+		require.NoError(t, err, "applying %s", file)
+	}
 }
 
 func clientRoles(t *testing.T, pool *pgxpool.Pool) map[string]string {
@@ -94,6 +102,28 @@ func TestDemoSeedCreatesOneClientPerRoleAndChangesNothingWhenRunAgain(t *testing
 
 	assert.Equal(t, wantRoles, clientRoles(t, pool), "demo clients after the second seed")
 	assert.Equal(t, first, demoKeys(t, repo), "the second seed changed a demo key")
+}
+
+func TestDemoSeedAddsAPrivateWarehouseOfTheDemoOperatorAndKeepsItsEdits(t *testing.T) {
+	pool, _ := testdb.New(t)
+	repo := database.NewFacilityRepository(pool)
+
+	applyDemoSeed(t, pool)
+
+	warehouse, err := repo.Get(t.Context(), "DEMO-WH01")
+	require.NoError(t, err)
+	assert.Equal(t, entity.FacilityKind("warehouse"), warehouse.Kind)
+	require.NotNil(t, warehouse.OwnerClientID)
+	assert.Equal(t, "019af0d0-0000-7000-8000-000000000003", warehouse.OwnerClientID.String(), "owned by demo-operator")
+	warehouse.Name = "Renamed Demo Warehouse"
+	_, err = repo.Update(t.Context(), warehouse)
+	require.NoError(t, err)
+
+	applyDemoSeed(t, pool)
+
+	again, err := repo.Get(t.Context(), "DEMO-WH01")
+	require.NoError(t, err)
+	assert.Equal(t, "Renamed Demo Warehouse", again.Name, "the second seed kept the edit")
 }
 
 // envExampleKeyLine matches a commented demo key line of .env.example: # DEMO_<ROLE>_API_KEY=<key>.

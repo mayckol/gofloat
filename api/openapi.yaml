@@ -6,8 +6,177 @@ servers:
   - url: /api/v1
 security:
   - ApiKey: []
-paths: {}
+paths:
+  /facilities:
+    get:
+      operationId: listFacilities
+      summary: List the facilities the caller may see, sorted by code
+      description: >-
+        A customer system sees the public facilities and its own private ones; a key with
+        internal:read sees every facility. Deactivated facilities are left out unless
+        include_inactive is true. Needs facilities:read.
+      tags: [Facilities]
+      parameters:
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+        - name: cursor
+          in: query
+          description: The next_cursor of the page before. Opaque.
+          schema: {type: string}
+        - name: kind
+          in: query
+          schema: {$ref: "#/components/schemas/FacilityKind"}
+        - name: include_inactive
+          in: query
+          schema: {type: boolean, default: false}
+      responses:
+        "200":
+          description: One page of facilities.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/FacilityList"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "422": {$ref: "#/components/responses/ValidationFailed"}
+    post:
+      operationId: createFacility
+      summary: Add a facility
+      description: >-
+        Creates a public facility, or with owner_client_id a client's private site. A retry after a
+        lost answer gets 409 facility.code_taken. Needs facilities:write.
+      tags: [Facilities]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/CreateFacility"}
+      responses:
+        "201":
+          description: The facility, at version 1.
+          headers:
+            Location: {$ref: "#/components/headers/Location"}
+            ETag: {$ref: "#/components/headers/ETag"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Facility"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/ValidationFailed"}
+  /facilities/{code}:
+    parameters:
+      - $ref: "#/components/parameters/FacilityCode"
+    get:
+      operationId: getFacility
+      summary: Read one facility
+      description: Another client's private facility is 404, as if it did not exist. Needs facilities:read.
+      tags: [Facilities]
+      responses:
+        "200":
+          description: The facility.
+          headers:
+            ETag: {$ref: "#/components/headers/ETag"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Facility"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "422": {$ref: "#/components/responses/ValidationFailed"}
+    patch:
+      operationId: editFacility
+      summary: Edit a facility's name, kind or coordinates
+      description: >-
+        A field left out stays as it is; the code and the owner never change. Locations already
+        stored keep their own coordinates. Needs facilities:write.
+      tags: [Facilities]
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/EditFacility"}
+      responses:
+        "200":
+          description: The facility, at its next version.
+          headers:
+            ETag: {$ref: "#/components/headers/ETag"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Facility"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "412": {$ref: "#/components/responses/PreconditionFailed"}
+        "422": {$ref: "#/components/responses/ValidationFailed"}
+        "428": {$ref: "#/components/responses/PreconditionRequired"}
+  /facilities/{code}/deactivate:
+    parameters:
+      - $ref: "#/components/parameters/FacilityCode"
+    post:
+      operationId: deactivateFacility
+      summary: Deactivate a facility
+      description: >-
+        A deactivated facility is refused in new locations and stays in history. A facility already
+        deactivated comes back unchanged with 200, whatever the If-Match version, so a retry is safe.
+        Needs facilities:write.
+      tags: [Facilities]
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "200": {$ref: "#/components/responses/FacilityAnswer"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "412": {$ref: "#/components/responses/PreconditionFailed"}
+        "422": {$ref: "#/components/responses/ValidationFailed"}
+        "428": {$ref: "#/components/responses/PreconditionRequired"}
+  /facilities/{code}/reactivate:
+    parameters:
+      - $ref: "#/components/parameters/FacilityCode"
+    post:
+      operationId: reactivateFacility
+      summary: Reactivate a facility
+      description: >-
+        An active facility comes back unchanged with 200, whatever the If-Match version. A name
+        another active facility took meanwhile gives 409 facility.name_taken. Needs facilities:write.
+      tags: [Facilities]
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "200": {$ref: "#/components/responses/FacilityAnswer"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "412": {$ref: "#/components/responses/PreconditionFailed"}
+        "422": {$ref: "#/components/responses/ValidationFailed"}
+        "428": {$ref: "#/components/responses/PreconditionRequired"}
 components:
+  parameters:
+    FacilityCode:
+      name: code
+      in: path
+      required: true
+      schema: {type: string, pattern: "^[A-Z0-9][A-Z0-9-]{2,15}$", example: NLRTM}
+    IfMatch:
+      name: If-Match
+      in: header
+      required: true
+      description: The ETag of the version the change is based on, for example "3".
+      schema: {type: string, example: '"3"'}
+  headers:
+    ETag:
+      description: The version of the resource, quoted.
+      schema: {type: string, example: '"1"'}
+    Location:
+      description: The path of the created resource.
+      schema: {type: string, example: /api/v1/facilities/ACME-WH01}
   securitySchemes:
     ApiKey:
       type: apiKey
@@ -16,6 +185,47 @@ components:
       description: >-
         An API key in the format gf_<env>_<key_id>_<secret><checksum>. Every operation needs one.
   responses:
+    FacilityAnswer:
+      description: The facility, at its next version, or unchanged when it already was in that state.
+      headers:
+        ETag: {$ref: "#/components/headers/ETag"}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Facility"}
+    BadRequest:
+      description: The body is not valid JSON, is empty, or has an unknown field (code request.malformed).
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    NotFound:
+      description: No such resource, or one the caller may not see (for a facility, facility.not_found).
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Conflict:
+      description: >-
+        The change breaks a business rule. For a facility: facility.code_taken or facility.name_taken
+        (another active facility has the name, case ignored).
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    PreconditionFailed:
+      description: The If-Match version is not the current one (code precondition.failed). Read the resource again.
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    PreconditionRequired:
+      description: The If-Match header is missing (code precondition.required).
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    ValidationFailed:
+      description: >-
+        A field or parameter is invalid (validation.failed), or the owner is not a known client
+        (facility.owner_not_found). errors lists every field; no message repeats the value sent.
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/ValidationProblem"}
     Unauthorized:
       description: >-
         The API key is missing, malformed, unknown, expired or revoked. The answer is the same in
@@ -70,3 +280,72 @@ components:
         request_id:
           type: string
           description: The X-Request-ID of the request.
+    ValidationProblem:
+      allOf:
+        - $ref: "#/components/schemas/Problem"
+        - type: object
+          required: [errors]
+          properties:
+            errors:
+              type: array
+              items:
+                type: object
+                required: [field, message]
+                properties:
+                  field: {type: string, example: latitude}
+                  message: {type: string, example: must be at most 90}
+    FacilityKind:
+      type: string
+      enum: [seaport, airport, terminal, warehouse, depot]
+    Facility:
+      type: object
+      description: A place where cargo is received and handed over.
+      required: [code, unlocode, name, kind, latitude, longitude, owner_client_id, active, version, created_at, updated_at]
+      properties:
+        code: {type: string, example: ACME-WH01}
+        unlocode: {type: [string, "null"], example: NLRTM}
+        name: {type: string, example: Acme Warehouse 1}
+        kind: {$ref: "#/components/schemas/FacilityKind"}
+        latitude: {type: number, minimum: -90, maximum: 90}
+        longitude: {type: number, minimum: -180, maximum: 180}
+        owner_client_id:
+          type: [string, "null"]
+          format: uuid
+          description: null for a public facility; set for that client's private site.
+        active: {type: boolean}
+        version: {type: integer, minimum: 1}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    FacilityList:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items: {$ref: "#/components/schemas/Facility"}
+        next_cursor:
+          type: [string, "null"]
+          description: Pass as cursor for the next page; null on the last page.
+    CreateFacility:
+      type: object
+      additionalProperties: false
+      required: [code, name, kind, latitude, longitude]
+      properties:
+        code:
+          type: string
+          pattern: "^[A-Z0-9][A-Z0-9-]{2,15}$"
+          description: Never changes. A public facility uses its UN/LOCODE.
+        unlocode: {type: string, pattern: "^[A-Z]{2}[A-Z2-9]{3}$"}
+        name: {type: string, minLength: 1, maxLength: 120}
+        kind: {$ref: "#/components/schemas/FacilityKind"}
+        latitude: {type: number, minimum: -90, maximum: 90}
+        longitude: {type: number, minimum: -180, maximum: 180}
+        owner_client_id: {type: string, format: uuid}
+    EditFacility:
+      type: object
+      additionalProperties: false
+      properties:
+        name: {type: string, minLength: 1, maxLength: 120}
+        kind: {$ref: "#/components/schemas/FacilityKind"}
+        latitude: {type: number, minimum: -90, maximum: 90}
+        longitude: {type: number, minimum: -180, maximum: 180}

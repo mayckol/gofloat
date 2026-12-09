@@ -15,7 +15,7 @@ const (
 	PermVesselsRead     Permission = "vessels:read"
 	PermCargoesRead     Permission = "cargoes:read"
 	PermTrackingRead    Permission = "tracking:read"
-	PermPortsRead       Permission = "ports:read"
+	PermFacilitiesRead  Permission = "facilities:read"
 	PermVesselsWrite    Permission = "vessels:write"
 	PermVesselsLocation Permission = "vessels:location"
 	PermVesselsDelete   Permission = "vessels:delete"
@@ -23,6 +23,10 @@ const (
 	PermCargoesStatus   Permission = "cargoes:status"
 	PermTrackingWrite   Permission = "tracking:write"
 	PermCargoesAll      Permission = "cargoes:all"
+	PermFacilitiesWrite Permission = "facilities:write"
+	// PermInternalRead sees what customers do not: other clients' private facilities, exact
+	// coordinates and the full history (Q34).
+	PermInternalRead Permission = "internal:read"
 )
 
 // Role is the one role an API client holds. Its values match the api_role database enum.
@@ -37,23 +41,25 @@ const (
 	RoleAdmin      Role = "admin"
 )
 
-var readPermissions = []Permission{PermVesselsRead, PermCargoesRead, PermTrackingRead, PermPortsRead}
+var readPermissions = []Permission{PermVesselsRead, PermCargoesRead, PermTrackingRead, PermFacilitiesRead}
 
 // rolePermissions is the table of docs/decisions.md, "Roles and permissions".
 var rolePermissions = map[Role]map[Permission]bool{
 	RoleViewer: permissionSet(),
 	RoleTracker: permissionSet(
-		PermVesselsLocation, PermCargoesStatus, PermTrackingWrite, PermCargoesAll,
+		PermVesselsLocation, PermCargoesStatus, PermTrackingWrite, PermCargoesAll, PermInternalRead,
 	),
 	RoleOperator: permissionSet(
 		PermCargoesWrite, PermCargoesStatus, PermTrackingWrite,
 	),
 	RoleFleetAdmin: permissionSet(
 		PermVesselsWrite, PermVesselsLocation, PermVesselsDelete, PermCargoesAll,
+		PermFacilitiesWrite, PermInternalRead,
 	),
 	RoleAdmin: permissionSet(
 		PermVesselsWrite, PermVesselsLocation, PermVesselsDelete,
 		PermCargoesWrite, PermCargoesStatus, PermTrackingWrite, PermCargoesAll,
+		PermFacilitiesWrite, PermInternalRead,
 	),
 }
 
