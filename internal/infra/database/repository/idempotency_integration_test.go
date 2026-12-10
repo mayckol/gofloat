@@ -54,7 +54,8 @@ func TestIdempotencyKeysAreStoredReplayedAndCleanedUp(t *testing.T) {
 	assert.Equal(t, hash[:], stored.RequestHash)
 	assert.Equal(t, answer, stored.Answer)
 
-	require.NoError(t, service.NewMaintenance(keys, func() time.Time { return start.Add(24 * time.Hour) }).Clean(t.Context()))
+	maintenance := service.NewMaintenance(keys, repository.NewOutboxRepository(pool), time.Hour, func() time.Time { return start.Add(24 * time.Hour) })
+	require.NoError(t, maintenance.Clean(t.Context()))
 	var left []string
 	rows, err := pool.Query(t.Context(), "SELECT key FROM idempotency_keys ORDER BY key")
 	require.NoError(t, err)

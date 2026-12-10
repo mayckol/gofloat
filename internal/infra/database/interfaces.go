@@ -115,6 +115,54 @@ type OutboxStore interface {
 	Insert(ctx context.Context, e entity.StatusEvent) error
 }
 
+// OutboxMessage is one queued event as the relay publishes it.
+type OutboxMessage struct {
+	ID      int64
+	EventID uuid.UUID
+	CargoID uuid.UUID // the Kafka key
+	Type    string
+	Payload []byte
+	// TraceContext is the W3C trace context of the request that queued the event.
+	TraceContext map[string]string
+}
+
+// OutboxLag is how far publication and the audit are behind. A nil time means nothing is behind.
+type OutboxLag struct {
+	Unpublished       int64
+	OldestUnpublished *time.Time // created_at of the oldest unpublished event
+	OldestUnaudited   *time.Time // published_at of the oldest published event missing from the audit
+}
+
+// OutboxQueue is the worker's side of the outbox: publish it, recover from it and clean it (Q26).
+// OutboxRepository implements it.
+type OutboxQueue interface {
+	// Unpublished returns up to limit unpublished events in id order.
+	Unpublished(ctx context.Context, limit int) ([]OutboxMessage, error)
+	// MarkPublished sets published_at on the rows with ids that are not marked yet.
+	MarkPublished(ctx context.Context, ids []int64, at time.Time) error
+	// Unaudited returns up to limit published events the audit misses, in id order, after afterID and
+	// up to throughID.
+	Unaudited(ctx context.Context, afterID, throughID int64, limit int) ([]OutboxMessage, error)
+	// DeleteAudited deletes up to limit rows published before publishedBefore that the audit holds (FR-37).
+	DeleteAudited(ctx context.Context, publishedBefore time.Time, limit int) (int64, error)
+	Lag(ctx context.Context) (OutboxLag, error)
+}
+
+// SessionLock is a lock one process holds at a time, such as the relay's advisory lock.
+type SessionLock interface {
+	// Acquire tries to take the lock without waiting and reports whether it holds it.
+	Acquire(ctx context.Context) (bool, error)
+	// Held reports whether the lock is still held; a lost connection loses it.
+	Held(ctx context.Context) bool
+	Release(ctx context.Context)
+}
+
+// AuditStore keeps the permanent audit of status events. AuditRepository implements it.
+type AuditStore interface {
+	// Insert stores e once: a second insert of the same event_id stores nothing and reports false.
+	Insert(ctx context.Context, e entity.StatusEvent, receivedAt time.Time) (bool, error)
+}
+
 // StoredKey is a live idempotency key: the hash of the body it was used with and the answer it gave.
 type StoredKey struct {
 	RequestHash []byte

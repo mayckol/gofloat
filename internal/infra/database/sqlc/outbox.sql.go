@@ -11,17 +11,44 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const deleteAuditedOutbox = `-- name: DeleteAuditedOutbox :execrows
+DELETE FROM outbox
+WHERE id IN (
+    SELECT o.id FROM outbox o
+    WHERE o.published_at IS NOT NULL AND o.published_at < $1
+      AND EXISTS (SELECT 1 FROM cargo_events e WHERE e.event_id = o.event_id)
+    ORDER BY o.published_at
+    LIMIT $2
+)
+`
+
+type DeleteAuditedOutboxParams struct {
+	PublishedBefore pgtype.Timestamptz
+	MaxRows         int32
+}
+
+// DeleteAuditedOutbox removes one batch of rows that were published before @published_before and that
+// the audit holds (FR-37). Unpublished rows and rows missing from the audit stay.
+func (q *Queries) DeleteAuditedOutbox(ctx context.Context, arg DeleteAuditedOutboxParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteAuditedOutbox, arg.PublishedBefore, arg.MaxRows)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const insertOutboxMessage = `-- name: InsertOutboxMessage :exec
-INSERT INTO outbox (event_id, aggregate_id, type, payload, created_at)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO outbox (event_id, aggregate_id, type, payload, created_at, trace_context)
+VALUES ($1, $2, $3, $4, $5, $6)
 `
 
 type InsertOutboxMessageParams struct {
-	EventID     pgtype.UUID
-	AggregateID pgtype.UUID
-	Type        string
-	Payload     []byte
-	CreatedAt   pgtype.Timestamptz
+	EventID      pgtype.UUID
+	AggregateID  pgtype.UUID
+	Type         string
+	Payload      []byte
+	CreatedAt    pgtype.Timestamptz
+	TraceContext []byte
 }
 
 func (q *Queries) InsertOutboxMessage(ctx context.Context, arg InsertOutboxMessageParams) error {
@@ -31,6 +58,160 @@ func (q *Queries) InsertOutboxMessage(ctx context.Context, arg InsertOutboxMessa
 		arg.Type,
 		arg.Payload,
 		arg.CreatedAt,
+		arg.TraceContext,
 	)
 	return err
+}
+
+const listUnauditedOutbox = `-- name: ListUnauditedOutbox :many
+SELECT o.id, o.event_id, o.aggregate_id, o.type, o.payload, o.trace_context
+FROM outbox o
+WHERE o.published_at IS NOT NULL AND o.id > $1 AND o.id <= $2
+  AND NOT EXISTS (SELECT 1 FROM cargo_events e WHERE e.event_id = o.event_id)
+ORDER BY o.id
+LIMIT $3
+`
+
+type ListUnauditedOutboxParams struct {
+	AfterID   int64
+	ThroughID int64
+	MaxRows   int32
+}
+
+type ListUnauditedOutboxRow struct {
+	ID           int64
+	EventID      pgtype.UUID
+	AggregateID  pgtype.UUID
+	Type         string
+	Payload      []byte
+	TraceContext []byte
+}
+
+// ListUnauditedOutbox returns published rows the audit misses, in id order, up to @through_id.
+func (q *Queries) ListUnauditedOutbox(ctx context.Context, arg ListUnauditedOutboxParams) ([]ListUnauditedOutboxRow, error) {
+	rows, err := q.db.Query(ctx, listUnauditedOutbox, arg.AfterID, arg.ThroughID, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUnauditedOutboxRow
+	for rows.Next() {
+		var i ListUnauditedOutboxRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.EventID,
+			&i.AggregateID,
+			&i.Type,
+			&i.Payload,
+			&i.TraceContext,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUnpublishedOutbox = `-- name: ListUnpublishedOutbox :many
+SELECT id, event_id, aggregate_id, type, payload, trace_context
+FROM outbox
+WHERE published_at IS NULL
+ORDER BY id
+LIMIT $1
+`
+
+type ListUnpublishedOutboxRow struct {
+	ID           int64
+	EventID      pgtype.UUID
+	AggregateID  pgtype.UUID
+	Type         string
+	Payload      []byte
+	TraceContext []byte
+}
+
+func (q *Queries) ListUnpublishedOutbox(ctx context.Context, maxRows int32) ([]ListUnpublishedOutboxRow, error) {
+	rows, err := q.db.Query(ctx, listUnpublishedOutbox, maxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUnpublishedOutboxRow
+	for rows.Next() {
+		var i ListUnpublishedOutboxRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.EventID,
+			&i.AggregateID,
+			&i.Type,
+			&i.Payload,
+			&i.TraceContext,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const markOutboxPublished = `-- name: MarkOutboxPublished :exec
+UPDATE outbox SET published_at = $1 WHERE id = ANY($2::bigint[]) AND published_at IS NULL
+`
+
+type MarkOutboxPublishedParams struct {
+	PublishedAt pgtype.Timestamptz
+	Ids         []int64
+}
+
+func (q *Queries) MarkOutboxPublished(ctx context.Context, arg MarkOutboxPublishedParams) error {
+	_, err := q.db.Exec(ctx, markOutboxPublished, arg.PublishedAt, arg.Ids)
+	return err
+}
+
+const outboxLag = `-- name: OutboxLag :one
+SELECT
+    (SELECT count(*) FROM outbox WHERE published_at IS NULL)::bigint AS unpublished,
+    (SELECT min(created_at) FROM outbox WHERE published_at IS NULL)::timestamptz AS oldest_unpublished,
+    (SELECT o.published_at FROM outbox o
+     WHERE o.published_at IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM cargo_events e WHERE e.event_id = o.event_id)
+     ORDER BY o.published_at LIMIT 1)::timestamptz AS oldest_unaudited
+`
+
+type OutboxLagRow struct {
+	Unpublished       int64
+	OldestUnpublished pgtype.Timestamptz
+	OldestUnaudited   pgtype.Timestamptz
+}
+
+func (q *Queries) OutboxLag(ctx context.Context) (OutboxLagRow, error) {
+	row := q.db.QueryRow(ctx, outboxLag)
+	var i OutboxLagRow
+	err := row.Scan(&i.Unpublished, &i.OldestUnpublished, &i.OldestUnaudited)
+	return i, err
+}
+
+const releaseRelayLock = `-- name: ReleaseRelayLock :exec
+SELECT pg_advisory_unlock($1::bigint)
+`
+
+func (q *Queries) ReleaseRelayLock(ctx context.Context, lockKey int64) error {
+	_, err := q.db.Exec(ctx, releaseRelayLock, lockKey)
+	return err
+}
+
+const tryRelayLock = `-- name: TryRelayLock :one
+SELECT pg_try_advisory_lock($1::bigint)
+`
+
+func (q *Queries) TryRelayLock(ctx context.Context, lockKey int64) (bool, error) {
+	row := q.db.QueryRow(ctx, tryRelayLock, lockKey)
+	var pg_try_advisory_lock bool
+	err := row.Scan(&pg_try_advisory_lock)
+	return pg_try_advisory_lock, err
 }

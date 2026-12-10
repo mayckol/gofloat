@@ -241,6 +241,7 @@ pending ──► in_transit ──► delivered
 | `payload` | jsonb | `{event_id, cargo_id, old_status, new_status, occurred_at}` |
 | `created_at` | timestamptz | |
 | `published_at` | timestamptz | Empty until Kafka acknowledges |
+| `trace_context` | jsonb | W3C trace context of the request that queued the event, carried into the Kafka headers (Q37) |
 
 **Rules:** a row is eligible for batched deletion when its `published_at` is older than `OUTBOX_RETENTION` (default 7 days) and a committed `cargo_events` row has the same `event_id`. Unpublished rows and published rows missing from the audit remain available (Q26).
 

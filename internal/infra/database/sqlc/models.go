@@ -274,6 +274,15 @@ type Cargo struct {
 	UpdatedBy               pgtype.UUID
 }
 
+type CargoEvent struct {
+	EventID    pgtype.UUID
+	CargoID    pgtype.UUID
+	OldStatus  CargoStatus
+	NewStatus  CargoStatus
+	OccurredAt pgtype.Timestamptz
+	ReceivedAt pgtype.Timestamptz
+}
+
 type Facility struct {
 	Code          string
 	Unlocode      pgtype.Text
@@ -305,13 +314,14 @@ type IdempotencyKey struct {
 }
 
 type Outbox struct {
-	ID          int64
-	EventID     pgtype.UUID
-	AggregateID pgtype.UUID
-	Type        string
-	Payload     []byte
-	CreatedAt   pgtype.Timestamptz
-	PublishedAt pgtype.Timestamptz
+	ID           int64
+	EventID      pgtype.UUID
+	AggregateID  pgtype.UUID
+	Type         string
+	Payload      []byte
+	CreatedAt    pgtype.Timestamptz
+	PublishedAt  pgtype.Timestamptz
+	TraceContext []byte
 }
 
 type TrackingEntry struct {

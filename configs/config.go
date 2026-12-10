@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"net/url"
 	"reflect"
 	"slices"
@@ -39,6 +40,13 @@ type Config struct {
 	AuthRefreshInterval time.Duration
 	// AuthMaxSnapshotAge is the age of the loaded keys past which the api is not ready.
 	AuthMaxSnapshotAge time.Duration
+	// KafkaBrokers are the host:port addresses the worker reaches Kafka on.
+	KafkaBrokers []string
+	// KafkaTopicPartitions is the partition count the worker creates the status topic with. Fixed once the
+	// topic exists: more partitions later would move cargo ids and break their order during the move.
+	KafkaTopicPartitions int32
+	// OutboxRetention is how long a published and audited outbox row is kept before the worker deletes it.
+	OutboxRetention time.Duration
 }
 
 // rawConfig is what the schema parses: every variable as a string, so each rule
@@ -60,6 +68,10 @@ type rawConfig struct {
 
 	AuthRefreshInterval string `env:"AUTH_REFRESH_INTERVAL"`
 	AuthMaxSnapshotAge  string `env:"AUTH_MAX_SNAPSHOT_AGE"`
+
+	KafkaBrokers         string `env:"KAFKA_BROKERS"`
+	KafkaTopicPartitions string `env:"KAFKA_TOPIC_PARTITIONS"`
+	OutboxRetention      string `env:"OUTBOX_RETENTION"`
 }
 
 var logLevels = []string{"debug", "info", "warn", "error"}
@@ -73,7 +85,10 @@ var (
 	maxBodyRange     = wholeRange{lo: 1, hi: math.MaxInt64}
 	maxInFlightRange = wholeRange{lo: 1, hi: math.MaxInt}
 	maxConnsRange    = wholeRange{lo: 1, hi: math.MaxInt32}
+	partitionsRange  = wholeRange{lo: 1, hi: 10000}
 )
+
+const kafkaBrokersMessage = "must be one or more host:port addresses separated by commas, like kafka:9092"
 
 var postgresURLPrefixes = []string{"postgres://", "postgresql://"}
 
@@ -101,6 +116,10 @@ var schema = z.Struct(z.Shape{
 
 	"AuthRefreshInterval": positiveDurationSchema("10s"),
 	"AuthMaxSnapshotAge":  positiveDurationSchema("5m"),
+
+	"KafkaBrokers":         z.String().Default("127.0.0.1:9092").TestFunc(isBrokerList, z.Message(kafkaBrokersMessage)),
+	"KafkaTopicPartitions": wholeNumberSchema("6", partitionsRange, "must be a whole number from 1 to 10000"),
+	"OutboxRetention":      positiveDurationSchema("168h"),
 })
 
 // Load validates the variables that getenv returns. An unset or empty variable takes its default.
@@ -143,8 +162,10 @@ func convert(raw rawConfig) (Config, error) {
 	metricsPort, metricsPortErr := convertWholeNumber("METRICS_PORT", raw.MetricsPort, portRange)
 	refreshInterval, refreshIntervalErr := time.ParseDuration(raw.AuthRefreshInterval)
 	maxSnapshotAge, maxSnapshotAgeErr := time.ParseDuration(raw.AuthMaxSnapshotAge)
+	partitions, partitionsErr := convertWholeNumber("KAFKA_TOPIC_PARTITIONS", raw.KafkaTopicPartitions, partitionsRange)
+	retention, retentionErr := time.ParseDuration(raw.OutboxRetention)
 	err := errors.Join(portErr, timeoutErr, maxBodyErr, maxInFlightErr, drainDelayErr, maxConnsErr, connectTimeoutErr, lifetimeErr, idleTimeErr, metricsPortErr,
-		refreshIntervalErr, maxSnapshotAgeErr)
+		refreshIntervalErr, maxSnapshotAgeErr, partitionsErr, retentionErr)
 	if err != nil {
 		return Config{}, fmt.Errorf("convert validated variables: %w", err)
 	}
@@ -165,6 +186,10 @@ func convert(raw rawConfig) (Config, error) {
 
 		AuthRefreshInterval: refreshInterval,
 		AuthMaxSnapshotAge:  maxSnapshotAge,
+
+		KafkaBrokers:         strings.Split(raw.KafkaBrokers, ","),
+		KafkaTopicPartitions: int32(partitions),
+		OutboxRetention:      retention,
 	}, nil
 }
 
@@ -221,6 +246,20 @@ func isEmptyOrHTTPURL(value *string, _ z.Ctx) bool {
 		return false
 	}
 	return slices.Contains(otlpEndpointSchemes, endpoint.Scheme) && endpoint.Hostname() != ""
+}
+
+// isBrokerList accepts host:port items separated by commas, each with a host and a port from 1 to 65535.
+func isBrokerList(value *string, _ z.Ctx) bool {
+	for broker := range strings.SplitSeq(*value, ",") {
+		host, port, err := net.SplitHostPort(broker)
+		if err != nil || host == "" {
+			return false
+		}
+		if _, ok := parseWholeNumber(port, portRange); !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func isPositiveDuration(value *string, _ z.Ctx) bool {

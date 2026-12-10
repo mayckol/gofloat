@@ -10,8 +10,8 @@ Instructions and engineering guardrails for AI coding agents working in **gofloa
 
 - **Go version:** `1.27.4` (`go.mod`)
 - **Current wave status (see [`docs/roadmap.md`](docs/roadmap.md)):**
-  - **Implemented (Waves 1.1–2.4):** project layout, Zog env config, Zap logging, chi server and middleware, RFC 9457 errors, graceful shutdown, distroless Docker, 2-replica Compose stack behind nginx, smoke tests; PostgreSQL (`pgx/v5`, `sqlc`, `golang-migrate`, `testcontainers-go`); OpenTelemetry/Prometheus/Jaeger/Grafana; DB-backed API keys and roles; Facilities (2.0); Vessels, the position log, the e2e stack and the 80% coverage gate (2.1); Cargoes (2.2); cargo history, status changes and the outbox (2.3); Postgres idempotency keys and the worker's cleanup job (2.4).
-  - **Planned (Waves 2.5–3.2):** Kafka events, README and docs, load and index benchmarks.
+  - **Implemented (Waves 1.1–2.5):** project layout, Zog env config, Zap logging, chi server and middleware, RFC 9457 errors, graceful shutdown, distroless Docker, 2-replica Compose stack behind nginx, smoke tests; PostgreSQL (`pgx/v5`, `sqlc`, `golang-migrate`, `testcontainers-go`); OpenTelemetry/Prometheus/Jaeger/Grafana; DB-backed API keys and roles; Facilities (2.0); Vessels, the position log, the e2e stack and the 80% coverage gate (2.1); Cargoes (2.2); cargo history, status changes and the outbox (2.3); Postgres idempotency keys and the worker's cleanup job (2.4); the outbox relay, Kafka and the audit consumer (2.5).
+  - **Planned (Waves 3.1–3.2):** README and docs, load and index benchmarks.
 
 > **Source-of-truth note:** Treat the live codebase, [`docs/decisions.md`](docs/decisions.md), and [`docs/requirements.md`](docs/requirements.md) as authoritative. Two early answers were superseded (wrong JSON field types return **422 `validation.failed`**, not 400; nginx uses **static fixed IPs with no `resolve`/`resolver`**, not DNS re-resolution).
 

@@ -55,10 +55,10 @@ func publishedPorts(entry string) []string {
 	return parts
 }
 
-func TestPrometheusScrapesEachReplicaOnItsMetricsPortEvery5s(t *testing.T) {
+func TestPrometheusScrapesEachReplicaAndTheWorkerOnItsMetricsPortEvery5s(t *testing.T) {
 	services := loadServices(t)
 	var want []string
-	for _, name := range replicas {
+	for _, name := range append(slices.Clone(replicas), "worker") {
 		port := services[name].Environment["METRICS_PORT"]
 		require.NotEmpty(t, port, "%s fixes no METRICS_PORT", name)
 		want = append(want, name+":"+port)
@@ -89,7 +89,7 @@ func TestPrometheusScrapesEachReplicaOnItsMetricsPortEvery5s(t *testing.T) {
 			targets = append(targets, static.Targets...)
 		}
 	}
-	assert.ElementsMatch(t, want, targets, "prometheus.yml targets against the replicas' METRICS_PORT")
+	assert.ElementsMatch(t, want, targets, "prometheus.yml targets against each service's METRICS_PORT")
 }
 
 func TestNoServicePublishesTheMetricsOrOTLPPorts(t *testing.T) {

@@ -31,6 +31,10 @@ func TestDecodeStatusEventRejectsWhatItCannotUse(t *testing.T) {
 		`not json`,
 		`{}`,
 		`{"cargo_id":"019af0d0-0000-7000-8000-000000000001","new_status":"delivered","occurred_at":"2026-05-01T10:00:00Z"}`,
+		`{"event_id":"019af0d0-0000-7000-8000-000000000002","cargo_id":"019af0d0-0000-7000-8000-000000000001",
+			"old_status":"pending","new_status":"lost","occurred_at":"2026-05-01T10:00:00Z"}`,
+		`{"event_id":"019af0d0-0000-7000-8000-000000000002","cargo_id":"019af0d0-0000-7000-8000-000000000001",
+			"new_status":"delivered","occurred_at":"2026-05-01T10:00:00Z"}`,
 	} {
 		_, err := messaging.DecodeStatusEvent([]byte(payload))
 		assert.Error(t, err, payload)

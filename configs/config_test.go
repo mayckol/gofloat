@@ -29,6 +29,7 @@ var defaults = Config{
 	LogLevel: "info", HTTPPort: 8080, HTTPRequestTimeout: 10 * time.Second, HTTPMaxBodyBytes: 1048576, HTTPMaxInFlight: 20,
 	DatabaseURL: testDatabaseURL, DBMaxConns: 20, DBConnectTimeout: 5 * time.Second, DBMaxConnLifetime: time.Hour, DBMaxConnIdleTime: 30 * time.Minute,
 	MetricsPort: 9464, AuthRefreshInterval: 10 * time.Second, AuthMaxSnapshotAge: 5 * time.Minute,
+	KafkaBrokers: []string{"127.0.0.1:9092"}, KafkaTopicPartitions: 6, OutboxRetention: 168 * time.Hour,
 }
 
 func TestLoadReadsTheLogLevel(t *testing.T) {
@@ -327,6 +328,48 @@ func TestLoadReadsTheAuthSettings(t *testing.T) {
 	}
 }
 
+func TestLoadReadsTheEventSettings(t *testing.T) {
+	const brokersMessage = "KAFKA_BROKERS: " + kafkaBrokersMessage
+	const partitionsMessage = "KAFKA_TOPIC_PARTITIONS: must be a whole number from 1 to 10000"
+	const retentionMessage = "OUTBOX_RETENTION: must be a positive duration with a unit, like 168h or 500ms"
+	tests := []struct {
+		name    string
+		env     map[string]string
+		change  func(*Config)
+		wantErr string
+	}{
+		{"unset gives one local broker, 6 partitions and 7 days", map[string]string{}, nil, ""},
+		{"two brokers", map[string]string{"KAFKA_BROKERS": "kafka-1:9092,kafka-2:9093"},
+			func(c *Config) { c.KafkaBrokers = []string{"kafka-1:9092", "kafka-2:9093"} }, ""},
+		{"partitions and retention", map[string]string{"KAFKA_TOPIC_PARTITIONS": "12", "OUTBOX_RETENTION": "48h"},
+			func(c *Config) { c.KafkaTopicPartitions, c.OutboxRetention = 12, 48*time.Hour }, ""},
+		{"a broker without a port", map[string]string{"KAFKA_BROKERS": "kafka"}, nil, brokersMessage},
+		{"a broker without a host", map[string]string{"KAFKA_BROKERS": ":9092"}, nil, brokersMessage},
+		{"an empty item", map[string]string{"KAFKA_BROKERS": "kafka:9092,"}, nil, brokersMessage},
+		{"a port out of range", map[string]string{"KAFKA_BROKERS": "kafka:65536"}, nil, brokersMessage},
+		{"0 partitions", map[string]string{"KAFKA_TOPIC_PARTITIONS": "0"}, nil, partitionsMessage},
+		{"too many partitions", map[string]string{"KAFKA_TOPIC_PARTITIONS": "10001"}, nil, partitionsMessage},
+		{"retention without a unit", map[string]string{"OUTBOX_RETENTION": "7"}, nil, retentionMessage},
+		{"retention 0s", map[string]string{"OUTBOX_RETENTION": "0s"}, nil, retentionMessage},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := Load(fromMap(tt.env))
+
+			if tt.wantErr != "" {
+				assert.EqualError(t, err, tt.wantErr)
+				return
+			}
+			want := defaults
+			if tt.change != nil {
+				tt.change(&want)
+			}
+			require.NoError(t, err)
+			assert.Equal(t, want, cfg)
+		})
+	}
+}
+
 func TestLoadReportsEveryInvalidVariable(t *testing.T) {
 	_, err := Load(fromMap(map[string]string{"HTTP_PORT": "0", "HTTP_MAX_IN_FLIGHT": "0"}))
 
@@ -344,6 +387,7 @@ func TestConvertReturnsAValueTheSchemaShouldHaveRejected(t *testing.T) {
 		LogLevel: "info", HTTPPort: "8080", HTTPRequestTimeout: "10s", HTTPMaxBodyBytes: "1048576", HTTPMaxInFlight: "20", ShutdownDrainDelay: "3s",
 		DatabaseURL: testDatabaseURL, DBMaxConns: "20", DBConnectTimeout: "5s", DBMaxConnLifetime: "1h", DBMaxConnIdleTime: "30m",
 		MetricsPort: "9464", AuthRefreshInterval: "10s", AuthMaxSnapshotAge: "5m",
+		KafkaBrokers: "127.0.0.1:9092", KafkaTopicPartitions: "6", OutboxRetention: "168h",
 	}
 	tests := []struct {
 		name   string

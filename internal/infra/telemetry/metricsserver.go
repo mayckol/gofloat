@@ -16,6 +16,7 @@ var _ lifecycle.Server = (*MetricsServer)(nil)
 
 // MetricsServer serves only /metrics, on a listener of its own, apart from the public router.
 type MetricsServer struct {
+	mux        *http.ServeMux
 	httpServer *http.Server
 	listener   net.Listener
 	cancelBase context.CancelFunc
@@ -26,8 +27,8 @@ type MetricsServer struct {
 // connections until Serve is called.
 func NewMetricsServer(listener net.Listener, metrics http.Handler) *MetricsServer {
 	baseCtx, cancelBase := context.WithCancel(context.Background())
-	s := &MetricsServer{listener: listener, cancelBase: cancelBase}
 	mux := http.NewServeMux()
+	s := &MetricsServer{mux: mux, listener: listener, cancelBase: cancelBase}
 	mux.Handle("GET /metrics", metrics)
 	s.httpServer = &http.Server{
 		Handler:           s.countInFlight(mux),
@@ -35,6 +36,11 @@ func NewMetricsServer(listener net.Listener, metrics http.Handler) *MetricsServe
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	return s
+}
+
+// Handle serves pattern on the same listener, such as the worker's /livez and /readyz. Call it before Serve.
+func (s *MetricsServer) Handle(pattern string, handler http.Handler) {
+	s.mux.Handle(pattern, handler)
 }
 
 func (s *MetricsServer) countInFlight(next http.Handler) http.Handler {

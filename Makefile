@@ -112,7 +112,7 @@ seed:
 # depends on seed. `up -d` still fails when migrate fails (seed waits for it to complete), and
 # `wait seed` waits for the seed to end and exits with its code.
 deps-up:
-	docker compose up -d --build postgres migrate seed
+	docker compose up -d --build postgres migrate seed kafka
 	docker compose wait seed
 
 docker-run:
