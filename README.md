@@ -81,7 +81,7 @@ allowed values (never the rejected value). Empty or unset means the default. Ful
 | `HTTP_MAX_IN_FLIGHT` | `20` | at least 1, at most `DB_MAX_CONNS` |
 | `SHUTDOWN_DRAIN_DELAY` | `0s` (`3s` in compose) | a duration, zero or more |
 | `DATABASE_URL` | required | a `postgres://` URL |
-| `DB_MAX_CONNS` | `20` | at least `HTTP_MAX_IN_FLIGHT` |
+| `DB_MAX_CONNS` | `20` | at least `HTTP_MAX_IN_FLIGHT`; at least 2 for the worker (Q44) |
 | `DB_CONNECT_TIMEOUT`, `DB_MAX_CONN_LIFETIME`, `DB_MAX_CONN_IDLE_TIME` | `5s`, `1h`, `30m` | durations above zero |
 | `METRICS_PORT` | `9464` | 1–65535 |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | empty (no traces sent) | an `http(s)://` URL |

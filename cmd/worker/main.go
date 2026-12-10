@@ -47,6 +47,10 @@ func main() {
 
 func runWorker() {
 	cfg := loadConfig()
+	// The relay's lock pins one pooled connection; the other tasks need at least one more (Q44).
+	if cfg.DBMaxConns < 2 {
+		fail("invalid config", errors.New("DB_MAX_CONNS: must be at least 2 for the worker"))
+	}
 	log, err := logger.New(cfg.LogLevel)
 	if err != nil {
 		fail("build logger", err)

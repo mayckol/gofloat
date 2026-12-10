@@ -36,7 +36,10 @@ import (
 	"github.com/mayckol/gofloat/internal/testdb"
 )
 
-const apiPkg = "github.com/mayckol/gofloat/cmd/api"
+const (
+	apiPkg    = "github.com/mayckol/gofloat/cmd/api"
+	workerPkg = "github.com/mayckol/gofloat/cmd/worker"
+)
 
 // Both binaries load the config and log the same way, so one set of tests runs against each.
 var binaries = []struct {
@@ -45,7 +48,7 @@ var binaries = []struct {
 	servesHTTP bool
 }{
 	{"api", apiPkg, true},
-	{"worker", "github.com/mayckol/gofloat/cmd/worker", false},
+	{"worker", workerPkg, false},
 }
 
 func TestInvalidLogLevelExitsWithOneJSONErrorLineOnStderr(t *testing.T) {
@@ -66,6 +69,36 @@ func TestInvalidLogLevelExitsWithOneJSONErrorLineOnStderr(t *testing.T) {
 			assert.True(t, strings.HasSuffix(ts, "Z"), "ts %s is not UTC", ts)
 		})
 	}
+}
+
+// The relay's lock keeps one pooled connection, so the worker needs a second one for everything else.
+func TestWorkerRefusesToStartWithOneDatabaseConnection(t *testing.T) {
+	env := withDatabase(t, "DB_MAX_CONNS=1", "HTTP_MAX_IN_FLIGHT=1", freeMetricsPort(t))
+	stdout, stderr, exitCode := testbin.RunBinary(t, workerPkg, t.TempDir(), env)
+
+	assert.Equal(t, 1, exitCode)
+	assert.Empty(t, stdout, "no starting line may be written")
+	line := testbin.OneJSONLine(t, stderr)
+	assert.Equal(t, "invalid config", line["msg"])
+	assert.Equal(t, "DB_MAX_CONNS: must be at least 2 for the worker", line["error"])
+}
+
+// The worker has no public port: its probes answer on the metrics port.
+func TestWorkerAnswersItsProbesOnTheMetricsPort(t *testing.T) {
+	_, databaseURL := testdb.New(t)
+	metricsPort := testbin.FreePort(t)
+	env := []string{"METRICS_PORT=" + strconv.Itoa(metricsPort), "DATABASE_URL=" + databaseURL,
+		"KAFKA_BROKERS=127.0.0.1:" + strconv.Itoa(testbin.FreePort(t))}
+	p := testbin.StartBinary(t, workerPkg, t.TempDir(), env)
+	p.WaitForLog("starting", testbin.Bound)
+
+	livez, _ := get(t, metricsPort, "/livez")
+	status, body := get(t, metricsPort, "/readyz")
+
+	assert.Equal(t, http.StatusOK, livez)
+	assert.Equal(t, http.StatusServiceUnavailable, status, "/readyz body: %s", body)
+	assert.Equal(t, "server.not_ready", problemCode(t, body))
+	assert.Contains(t, body, `"detail":"Not ready: kafka."`, "Postgres answers; only Kafka is missing")
 }
 
 func TestStartsIgnoresADotEnvFileAndStopsWithExitZeroOnSIGTERM(t *testing.T) {

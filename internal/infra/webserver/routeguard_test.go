@@ -44,6 +44,7 @@ func unguardedRoutes(t *testing.T, routes chi.Routes) []string {
 func productionRouter() chi.Routes {
 	mount := routes.Mount(routes.Handlers{
 		Facilities: &handlers.Facilities{}, Vessels: &handlers.Vessels{}, Cargoes: &handlers.Cargoes{},
+		Tracking: &handlers.Tracking{},
 	})
 	return newRouter(Options{Routes: mount}, &Readiness{}).(chi.Routes)
 }

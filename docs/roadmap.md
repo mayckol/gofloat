@@ -3,7 +3,7 @@
 Logistics API for a company that ships cargo on vessels: cargoes, vessels and the movement history of each cargo.
 Built in Go, on PostgreSQL and Kafka, run with Docker.
 
-Status: **planning**. No feature code yet. Each wave ends with a review gate: the owner reviews and validates it before the next wave starts.
+Status: **Waves 0.1 to 3.2 implemented**; the Phase 0 items the owner dropped are marked (Q39). Each wave ended with a review gate: the owner reviewed and validated it before the next wave started.
 
 ---
 
@@ -41,22 +41,22 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
 - [x] `docs/roles.md`: five API roles (viewer, tracker, operator, fleet_admin, admin) with the permission matrix, plus outbox relay, event consumer, maintenance job, platform team (purpose, can, cannot)
 - [x] `docs/entities.md`: Vessel, VesselPosition, Cargo, TrackingEntry, CargoEvent, OutboxMessage, IdempotencyKey, Port (now Facility), ApiClient, ApiKey (purpose, fields, rules, lifecycle, who writes)
 - [x] `docs/use-cases.md`: UC-01…UC-12 (actor, preconditions, main flow, alternate and error flows with HTTP codes) + traceability FR → UC
-- [ ] `docs/test-cases.md`: for each FR, the test cases and the bug each one would catch
-- [ ] `docs/api.md`: endpoint table (draft of the OpenAPI spec)
+- [ ] ~~`docs/test-cases.md`: for each FR, the test cases and the bug each one would catch~~ dropped (Q39)
+- [ ] ~~`docs/api.md`: endpoint table (draft of the OpenAPI spec)~~ dropped (Q39)
 
-**Done when:** every FR has at least one use case, one test case and a "worst case if this breaks" line; every use case lists its error flows and HTTP codes.
+**Done when:** every FR has at least one use case and a "worst case if this breaks" line; every use case lists its error flows and HTTP codes. (The test-case document was dropped, Q39.)
 
 ### Wave 0.2: Diagrams (archify)
-- [ ] `docs/assets/diagrams/context.html`: system context (client → nginx → api-1/api-2 → Postgres; worker → Postgres / Kafka)
-- [ ] `docs/assets/diagrams/erd.html`: facilities, api_clients, api_keys, vessels, vessel_positions, cargoes, tracking_entries, idempotency_keys, outbox, cargo_events
-- [ ] `docs/assets/diagrams/cargo-status.html`: state machine pending → in_transit → delivered, and pending → cancelled
-- [ ] `docs/assets/diagrams/seq-status-change.html`: PATCH status → transaction (cargo + tracking + outbox) → relay → Kafka → consumer → cargo_events
-- [ ] `docs/assets/diagrams/seq-idempotent-post.html`: first request, concurrent duplicate (waits, then 409), replay, body mismatch, expired key
-- [ ] `docs/assets/diagrams/deployment.html`: compose services, profiles, ports, networks, health dependencies
+- [ ] ~~`docs/assets/diagrams/context.html`: system context (client → nginx → api-1/api-2 → Postgres; worker → Postgres / Kafka)~~ dropped (Q39)
+- [ ] ~~`docs/assets/diagrams/erd.html`: facilities, api_clients, api_keys, vessels, vessel_positions, cargoes, tracking_entries, idempotency_keys, outbox, cargo_events~~ dropped (Q39)
+- [ ] ~~`docs/assets/diagrams/cargo-status.html`: state machine pending → in_transit → delivered, and pending → cancelled~~ dropped (Q39)
+- [ ] ~~`docs/assets/diagrams/seq-status-change.html`: PATCH status → transaction (cargo + tracking + outbox) → relay → Kafka → consumer → cargo_events~~ dropped (Q39)
+- [ ] ~~`docs/assets/diagrams/seq-idempotent-post.html`: first request, concurrent duplicate (waits, then 409), replay, body mismatch, expired key~~ dropped (Q39)
+- [ ] ~~`docs/assets/diagrams/deployment.html`: compose services, profiles, ports, networks, health dependencies~~ dropped (Q39)
 - [x] `docs/assets/diagrams/auth-request-flow.html` and `auth-key-lifecycle.html`: how a request is authenticated and authorized; the stages of an API key
-- [ ] `docs/index.md` linking all Phase 0 documents
+- [ ] ~~`docs/index.md` linking all Phase 0 documents~~ dropped (Q39)
 
-**Done when:** the diagrams match [`decisions.md`](decisions.md) and open from `docs/index.md`.
+**Done when:** the auth diagrams match [`decisions.md`](decisions.md). (The six other diagrams and `docs/index.md` were dropped, Q39.)
 
 ---
 
@@ -125,21 +125,21 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
 **Done when:** a cold `make docker-run` works with one command; an oversized body and a burst of requests both return problem+json from nginx; stopping `api-1` under traffic sends requests to `api-2` with no client errors beyond the requests in flight.
 
 ### Wave 1.4: Database
-- [ ] Postgres added to compose and `deps-up`; `pgxpool` with pool size and timeouts taken from env; the API registers Postgres in `/readyz`
-- [ ] golang-migrate + an empty baseline migration; one-shot `migrate` service, then a one-shot `seed` service (no-op until 1.6), started only by the dev compose file; the APIs depend on both completing
-- [ ] `sqlc.yaml` (pgx/v5 driver, input `internal/infra/database/queries`, output `internal/infra/database/sqlc`); migrations embedded with `//go:embed`
-- [ ] Transaction helper (`WithTx(ctx, fn)`); repository error translation (`database.Err*` sentinels from pgx errors)
-- [ ] sqlc override mapping `numeric(9,6)` coordinates to `float64`, with one integration test proving the round trip
-- [ ] testcontainers Postgres helper (Wave 1.4 also adds the `testcontainers-go` dependency): one container per package; each test gets a fresh schema (dropped afterwards, never cleaned by deleting rows)
+- [x] Postgres added to compose and `deps-up`; `pgxpool` with pool size and timeouts taken from env; the API registers Postgres in `/readyz`
+- [x] golang-migrate + an empty baseline migration; one-shot `migrate` service, then a one-shot `seed` service (no-op until 1.6), started only by the dev compose file; the APIs depend on both completing
+- [x] `sqlc.yaml` (pgx/v5 driver, input `internal/infra/database/queries`, output `internal/infra/database/sqlc`); migrations embedded with `//go:embed`
+- [x] Transaction helper (`WithTx(ctx, fn)`); repository error translation (`database.Err*` sentinels from pgx errors)
+- [x] sqlc override mapping `numeric(9,6)` coordinates to `float64`, with one integration test proving the round trip
+- [x] testcontainers Postgres helper (Wave 1.4 also adds the `testcontainers-go` dependency): one container per package; each test gets a fresh schema (dropped afterwards, never cleaned by deleting rows)
 
 **Done when:** `make migrate-up` works against compose; an integration test runs a migration up/down round trip; integration tests show a unique and an FK violation come back as `database.ErrUniqueViolation` / `database.ErrFKViolation`.
 
 ### Wave 1.5: Instrumentation and telemetry
-- [ ] OpenTelemetry SDK: traces (OTLP → Jaeger) and metrics (Prometheus exporter on `/metrics` on an internal port, in both api and worker)
-- [ ] `otelhttp` middleware on chi (after request id), `otelpgx` on the pool
-- [ ] RED metrics per route; `http_rejected_total{reason}` for load shed, timeouts and auth
-- [ ] Compose profile `obs`: Jaeger, Prometheus (scrapes `api-1`, `api-2` and, from 2.4, the worker directly), Grafana with provisioned datasources and an "API overview" dashboard
-- [ ] Telemetry exporters fail quietly when the `obs` profile is off
+- [x] OpenTelemetry SDK: traces (OTLP → Jaeger) and metrics (Prometheus exporter on `/metrics` on an internal port, in both api and worker)
+- [x] `otelhttp` middleware on chi (after request id), `otelpgx` on the pool
+- [x] RED metrics per route; `http_rejected_total{reason}` for load shed, timeouts and auth
+- [x] Compose profile `obs`: Jaeger, Prometheus (scrapes `api-1`, `api-2` and, from 2.4, the worker directly), Grafana with provisioned datasources and an "API overview" dashboard
+- [x] Telemetry exporters fail quietly when the `obs` profile is off
 
 **Done when:** with `make docker-run-obs`, one request shows up as a trace in Jaeger and on the Grafana dashboard; without the profile, the API runs with no errors in its logs.
 
@@ -225,7 +225,7 @@ Each wave includes: migration (with `down`), sqlc queries, repository (integrati
   6. Fresh claim → do the work; last statement stores the serialised result; commit; only then does the handler write to the client
 - [x] Only successful (2xx) results are stored: on 4xx/5xx the transaction rolls back and the key can be reused
 - [x] `worker` service added to compose with a job that deletes expired rows (space only; correctness does not depend on it)
-- [x] Worker pool sized on its own: compose sets the worker's `DB_MAX_CONNS` to 5 (`HTTP_MAX_IN_FLIGHT` does not apply to it), so 2 api replicas × 20 + worker replicas × 5 stays under Postgres's `max_connections` of 100. A standby relay also holds one pinned connection; count it
+- [x] Worker pool sized on its own: compose sets the worker's `DB_MAX_CONNS` to 5 (`HTTP_MAX_IN_FLIGHT` does not apply to it), so 2 api replicas × 20 + worker replicas × 5 stays under Postgres's `max_connections` of 100. The active relay pins one of them for its lock, so the worker refuses to start below 2 (Q44); a standby borrows one only for each try of the lock
 
 **Done when:** 10 parallel POSTs with the same key through nginx create exactly one cargo, and every response is either that cargo or a 409; two identical cargo bodies with different keys create two cargoes; a tracking POST retried with its key adds one entry; `POST /vessels` with an `Idempotency-Key` ignores it; a booking with a fresh key can wait more than 2 s on a vessel lock and succeed within its request deadline; killing the API mid-request leaves no key behind; a key used after expiry runs again, and its retry replays the new response.
 
@@ -238,7 +238,7 @@ Each wave includes: migration (with `down`), sqlc queries, repository (integrati
 - [x] Trace context carried in Kafka headers; worker `/readyz` checks Postgres + Kafka
 - [x] Measure outbox lag, consumer lag, and age since publication of the oldest event missing from the audit. Alert at 24 h with seven-day Kafka retention, and on missing worker telemetry.
 - [x] In each cleanup batch, require both a publication older than `OUTBOX_RETENTION` (default 7 days) and a matching audit `event_id` in the deletion predicate (FR-37). Use the partial publication-time index and the unique audit event index.
-- [x] Exercise the [audit recovery procedure](decisions.md#event-retention-and-recovery-q7-q8-q26) with an expired Kafka offset. Verify that cleanup retains unpublished, young audited and old unaudited rows, and deletes eligible old audited rows. Recover the missing event from the outbox and replay overlapping records. Check the original event ID and time, one audit row per event, and eligibility for the next cleanup batch. Exercised by `TestCleanupKeepsTheRecoveryCopyAndBackfillRestoresTheAudit`; the backfill step is `worker backfill-audit <outbox id>`.
+- [x] Exercise the database side of the [audit recovery procedure](decisions.md#event-retention-and-recovery-q7-q8-q26) in `TestCleanupKeepsTheRecoveryCopyAndBackfillRestoresTheAudit`. Kafka is not involved: the test starts from an audit that misses one published event, as after the audit group's offset expired. Cleanup keeps the unpublished, young audited and old unaudited rows and deletes the old audited one. The backfill (`worker backfill-audit <outbox id>`) up to the last outbox id restores only the missing published event, with its original event ID and time, and leaves the unpublished one to the relay; running it again over the same range adds nothing. The recovered row is then eligible for the next cleanup batch.
 
 **Done when:** stopping Kafka, changing a status, then starting Kafka still delivers the event exactly once into `cargo_events`; restarting the relay after broker acknowledgement but before marking publication still leaves one audit row per event; two worker replicas preserve per-cargo order; one trace in Jaeger covers HTTP → outbox → Kafka → consumer.
 

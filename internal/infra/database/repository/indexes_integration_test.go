@@ -80,6 +80,7 @@ func TestEveryPagedQueryIsServedByItsIndexWithoutASort(t *testing.T) {
 	outbox := repository.NewOutboxRepository(pool)
 	owner, someone := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	newest := time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
+	inTransit := seedCargoInTransit(t, pool)
 
 	tests := []struct {
 		name  string
@@ -119,11 +120,19 @@ func TestEveryPagedQueryIsServedByItsIndexWithoutASort(t *testing.T) {
 			return err
 		}},
 		{"a cargo's history, internal view", "tracking_entries_cargo_id_recorded_at_id_idx", func(ctx context.Context) error {
-			_, err := tracking.History(ctx, database.HistoryQuery{CargoID: someone, Limit: 51})
+			_, err := tracking.History(ctx, database.HistoryQuery{CargoID: inTransit, Limit: 51})
 			return err
 		}},
 		{"a cargo's history, customer view", "tracking_entries_cargo_id_recorded_at_id_idx", func(ctx context.Context) error {
-			_, err := tracking.History(ctx, database.HistoryQuery{CargoID: someone, CustomerOnly: true, Limit: 51})
+			_, err := tracking.History(ctx, database.HistoryQuery{CargoID: inTransit, CustomerOnly: true, Limit: 51})
+			return err
+		}},
+		{"the vessel's track in a history, internal view", "vessel_positions_vessel_id_recorded_at_id_idx", func(ctx context.Context) error {
+			_, err := tracking.History(ctx, database.HistoryQuery{CargoID: inTransit, Limit: 51})
+			return err
+		}},
+		{"the vessel's track in a history, customer view", "vessel_positions_vessel_id_recorded_at_id_idx", func(ctx context.Context) error {
+			_, err := tracking.History(ctx, database.HistoryQuery{CargoID: inTransit, CustomerOnly: true, Limit: 51})
 			return err
 		}},
 		{"the facilities a client sees", "facilities_pkey", func(ctx context.Context) error {
@@ -156,6 +165,41 @@ func TestEveryPagedQueryIsServedByItsIndexWithoutASort(t *testing.T) {
 			assert.Contains(t, used, tt.index)
 		})
 	}
+}
+
+// seedCargoInTransit stores a cargo that left on a vessel which then moved, so a read of its history sends
+// both halves: the tracking entries and the vessel's positions in the transit window.
+func seedCargoInTransit(t *testing.T, pool *pgxpool.Pool) uuid.UUID {
+	t.Helper()
+	ctx := t.Context()
+	vessels, cargoes := repository.NewVesselRepository(pool), repository.NewCargoRepository(pool)
+	admin, left := uuid.Must(uuid.NewV7()), time.Date(2026, 3, 1, 8, 0, 0, 0, time.UTC)
+	_, err := pool.Exec(ctx, "INSERT INTO api_clients (id, name, role) VALUES ($1, 'index-checks', $2)", admin, entity.RoleAdmin)
+	require.NoError(t, err)
+	vessel := entity.Vessel{ID: uuid.Must(uuid.NewV7()), Name: "Index", CapacityTonnes: 10, CreatedAt: left, CreatedBy: admin}
+	require.NoError(t, vessels.Insert(ctx, vessel))
+	var cargo entity.Cargo
+	require.NoError(t, database.NewTxManager(pool).WithTx(ctx, func(ctx context.Context) error {
+		if _, err := vessels.Lock(ctx, vessel.ID); err != nil {
+			return err
+		}
+		cargo, err = cargoes.Insert(ctx, admin, entity.Cargo{
+			ID: uuid.Must(uuid.NewV7()), Description: "Index", WeightTonnes: 1, VesselID: vessel.ID,
+			Origin: entity.NewLocation(1, 1, nil, nil), Destination: entity.NewLocation(2, 2, nil, nil), CreatedAt: left,
+		})
+		return err
+	}))
+	require.NoError(t, repository.NewTrackingRepository(pool).Insert(ctx, entity.TrackingEntry{
+		ID: uuid.Must(uuid.NewV7()), CargoID: cargo.ID, VesselID: vessel.ID, StatusAtTime: entity.CargoStatusInTransit,
+		Source: entity.SourceStatusChange, Visibility: entity.VisibilityCustomer, RecordedAt: left, CreatedBy: admin,
+	}))
+	for i := range 3 {
+		require.NoError(t, vessels.InsertPosition(ctx, entity.VesselPosition{
+			ID: uuid.Must(uuid.NewV7()), VesselID: vessel.ID, Location: entity.NewLocation(float64(i), 3, nil, nil),
+			RecordedAt: left.Add(time.Duration(i+1) * time.Hour), CreatedBy: admin,
+		}))
+	}
+	return cargo.ID
 }
 
 // explainPriced explains q with its own arguments, so the plan is the one Postgres makes for those values,

@@ -25,7 +25,8 @@ func NewRelayLock(pool *pgxpool.Pool) *RelayLock {
 	return &RelayLock{pool: pool}
 }
 
-// Acquire tries to take the lock without waiting and reports whether it holds it.
+// Acquire tries to take the lock without waiting and reports whether it holds it. A refused try gives
+// the connection back, so Held stays false on a standby.
 func (l *RelayLock) Acquire(ctx context.Context) (bool, error) {
 	if l.conn == nil {
 		conn, err := l.pool.Acquire(ctx)
@@ -39,10 +40,14 @@ func (l *RelayLock) Acquire(ctx context.Context) (bool, error) {
 		l.drop()
 		return false, database.TranslateError(err)
 	}
+	if !held {
+		l.conn.Release()
+		l.conn = nil
+	}
 	return held, nil
 }
 
-// Held reports whether the pinned connection, and so the lock, is still there.
+// Held reports whether this replica took the lock and its pinned connection is still there.
 func (l *RelayLock) Held(ctx context.Context) bool {
 	if l.conn == nil {
 		return false

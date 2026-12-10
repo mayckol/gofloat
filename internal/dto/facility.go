@@ -73,9 +73,7 @@ type ListFacilitiesIn struct {
 }
 
 var listFacilitiesSchema = z.Struct(z.Shape{
-	"Limit": z.Int().Default(20).
-		GTE(1, z.Message("must be at least 1")).
-		LTE(100, z.Message("must be at most 100")),
+	"Limit": limitRule(),
 	"Cursor": z.String().TestFunc(func(cursor *string, _ z.Ctx) bool {
 		_, ok := codeOfCursor(*cursor)
 		return ok

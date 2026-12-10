@@ -24,12 +24,8 @@ func Mount(h Handlers) func(r chi.Router) {
 	return func(r chi.Router) {
 		facilities(r, h.Facilities)
 		vessels(r, h.Vessels)
-		if h.Cargoes != nil {
-			cargoes(r, h.Cargoes)
-		}
-		if h.Tracking != nil {
-			tracking(r, h.Tracking)
-		}
+		cargoes(r, h.Cargoes)
+		tracking(r, h.Tracking)
 	}
 }
 

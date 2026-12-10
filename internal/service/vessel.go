@@ -47,13 +47,16 @@ type FacilityLookup interface {
 	Lookup(ctx context.Context, p entity.Principal, code string) (entity.Facility, error)
 }
 
-// resolveLocation turns a location a client sent into one to store (A6): a facility p may use fills in
-// the coordinates when only its code was sent.
-func resolveLocation(ctx context.Context, facilities FacilityLookup, p entity.Principal, sent entity.Location) (entity.Location, error) {
+// facilityFinder returns the facility with code that p may use in a location.
+type facilityFinder func(ctx context.Context, p entity.Principal, code string) (entity.Facility, error)
+
+// resolveLocation turns a location a client sent into one to store (A6): the facility find returns for p
+// fills in the coordinates when only its code was sent.
+func resolveLocation(ctx context.Context, find facilityFinder, p entity.Principal, sent entity.Location) (entity.Location, error) {
 	if sent.FacilityCode == nil {
 		return entity.NewLocation(*sent.Latitude, *sent.Longitude, nil, nil), nil
 	}
-	f, err := facilities.Lookup(ctx, p, *sent.FacilityCode)
+	f, err := find(ctx, p, *sent.FacilityCode)
 	if err != nil {
 		return entity.Location{}, err
 	}
@@ -133,7 +136,7 @@ func (s *Vessels) Create(ctx context.Context, p entity.Principal, name string, c
 	now := s.now().UTC()
 	v := entity.Vessel{ID: id, Name: name, CapacityTonnes: capacityTonnes, CreatedAt: now, CreatedBy: p.ID}
 	if location != nil {
-		resolved, err := resolveLocation(ctx, s.facilities, p, *location)
+		resolved, err := resolveLocation(ctx, s.facilities.Lookup, p, *location)
 		if err != nil {
 			return entity.Vessel{}, err
 		}
@@ -183,7 +186,7 @@ func (s *Vessels) Edit(ctx context.Context, p entity.Principal, id uuid.UUID, ve
 // location the vessel already has changes nothing, whatever the version, so a re-sent PUT is safe.
 // version is checked only when the client sent If-Match (Q24).
 func (s *Vessels) MoveTo(ctx context.Context, p entity.Principal, id uuid.UUID, version *int64, location entity.Location) (entity.Vessel, error) {
-	resolved, err := resolveLocation(ctx, s.facilities, p, location)
+	resolved, err := resolveLocation(ctx, s.facilities.Lookup, p, location)
 	if err != nil {
 		return entity.Vessel{}, err
 	}
@@ -239,10 +242,11 @@ func (s *Vessels) Delete(ctx context.Context, p entity.Principal, id uuid.UUID, 
 	return vesselWriteError(err)
 }
 
-// CorrectPosition adds a position that fixes the wrong one positionID, with the reason in note (UC-14).
-// When the wrong one was the vessel's latest position, the vessel moves to the corrected location.
+// CorrectPosition adds a position that fixes the wrong one positionID, with the reason in note (UC-14),
+// recorded at the wrong one's time (Q41). When the wrong one was the vessel's latest position, the vessel
+// moves to the corrected location.
 func (s *Vessels) CorrectPosition(ctx context.Context, p entity.Principal, vesselID, positionID uuid.UUID, location entity.Location, note string) (entity.VesselPosition, error) {
-	resolved, err := resolveLocation(ctx, s.facilities, p, location)
+	resolved, err := resolveLocation(ctx, s.facilities.Lookup, p, location)
 	if err != nil {
 		return entity.VesselPosition{}, err
 	}
@@ -259,7 +263,8 @@ func (s *Vessels) CorrectPosition(ctx context.Context, p entity.Principal, vesse
 		if err != nil {
 			return err
 		}
-		if _, err := s.store.Position(ctx, vesselID, positionID); err != nil {
+		wrong, err := s.store.Position(ctx, vesselID, positionID)
+		if err != nil {
 			return positionReadError(err)
 		}
 		v.Location = &resolved
@@ -267,6 +272,7 @@ func (s *Vessels) CorrectPosition(ctx context.Context, p entity.Principal, vesse
 		if err != nil {
 			return err
 		}
+		correction.RecordedAt = wrong.RecordedAt
 		if err := s.store.InsertPosition(ctx, correction); err != nil {
 			return err
 		}
@@ -281,9 +287,6 @@ func (s *Vessels) CorrectPosition(ctx context.Context, p entity.Principal, vesse
 	correction.Location = correction.Location.ViewFor(p)
 	return correction, nil
 }
-
-// resolve turns the location a client sent into the one to store (A6): a facility must be one the client
-// may use, and a facility-only location takes the facility's coordinates.
 
 // lock reads the vessel id for a write and holds its row until the transaction ends.
 func (s *Vessels) lock(ctx context.Context, id uuid.UUID) (entity.Vessel, error) {

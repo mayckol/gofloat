@@ -24,14 +24,18 @@ type Consumer struct {
 	audit  database.AuditStore
 	tracer trace.Tracer
 	now    func() time.Time
-	// RetryMin and RetryMax bound the backoff between database retries.
-	RetryMin, RetryMax time.Duration
 }
+
+// retryMin and retryMax bound the backoff between database retries.
+const (
+	retryMin = 100 * time.Millisecond
+	retryMax = 5 * time.Second
+)
 
 // NewConsumer returns a consumer on client, a member of AuditGroup made with ConsumerOptions.
 func NewConsumer(client *kgo.Client, audit database.AuditStore, tracerProvider trace.TracerProvider, now func() time.Time) *Consumer {
 	return &Consumer{
-		client: client, audit: audit, now: now, RetryMin: 100 * time.Millisecond, RetryMax: 5 * time.Second,
+		client: client, audit: audit, now: now,
 		tracer: tracerProvider.Tracer("github.com/mayckol/gofloat/internal/infra/messaging"),
 	}
 }
@@ -101,7 +105,7 @@ func (c *Consumer) handle(ctx context.Context, record *kgo.Record) error {
 // retry runs fn until it succeeds, waiting longer after each failure, and returns ctx's error if the
 // worker stops first.
 func (c *Consumer) retry(ctx context.Context, log *zap.Logger, what string, fn func() error) error {
-	wait := c.RetryMin
+	wait := retryMin
 	for {
 		err := fn()
 		if err == nil {
@@ -116,7 +120,7 @@ func (c *Consumer) retry(ctx context.Context, log *zap.Logger, what string, fn f
 			return ctx.Err()
 		case <-time.After(wait):
 		}
-		wait = min(2*wait, c.RetryMax)
+		wait = min(2*wait, retryMax)
 	}
 }
 

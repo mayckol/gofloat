@@ -61,14 +61,14 @@ type HistoryPage struct {
 type Tracking struct {
 	cargoes    database.CargoStore
 	entries    database.TrackingStore
-	facilities FacilityLookup
+	facilities FacilityLocker
 	keys       database.IdempotencyStore
 	tx         database.TxManager
 	now        func() time.Time
 }
 
 // NewTracking returns the service.
-func NewTracking(cargoes database.CargoStore, entries database.TrackingStore, facilities FacilityLookup,
+func NewTracking(cargoes database.CargoStore, entries database.TrackingStore, facilities FacilityLocker,
 	keys database.IdempotencyStore, tx database.TxManager, now func() time.Time,
 ) *Tracking {
 	return &Tracking{cargoes: cargoes, entries: entries, facilities: facilities, keys: keys, tx: tx, now: now}
@@ -84,19 +84,23 @@ func (s *Tracking) Add(ctx context.Context, p entity.Principal, cargoID uuid.UUI
 }
 
 func (s *Tracking) add(ctx context.Context, p entity.Principal, cargoID uuid.UUID, r TrackingReport) (entity.HistoryItem, error) {
-	location, err := resolveLocation(ctx, s.facilities, p, r.Location)
-	if err != nil {
-		return entity.HistoryItem{}, err
-	}
 	id, err := uuid.NewV7()
 	if err != nil {
 		return entity.HistoryItem{}, fmt.Errorf("tracking entry id: %w", err)
 	}
 	entry := entity.TrackingEntry{
-		ID: id, CargoID: cargoID, Location: &location, Source: entity.SourceManual, Note: r.Note,
-		CorrectsID: r.CorrectsID, CreatedBy: p.ID,
+		ID: id, CargoID: cargoID, Source: entity.SourceManual, Note: r.Note, CorrectsID: r.CorrectsID, CreatedBy: p.ID,
+	}
+	lockFacility := func(ctx context.Context, p entity.Principal, code string) (entity.Facility, error) {
+		return s.facilities.LockForOwner(ctx, p, p, code)
 	}
 	err = s.tx.WithTx(ctx, func(ctx context.Context) error {
+		// As a booking, the report keeps its facility locked, so a deactivation cannot pass it by (Q42).
+		location, err := resolveLocation(ctx, lockFacility, p, r.Location)
+		if err != nil {
+			return err
+		}
+		entry.Location = &location
 		// The lock orders the entry after any status change that is committing.
 		c, err := s.cargoes.Lock(ctx, cargoScope(p), cargoID)
 		if err != nil {
@@ -105,7 +109,7 @@ func (s *Tracking) add(ctx context.Context, p entity.Principal, cargoID uuid.UUI
 		entry.VesselID, entry.StatusAtTime, entry.RecordedAt = c.VesselID, c.Status, s.now().UTC()
 		entry.Visibility = reportVisibility(p, c, r.Visibility)
 		if r.CorrectsID != nil {
-			if err := s.correct(ctx, &entry); err != nil {
+			if err := s.correct(ctx, p, &entry); err != nil {
 				return err
 			}
 		} else if c.Closed() {
@@ -123,9 +127,10 @@ func (s *Tracking) add(ctx context.Context, p entity.Principal, cargoID uuid.UUI
 	return items[0], nil
 }
 
-// correct makes entry the correction of the manual entry it names, with that entry's visibility (Q34).
-// Corrections are allowed on any cargo status (UC-14).
-func (s *Tracking) correct(ctx context.Context, entry *entity.TrackingEntry) error {
+// correct makes entry the correction of the manual entry it names, with that entry's visibility (Q34)
+// and time (Q41). Corrections are allowed on any cargo status (UC-14). An entry p may not see is not
+// found, as an unknown one, so p does not learn it exists.
+func (s *Tracking) correct(ctx context.Context, p entity.Principal, entry *entity.TrackingEntry) error {
 	wrong, err := s.entries.Get(ctx, entry.CargoID, *entry.CorrectsID)
 	if errors.Is(err, database.ErrNotFound) {
 		return errTrackingEntryNotFound
@@ -133,10 +138,13 @@ func (s *Tracking) correct(ctx context.Context, entry *entity.TrackingEntry) err
 	if err != nil {
 		return err
 	}
+	if wrong.Visibility != entity.VisibilityCustomer && !p.Role.Has(entity.PermInternalRead) {
+		return errTrackingEntryNotFound
+	}
 	if wrong.Source != entity.SourceManual {
 		return errTrackingNotCorrectable
 	}
-	entry.Source, entry.Visibility = entity.SourceCorrection, wrong.Visibility
+	entry.Source, entry.Visibility, entry.RecordedAt = entity.SourceCorrection, wrong.Visibility, wrong.RecordedAt
 	return nil
 }
 
@@ -163,7 +171,9 @@ func (s *Tracking) History(ctx context.Context, p entity.Principal, cargoID uuid
 		return HistoryPage{}, err
 	}
 	items, used := entity.ViewFor(rows, p, q.Limit)
-	page := HistoryPage{Items: items, More: used < len(rows)}
+	// A page that used every row it read may still hold fewer than Limit items, as positions at sea give
+	// none in the customer view: a full read means more rows may follow.
+	page := HistoryPage{Items: items, More: used < len(rows) || len(rows) == q.Limit+1}
 	if used > 0 {
 		page.LastAt, page.LastID = rows[used-1].RecordedAt, rows[used-1].ID
 	}

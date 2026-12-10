@@ -240,14 +240,16 @@ func TestManualEntriesAndCorrections(t *testing.T) {
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 	fixed := decodeBody(t, rec)
 	assert.Equal(t, "correction", fixed["source"])
+	assert.Equal(t, platform["recorded_at"], fixed["recorded_at"], "a correction keeps the corrected moment (Q41)")
 	assert.Equal(t, "internal", fixed["visibility"], "a correction keeps the visibility of what it corrects")
 	assert.Equal(t, "delivered", fixed["status_at_time"])
 	cargoProblem(t, env.report(path, env.tracker, correction), http.StatusConflict, "tracking.already_corrected")
 
 	items := env.history(t, path, env.tracker, 100)
-	require.Equal(t, []string{"created", "manual", "manual", "status_change", "status_change", "correction"}, sources(items))
+	require.Equal(t, []string{"created", "manual", "correction", "manual", "status_change", "status_change"}, sources(items),
+		"the correction stands where the wrong entry is")
 	assert.Equal(t, fixed["id"], items[1]["corrected_by"])
-	assert.Equal(t, platform["id"], items[5]["corrects_id"])
+	assert.Equal(t, platform["id"], items[2]["corrects_id"])
 }
 
 // A vessel carries cargo in transit, plus cargo that is waiting and cargo that already arrived. Moving
@@ -308,4 +310,48 @@ func TestHistoryShowsTheVesselsTrackWhileInTransit(t *testing.T) {
 	assert.Equal(t, customerA, env.history(t, ownA, env.operatorA, 1), "pages of one read the same view")
 	assert.Equal(t, []string{"created", "status_change", "departure NLRTM", "arrival SGSIN"},
 		sources(env.history(t, ownB, env.operatorB, 100)), "B never learns of A's private warehouse")
+}
+
+// A customer system may not correct an entry it cannot see: the answer is the one for an unknown id,
+// so it does not learn the entry exists (Q34).
+func TestACustomerCannotCorrectAnEntryItCannotSee(t *testing.T) {
+	env := newCargoEnv(t)
+	vessel := env.createVessel(t, `{"name":"Hidden","capacity_tonnes":30,"location":{"facility_code":"NLRTM"}}`)
+	path := env.book(t, env.operatorA, vessel["id"], "1")
+	env.tick()
+	rec := env.report(path, env.tracker, `{"location":{"facility_code":"NLRTM"},"note":"Seal checked"}`)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	internal := decodeBody(t, rec)
+	require.Equal(t, "internal", internal["visibility"])
+	correct := func(id any) map[string]any {
+		body := fmt.Sprintf(`{"location":%s,"corrects_id":%q,"note":"Wrong seal"}`, door, id)
+		problem := cargoProblem(t, env.report(path, env.operatorA, body), http.StatusNotFound, "tracking.not_found")
+		delete(problem, "request_id")
+		return problem
+	}
+
+	hidden := correct(internal["id"])
+
+	assert.Equal(t, correct("019af0d0-0000-7000-8000-00000000ffff"), hidden, "the same answer as an unknown entry")
+	assert.Equal(t, 0, env.rows(t, `SELECT count(*) FROM tracking_entries WHERE source = 'correction'`))
+}
+
+// In the customer view a sea position gives no item, so a page can use every row it read and still hold
+// fewer than limit items: the history must go on to its end.
+func TestACustomerPagesThroughPositionsAtSea(t *testing.T) {
+	env := newCargoEnv(t)
+	vessel := env.createVessel(t, `{"name":"Ocean","capacity_tonnes":30,"location":{"facility_code":"NLRTM"}}`)
+	path := env.book(t, env.operatorA, vessel["id"], "1")
+	env.tick()
+	require.Equal(t, http.StatusOK, env.changeStatus(path, env.operatorA, "1", "in_transit").Code)
+	for i := range 6 {
+		env.moveVessel(t, vessel, fmt.Sprintf(`{"latitude":%d.5,"longitude":3.1}`, 40+i))
+	}
+	env.moveVessel(t, vessel, `{"facility_code":"SGSIN"}`)
+
+	whole := env.history(t, path, env.operatorA, 100)
+	require.Equal(t, []string{"created", "status_change", "departure NLRTM", "arrival SGSIN"}, sources(whole))
+	for _, size := range []int{1, 2, 3} {
+		assert.Equal(t, whole, env.history(t, path, env.operatorA, size), "pages of %d read every item once", size)
+	}
 }

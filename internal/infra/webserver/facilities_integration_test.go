@@ -53,7 +53,9 @@ func newFacilityEnv(t *testing.T) facilityEnv {
 
 	facilities := handlers.NewFacilities(service.NewFacilities(
 		repository.NewFacilityRepository(pool), database.NewTxManager(pool), time.Now))
-	env.srv = webserver.New(dbAuthOptions(snapshot, time.Now, routes.Mount(routes.Handlers{Facilities: facilities})))
+	env.srv = webserver.New(dbAuthOptions(snapshot, time.Now, routes.Mount(routes.Handlers{
+		Facilities: facilities, Vessels: &handlers.Vessels{}, Cargoes: &handlers.Cargoes{}, Tracking: &handlers.Tracking{},
+	})))
 	return env
 }
 

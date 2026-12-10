@@ -68,8 +68,8 @@ Both `cmd/api` and `cmd/worker` run through `internal/infra/lifecycle`:
 
 ```text
 cmd/
-  api/                      # API binary entrypoint (+ `healthcheck` subcommand; future CLI subcommands)
-  worker/                   # Worker binary entrypoint (future outbox relay, Kafka consumer, cleanup jobs)
+  api/                      # API binary entrypoint (+ `healthcheck`, `migrate`, `client` and `key` subcommands)
+  worker/                   # Worker binary entrypoint: outbox relay, audit consumer, cleanup job (+ `backfill-audit`)
   startup_integration_test.go
 configs/                    # Zog-validated env configuration (`configs.Load`)
 internal/
@@ -78,28 +78,31 @@ internal/
   service/                  # Business rules, visibility (Q34), transaction boundaries
   infra/
     database/               # interfaces.go, pool, tx, errors, key snapshot, migrations/, queries/, seed/, sqlc/
-      repository/           # Postgres repositories (APIAccess, Facility, Vessel): sqlc rows -> internal/entity
+      repository/           # Postgres repositories (APIAccess, Facility, Vessel, Cargo, Tracking, Outbox, Audit, Idempotency, RelayLock): sqlc rows -> internal/entity
     lifecycle/              # Shared errgroup + signal graceful shutdown orchestrator
     logger/                 # Zap JSON logger, context propagation, OTel trace/span extraction, Identity carrier
-    messaging/              # Kafka producer/consumer & outbox relay [Wave 2.5]
+    messaging/              # Kafka topics, outbox relay, audit consumer, audit backfill, lag metrics
     telemetry/              # OpenTelemetry traces & Prometheus metrics
     webserver/              # chi router, Server (implements lifecycle.Server), /livez & /readyz
       routes/               # routes.Mount: each path and method -> Require(permission) -> handler
-      handlers/             # Route handlers (facilities.go, vessels.go): parse -> service -> send
+      handlers/             # Route handlers (facilities.go, vessels.go, cargoes.go, tracking.go): parse -> service -> send
       httpx/                # Handle adapter, RFC 9457 Problem writer, Decode, IfMatch, JSON responder
       middleware/           # Recover, RequestID, AccessLog, Timeout, BodyLimit, LoadShed, Authenticate, Require
   testbin/                  # Integration test helper for building/running cmd binaries (//go:build integration)
+  testdb/                   # Integration test Postgres (testcontainers): one container per package, a fresh schema per test
+  testkafka/                # Integration test Kafka (testcontainers, KRaft) that a test can stop and start
 pkg/
   apperr/                   # Shared error sentinel kinds and structured *apperr.Error
 deploy/
   nginx/                    # nginx gateway config + Go unit tests validating directives and error-page parity
+  prometheus/               # Prometheus scrape config and alert rules (obs profile) + Go tests
+  grafana/                  # Grafana provisioning and the API overview and Events dashboards (obs profile) + Go tests
 api/openapi.yaml            # OpenAPI 3.1 contract
 docs/                       # requirements.md, decisions.md, roadmap.md, entities.md, roles.md, use-cases.md, assets/
 docker-compose.test.yml     # e2e stack: compose project gofloat-test, in-memory Postgres, nginx on 127.0.0.1:18080
 test/
   e2e/smoke.sh              # End-to-end Docker Compose + nginx + failover + rate-limit smoke test
   e2e/*_test.go             # Go e2e tests (//go:build e2e) through nginx, every answer checked against api/openapi.yaml
-  http/                     # Manual HTTP request scratch files
   load/                     # k6 scenarios, bench seed, EXPLAIN and write-cost scripts (make bench-up, bench-seed, bench-sql, load)
 ```
 
@@ -188,7 +191,7 @@ All standard commands are defined in [`Makefile`](Makefile) and verified in [`.g
 
 ### Error-Handling Architecture (`pkg/apperr/` & `internal/infra/webserver/httpx/`)
 - **Layer sentinels:**
-  - `pkg/apperr` defines shared kinds: `ErrNotFound` (404), `ErrConflict` (409), `ErrValidation` (422), `ErrPreconditionFailed` (412), `ErrUnavailable` (503), `ErrUnauthenticated` (401), `ErrForbidden` (403).
+  - `pkg/apperr` defines shared kinds: `ErrNotFound` (404), `ErrConflict` (409), `ErrValidation` (422), `ErrPreconditionFailed` (412), `ErrUnavailable` (503), `ErrUnauthenticated` (401), `ErrForbidden` (403), `ErrInProgress` (409 `request.in_progress` with `Retry-After`).
   - Domain/service errors use `*apperr.Error{Kind, Code, Detail, Fields}` (`Unwrap()` returns `Kind`).
   - Repositories translate `pgx`/`pgconn` errors into `database.Err*` sentinels; services map those to `*apperr.Error` codes (`database.IsConstraint` tells two unique keys of one table apart).
 - **Handler adapter (`httpx.Handle`):**

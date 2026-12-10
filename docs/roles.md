@@ -21,7 +21,7 @@ The challenge names no roles. API callers get one of **five roles** (Q22 in [`de
 | `admin` | API client | Everything an API client can do (demo, support) | HTTP API |
 | Outbox relay | Internal process (worker) | Publishes cargo status events from the database to Kafka | Postgres + Kafka |
 | Event consumer | Internal process (worker) | Records published events in the audit table | Kafka + Postgres |
-| Maintenance job | Internal process (worker) | Removes expired idempotency records | Postgres |
+| Maintenance job | Internal process (worker) | Removes expired idempotency records, and published outbox rows past `OUTBOX_RETENTION` that the audit holds (FR-37) | Postgres |
 | Platform team | Person | Runs and configures the system; creates and revokes API keys | Docker Compose, `make`, CLI subcommands, Grafana/Jaeger |
 
 ---

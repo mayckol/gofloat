@@ -56,7 +56,9 @@ func newVesselEnv(t *testing.T) vesselEnv {
 	facilityService := service.NewFacilities(repository.NewFacilityRepository(pool), tx, time.Now)
 	facilities := handlers.NewFacilities(facilityService)
 	vessels := handlers.NewVessels(service.NewVessels(repository.NewVesselRepository(pool), facilityService, tx, time.Now))
-	env.srv = webserver.New(dbAuthOptions(snapshot, time.Now, routes.Mount(routes.Handlers{Facilities: facilities, Vessels: vessels})))
+	env.srv = webserver.New(dbAuthOptions(snapshot, time.Now, routes.Mount(routes.Handlers{
+		Facilities: facilities, Vessels: vessels, Cargoes: &handlers.Cargoes{}, Tracking: &handlers.Tracking{},
+	})))
 	env.createWarehouseOfA(t)
 	return env
 }
@@ -112,6 +114,14 @@ func (env vesselEnv) positions(t *testing.T, vesselID any) int {
 	err := env.pool.QueryRow(t.Context(), `SELECT count(*) FROM vessel_positions WHERE vessel_id = $1`, vesselID).Scan(&count)
 	require.NoError(t, err)
 	return count
+}
+
+// recordedAt returns when the position id was recorded, as the API writes it.
+func (env vesselEnv) recordedAt(t *testing.T, id any) string {
+	t.Helper()
+	var at time.Time
+	require.NoError(t, env.pool.QueryRow(t.Context(), `SELECT recorded_at FROM vessel_positions WHERE id = $1`, id).Scan(&at))
+	return at.UTC().Format(time.RFC3339Nano)
 }
 
 func (env vesselEnv) latestPositionID(t *testing.T, vesselID any) uuid.UUID {
@@ -449,6 +459,8 @@ func TestCorrectingTheLatestPositionMovesTheVessel(t *testing.T) {
 	correction := decodeBody(t, rec)
 	assert.Equal(t, wrong.String(), correction["corrects_id"])
 	assert.Equal(t, "reported the wrong port", correction["note"])
+	assert.Equal(t, env.recordedAt(t, wrong), correction["recorded_at"], "the correction keeps the corrected moment (Q41)")
+	assert.Equal(t, correction["id"], env.latestPositionID(t, vessel["id"]).String(), "and is the latest position now")
 	moved := decodeBody(t, env.do(http.MethodGet, vesselPath(vessel), env.fleetAdmin, ""))
 	assert.Equal(t, "BEANR", moved["location"].(map[string]any)["facility_code"])
 	assert.InDelta(t, 2.0, moved["version"], 0)
@@ -462,11 +474,14 @@ func TestCorrectingAnOlderPositionLeavesTheVesselWhereItIs(t *testing.T) {
 	older := env.latestPositionID(t, vessel["id"])
 	moved := env.do(http.MethodPut, vesselPath(vessel, "/location"), env.tracker, `{"location":{"facility_code":"SGSIN"}}`)
 	require.Equal(t, http.StatusOK, moved.Code, moved.Body.String())
+	latest := env.latestPositionID(t, vessel["id"])
 
 	rec := env.do(http.MethodPost, vesselPath(vessel, "/positions/", older.String(), "/correction"), env.tracker,
 		`{"location":{"facility_code":"BEANR"},"note":"it left from Antwerp"}`)
 
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	assert.Equal(t, env.recordedAt(t, older), decodeBody(t, rec)["recorded_at"], "the correction keeps the corrected moment (Q41)")
+	assert.Equal(t, latest, env.latestPositionID(t, vessel["id"]), "the correction sits before the later position")
 	read := decodeBody(t, env.do(http.MethodGet, vesselPath(vessel), env.fleetAdmin, ""))
 	assert.Equal(t, "SGSIN", read["location"].(map[string]any)["facility_code"])
 	assert.InDelta(t, 2.0, read["version"], 0)

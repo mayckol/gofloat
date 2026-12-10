@@ -17,6 +17,19 @@ func uuidRule() *z.StringSchema[string] {
 // idPathSchema checks the {id} of a path such as /vessels/{id} or /cargoes/{id}.
 var idPathSchema = z.Struct(z.Shape{"ID": uuidRule()})
 
+// limitRule checks the limit of a list query: 20 when left out, from 1 to 100.
+func limitRule() *z.NumberSchema[int] {
+	return z.Int().Default(20).GTE(1, z.Message("must be at least 1")).LTE(100, z.Message("must be at most 100"))
+}
+
+// keyCursorRule checks a cursor that pageCursor made.
+func keyCursorRule() *z.StringSchema[string] {
+	return z.String().TestFunc(func(cursor *string, _ z.Ctx) bool {
+		_, _, ok := keyOfCursor(*cursor)
+		return ok
+	}, z.Message("is not a cursor this API returned"))
+}
+
 // pageCursor is the sort key of the last row of a page, created_at and id, in URL-safe base64.
 func pageCursor(createdAt time.Time, id uuid.UUID) string {
 	return base64.RawURLEncoding.EncodeToString([]byte(createdAt.Format(time.RFC3339Nano) + "_" + id.String()))

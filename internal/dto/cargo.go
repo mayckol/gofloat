@@ -199,11 +199,8 @@ type ListCargoesIn struct {
 }
 
 var listCargoesSchema = z.Struct(z.Shape{
-	"Limit": z.Int().Default(20).GTE(1, z.Message("must be at least 1")).LTE(100, z.Message("must be at most 100")),
-	"Cursor": z.String().TestFunc(func(cursor *string, _ z.Ctx) bool {
-		_, _, ok := keyOfCursor(*cursor)
-		return ok
-	}, z.Message("is not a cursor this API returned")),
+	"Limit":  limitRule(),
+	"Cursor": keyCursorRule(),
 	"Status": z.String().OneOf([]string{
 		string(entity.CargoStatusPending), string(entity.CargoStatusInTransit),
 		string(entity.CargoStatusDelivered), string(entity.CargoStatusCancelled),

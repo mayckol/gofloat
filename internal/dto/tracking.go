@@ -82,11 +82,8 @@ type ListHistoryIn struct {
 }
 
 var listHistorySchema = z.Struct(z.Shape{
-	"Limit": z.Int().Default(20).GTE(1, z.Message("must be at least 1")).LTE(100, z.Message("must be at most 100")),
-	"Cursor": z.String().TestFunc(func(cursor *string, _ z.Ctx) bool {
-		_, _, ok := keyOfCursor(*cursor)
-		return ok
-	}, z.Message("is not a cursor this API returned")),
+	"Limit":  limitRule(),
+	"Cursor": keyCursorRule(),
 })
 
 // Schema implements httpx.RequestBody.
@@ -142,7 +139,6 @@ func HistoryItem(h entity.HistoryItem) HistoryItemOut {
 	return out
 }
 
-// Send implements Out: the 201 answer of POST /cargoes/{id}/tracking.
 // ReportAnswer is the 201 of a new entry, in the reporter's view, encoded so a retry with its key
 // replays it (Q16).
 func ReportAnswer(item entity.HistoryItem) (entity.Answer, error) {

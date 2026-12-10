@@ -5,6 +5,7 @@ package messaging_test
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -73,12 +74,10 @@ func run(t *testing.T, fn func(ctx context.Context) error) {
 	})
 }
 
-func (env eventsEnv) startRelay(t *testing.T) *messaging.Relay {
+func (env eventsEnv) startRelay(t *testing.T, outbox database.OutboxQueue) {
 	t.Helper()
-	relay := messaging.NewRelay(repository.NewRelayLock(env.pool), env.outbox, env.producer, env.tracing, time.Now)
-	relay.Idle = 50 * time.Millisecond
+	relay := messaging.NewRelay(repository.NewRelayLock(env.pool), outbox, env.producer, env.tracing, time.Now)
 	run(t, relay.Run)
-	return relay
 }
 
 func (env eventsEnv) startConsumer(t *testing.T, audit database.AuditStore) {
@@ -86,9 +85,7 @@ func (env eventsEnv) startConsumer(t *testing.T, audit database.AuditStore) {
 	client, err := kgo.NewClient(append(messaging.ConsumerOptions(), kgo.SeedBrokers(env.kafka.Brokers...),
 		kgo.FetchMaxWait(200*time.Millisecond))...)
 	require.NoError(t, err)
-	consumer := messaging.NewConsumer(client, audit, env.tracing, time.Now)
-	consumer.RetryMin, consumer.RetryMax = 20*time.Millisecond, 100*time.Millisecond
-	run(t, consumer.Run)
+	run(t, messaging.NewConsumer(client, audit, env.tracing, time.Now).Run)
 	t.Cleanup(client.Close) // registered after run's stop, so it closes once Run returned
 }
 
@@ -117,9 +114,16 @@ func (env eventsEnv) waitForAudit(t *testing.T, want int) {
 	assert.Equal(t, want, env.count(t, "SELECT count(*) FROM cargo_events"), "one audit row per event")
 }
 
+// waitForPublished waits until the relay marked every event of the outbox.
+func (env eventsEnv) waitForPublished(t *testing.T) {
+	t.Helper()
+	require.Eventually(t, func() bool { return env.count(t, "SELECT count(*) FROM outbox WHERE published_at IS NULL") == 0 },
+		60*time.Second, 50*time.Millisecond, "the events were never published")
+}
+
 func TestAStatusEventTravelsToTheAuditInOneTrace(t *testing.T) {
 	env := newEventsEnv(t)
-	env.startRelay(t)
+	env.startRelay(t, env.outbox)
 	env.startConsumer(t, env.audit)
 	requestCtx, request := env.tracing.Tracer("test").Start(t.Context(), "PATCH /api/v1/cargoes/{id}/status")
 	event := env.queue(t, requestCtx, uuid.New(), entity.CargoStatusPending, entity.CargoStatusInTransit)
@@ -154,7 +158,7 @@ func TestAStatusEventTravelsToTheAuditInOneTrace(t *testing.T) {
 
 func TestAnEventQueuedWhileKafkaIsDownIsAuditedOnceItReturns(t *testing.T) {
 	env := newEventsEnv(t)
-	env.startRelay(t)
+	env.startRelay(t, env.outbox)
 	env.startConsumer(t, env.audit)
 	env.kafka.Stop(t)
 
@@ -183,35 +187,19 @@ func (m *markFailsOnce) MarkPublished(ctx context.Context, ids []int64, at time.
 func TestAnEventPublishedTwiceIsAuditedOnce(t *testing.T) {
 	env := newEventsEnv(t)
 	env.queue(t, t.Context(), uuid.New(), entity.CargoStatusPending, entity.CargoStatusInTransit)
-	relay := messaging.NewRelay(repository.NewRelayLock(env.pool), &markFailsOnce{OutboxQueue: env.outbox}, env.producer, env.tracing, time.Now)
-	t.Cleanup(func() { assert.NoError(t, relay.Run(canceled()), "gives the lock back") })
+	env.startRelay(t, &markFailsOnce{OutboxQueue: env.outbox})
 
-	_, err := relay.Publish(t.Context())
-	require.Error(t, err, "the first round loses its mark")
-	marked, err := relay.Publish(t.Context())
-	require.NoError(t, err)
-	require.Equal(t, 1, marked, "the event is published again")
+	env.waitForPublished(t)
+	assert.EqualValues(t, 2, env.topicRecords(t), "the first round loses its mark, so the event is published again")
 	env.startConsumer(t, env.audit)
-
 	env.waitForAudit(t, 1)
-	offsets, err := kadm.NewClient(env.producer).ListEndOffsets(t.Context(), messaging.TopicStatusChanged)
-	require.NoError(t, err)
-	var records int64
-	offsets.Each(func(o kadm.ListedOffset) { records += o.Offset })
-	assert.EqualValues(t, 2, records, "Kafka holds both copies; the audit keeps one")
-}
-
-func canceled() context.Context {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	return ctx
 }
 
 func TestTwoConsumersKeepEachCargosOrder(t *testing.T) {
 	env := newEventsEnv(t)
 	env.startConsumer(t, env.audit)
 	env.startConsumer(t, env.audit)
-	env.startRelay(t)
+	env.startRelay(t, env.outbox)
 	var want int
 	cargoes := make([]uuid.UUID, 8)
 	for i := range cargoes {
@@ -243,7 +231,7 @@ func TestAnUnreadableMessageGoesToTheDeadLetterTopic(t *testing.T) {
 	bad := &kgo.Record{Topic: messaging.TopicStatusChanged, Key: []byte("not-a-cargo"), Value: []byte(`{"new_status":"lost"}`)}
 	require.NoError(t, env.producer.ProduceSync(t.Context(), bad).FirstErr())
 	env.startConsumer(t, env.audit)
-	env.startRelay(t)
+	env.startRelay(t, env.outbox)
 	env.queue(t, t.Context(), uuid.New(), entity.CargoStatusPending, entity.CargoStatusCancelled)
 
 	env.waitForAudit(t, 1)
@@ -278,7 +266,7 @@ func TestADatabaseErrorIsRetriedWithoutLosingTheEvent(t *testing.T) {
 	env := newEventsEnv(t)
 	flaky := &auditFailsTwice{AuditStore: env.audit}
 	env.startConsumer(t, flaky)
-	env.startRelay(t)
+	env.startRelay(t, env.outbox)
 	env.queue(t, t.Context(), uuid.New(), entity.CargoStatusPending, entity.CargoStatusInTransit)
 
 	env.waitForAudit(t, 1)
@@ -299,6 +287,7 @@ func TestOnlyOneRelayHoldsTheLockUntilItsConnectionDrops(t *testing.T) {
 	held, err = second.Acquire(t.Context())
 	require.NoError(t, err)
 	assert.False(t, held, "a standby waits while the relay holds the lock")
+	assert.False(t, second.Held(t.Context()), "a refused standby does not hold the lock")
 
 	_, err = pool.Exec(t.Context(), `SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND granted`)
 	require.NoError(t, err)
@@ -310,6 +299,124 @@ func TestOnlyOneRelayHoldsTheLockUntilItsConnectionDrops(t *testing.T) {
 	held, err = first.Acquire(t.Context())
 	require.NoError(t, err)
 	assert.False(t, held, "the old relay reconnects as the standby")
+}
+
+// marksLate marks a while after it was asked, as a relay whose round takes time: a standby that published
+// meanwhile would send the same events again.
+type marksLate struct {
+	database.OutboxQueue
+}
+
+func (m marksLate) MarkPublished(ctx context.Context, ids []int64, at time.Time) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(1500 * time.Millisecond):
+	}
+	return m.OutboxQueue.MarkPublished(ctx, ids, at)
+}
+
+func TestTwoRelaysPublishEachEventOnce(t *testing.T) {
+	env := newEventsEnv(t)
+	const events = 5
+	for range events {
+		env.queue(t, t.Context(), uuid.New(), entity.CargoStatusPending, entity.CargoStatusInTransit)
+	}
+	env.startRelay(t, marksLate{OutboxQueue: env.outbox})
+	env.startRelay(t, marksLate{OutboxQueue: env.outbox})
+
+	env.waitForPublished(t)
+	time.Sleep(2 * time.Second) // a standby's copies would land now
+	assert.EqualValues(t, events, env.topicRecords(t), "only the relay that holds the lock publishes")
+}
+
+// topicRecords counts the records on the status topic.
+func (env eventsEnv) topicRecords(t *testing.T) int64 {
+	t.Helper()
+	offsets, err := kadm.NewClient(env.producer).ListEndOffsets(t.Context(), messaging.TopicStatusChanged)
+	require.NoError(t, err)
+	var records int64
+	offsets.Each(func(o kadm.ListedOffset) { records += o.Offset })
+	return records
+}
+
+// failsOneProduce sends one event, the first time the relay reads it, to a topic Kafka does not have, so
+// its produce fails while the others of the batch succeed. It keeps the ids of each mark.
+type failsOneProduce struct {
+	database.OutboxQueue
+	event  uuid.UUID
+	failed atomic.Bool
+	mu     sync.Mutex
+	marks  [][]int64
+}
+
+func (f *failsOneProduce) Unpublished(ctx context.Context, limit int) ([]database.OutboxMessage, error) {
+	messages, err := f.OutboxQueue.Unpublished(ctx, limit)
+	for i := range messages {
+		if messages[i].EventID == f.event && f.failed.CompareAndSwap(false, true) {
+			messages[i].Type = "gofloat.missing"
+		}
+	}
+	return messages, err
+}
+
+func (f *failsOneProduce) MarkPublished(ctx context.Context, ids []int64, at time.Time) error {
+	f.mu.Lock()
+	f.marks = append(f.marks, ids)
+	f.mu.Unlock()
+	return f.OutboxQueue.MarkPublished(ctx, ids, at)
+}
+
+func TestAFailedProduceHoldsBackTheLaterEventsOfItsCargo(t *testing.T) {
+	env := newEventsEnv(t)
+	cargo, other := uuid.New(), uuid.New()
+	first := env.queue(t, t.Context(), cargo, entity.CargoStatusPending, entity.CargoStatusInTransit)
+	second := env.queue(t, t.Context(), cargo, entity.CargoStatusInTransit, entity.CargoStatusDelivered)
+	third := env.queue(t, t.Context(), other, entity.CargoStatusPending, entity.CargoStatusInTransit)
+	ids := map[uuid.UUID]int64{}
+	rows, err := env.pool.Query(t.Context(), "SELECT event_id, id FROM outbox")
+	require.NoError(t, err)
+	for rows.Next() {
+		var event uuid.UUID
+		var id int64
+		require.NoError(t, rows.Scan(&event, &id))
+		ids[event] = id
+	}
+	require.NoError(t, rows.Err())
+	outbox := &failsOneProduce{OutboxQueue: env.outbox, event: first.EventID}
+	env.startRelay(t, outbox)
+
+	env.waitForPublished(t)
+	outbox.mu.Lock()
+	marks := outbox.marks
+	outbox.mu.Unlock()
+	require.NotEmpty(t, marks)
+	assert.NotContains(t, marks[0], ids[second.EventID], "the cargo's event after the failed one waits for the next round")
+	assert.Contains(t, marks[0], ids[third.EventID], "another cargo's acknowledged event is marked")
+
+	reader, err := kgo.NewClient(kgo.SeedBrokers(env.kafka.Brokers...), kgo.ConsumeTopics(messaging.TopicStatusChanged),
+		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()))
+	require.NoError(t, err)
+	t.Cleanup(reader.Close)
+	var order []uuid.UUID
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	for int64(len(order)) < env.topicRecords(t) && ctx.Err() == nil {
+		reader.PollFetches(ctx).EachRecord(func(r *kgo.Record) {
+			event, err := messaging.DecodeStatusEvent(r.Value)
+			require.NoError(t, err)
+			order = append(order, event.EventID)
+		})
+	}
+	var ofCargo []uuid.UUID
+	for _, id := range order {
+		if id == first.EventID || id == second.EventID {
+			ofCargo = append(ofCargo, id)
+		}
+	}
+	require.GreaterOrEqual(t, len(ofCargo), 2)
+	assert.Equal(t, []uuid.UUID{first.EventID, second.EventID}, ofCargo[len(ofCargo)-2:],
+		"the cargo's events end in outbox order on its partition")
 }
 
 // The recovery exercise of docs/decisions.md: the audit group's offset expired, so events Kafka no

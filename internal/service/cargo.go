@@ -68,7 +68,9 @@ type CargoPage struct {
 	More    bool
 }
 
-type cargoFacilityLookup interface {
+// FacilityLocker checks the facility a booking or a tracking report names and keeps it stable until the
+// transaction ends. Facilities implements it.
+type FacilityLocker interface {
 	LockForOwner(ctx context.Context, actor, owner entity.Principal, code string) (entity.Facility, error)
 }
 
@@ -78,7 +80,7 @@ type cargoFacilityLookup interface {
 type Cargoes struct {
 	store      database.CargoStore
 	vessels    database.VesselStore
-	facilities cargoFacilityLookup
+	facilities FacilityLocker
 	tracking   database.TrackingStore
 	outbox     database.OutboxStore
 	keys       database.IdempotencyStore
@@ -88,7 +90,7 @@ type Cargoes struct {
 
 // NewCargoes returns the booking service.
 func NewCargoes(store database.CargoStore, vessels database.VesselStore, tracking database.TrackingStore, outbox database.OutboxStore,
-	keys database.IdempotencyStore, facilities cargoFacilityLookup, tx database.TxManager, now func() time.Time,
+	keys database.IdempotencyStore, facilities FacilityLocker, tx database.TxManager, now func() time.Time,
 ) *Cargoes {
 	return &Cargoes{
 		store: store, vessels: vessels, tracking: tracking, outbox: outbox, keys: keys, facilities: facilities, tx: tx, now: now,

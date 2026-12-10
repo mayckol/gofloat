@@ -37,7 +37,9 @@ WHERE s.cargo_id = @cargo_id AND s.source = 'status_change' AND s.status_at_time
 -- ListTransitPositions pages through the vessel's positions strictly after the cargo left and before it
 -- arrived, oldest first. Each row carries the facility of the position before it in the window
 -- (has_previous false for the first one), so the customer view can find arrivals and departures.
--- customer_only leaves out corrected positions, which the customer view never shows.
+-- customer_only leaves out corrected positions, which the customer view never shows. Both joins on
+-- corrects_id read vessel_positions_corrects_id_key; a NOT EXISTS there is planned as a hashed scan of
+-- the whole table.
 -- name: ListTransitPositions :many
 SELECT sqlc.embed(p), f.owner_client_id AS facility_owner_client_id, c.id AS corrected_by,
        COALESCE(prev.found, false)::boolean AS has_previous, prev.facility_code AS previous_facility_code,
@@ -49,11 +51,11 @@ LEFT JOIN LATERAL (
     SELECT true AS found, q.facility_code, qf.owner_client_id
     FROM vessel_positions q
     LEFT JOIN facilities qf ON qf.code = q.facility_code
+    LEFT JOIN vessel_positions qc ON qc.corrects_id = q.id
     WHERE q.vessel_id = p.vessel_id
       AND q.recorded_at > @started_at::timestamptz
       AND (q.recorded_at, q.id) < (p.recorded_at, p.id)
-      AND (NOT @customer_only::boolean
-           OR NOT EXISTS (SELECT 1 FROM vessel_positions qc WHERE qc.corrects_id = q.id))
+      AND (NOT @customer_only::boolean OR qc.id IS NULL)
     ORDER BY q.recorded_at DESC, q.id DESC
     LIMIT 1
 ) prev ON true

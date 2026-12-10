@@ -206,11 +206,11 @@ LEFT JOIN LATERAL (
     SELECT true AS found, q.facility_code, qf.owner_client_id
     FROM vessel_positions q
     LEFT JOIN facilities qf ON qf.code = q.facility_code
+    LEFT JOIN vessel_positions qc ON qc.corrects_id = q.id
     WHERE q.vessel_id = p.vessel_id
       AND q.recorded_at > $1::timestamptz
       AND (q.recorded_at, q.id) < (p.recorded_at, p.id)
-      AND (NOT $2::boolean
-           OR NOT EXISTS (SELECT 1 FROM vessel_positions qc WHERE qc.corrects_id = q.id))
+      AND (NOT $2::boolean OR qc.id IS NULL)
     ORDER BY q.recorded_at DESC, q.id DESC
     LIMIT 1
 ) prev ON true
@@ -245,7 +245,9 @@ type ListTransitPositionsRow struct {
 // ListTransitPositions pages through the vessel's positions strictly after the cargo left and before it
 // arrived, oldest first. Each row carries the facility of the position before it in the window
 // (has_previous false for the first one), so the customer view can find arrivals and departures.
-// customer_only leaves out corrected positions, which the customer view never shows.
+// customer_only leaves out corrected positions, which the customer view never shows. Both joins on
+// corrects_id read vessel_positions_corrects_id_key; a NOT EXISTS there is planned as a hashed scan of
+// the whole table.
 func (q *Queries) ListTransitPositions(ctx context.Context, arg ListTransitPositionsParams) ([]ListTransitPositionsRow, error) {
 	rows, err := q.db.Query(ctx, listTransitPositions,
 		arg.StartedAt,

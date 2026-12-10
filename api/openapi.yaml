@@ -39,6 +39,8 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
+        "429": {$ref: "#/components/responses/RateLimited"}
+        "503": {$ref: "#/components/responses/Unavailable"}
     post:
       operationId: createFacility
       summary: Add a facility
@@ -64,7 +66,10 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "409": {$ref: "#/components/responses/Conflict"}
+        "413": {$ref: "#/components/responses/TooLarge"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
+        "429": {$ref: "#/components/responses/RateLimited"}
+        "503": {$ref: "#/components/responses/Unavailable"}
   /facilities/{code}:
     parameters:
       - $ref: "#/components/parameters/FacilityCode"
@@ -85,6 +90,8 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
+        "429": {$ref: "#/components/responses/RateLimited"}
+        "503": {$ref: "#/components/responses/Unavailable"}
     patch:
       operationId: editFacility
       summary: Edit a facility's name, kind or coordinates
@@ -113,8 +120,11 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
         "412": {$ref: "#/components/responses/PreconditionFailed"}
+        "413": {$ref: "#/components/responses/TooLarge"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
         "428": {$ref: "#/components/responses/PreconditionRequired"}
+        "429": {$ref: "#/components/responses/RateLimited"}
+        "503": {$ref: "#/components/responses/Unavailable"}
   /facilities/{code}/deactivate:
     parameters:
       - $ref: "#/components/parameters/FacilityCode"
@@ -136,6 +146,8 @@ paths:
         "412": {$ref: "#/components/responses/PreconditionFailed"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
         "428": {$ref: "#/components/responses/PreconditionRequired"}
+        "429": {$ref: "#/components/responses/RateLimited"}
+        "503": {$ref: "#/components/responses/Unavailable"}
   /facilities/{code}/reactivate:
     parameters:
       - $ref: "#/components/parameters/FacilityCode"
@@ -157,6 +169,8 @@ paths:
         "412": {$ref: "#/components/responses/PreconditionFailed"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
         "428": {$ref: "#/components/responses/PreconditionRequired"}
+        "429": {$ref: "#/components/responses/RateLimited"}
+        "503": {$ref: "#/components/responses/Unavailable"}
   /vessels:
     get:
       operationId: listVessels
@@ -185,6 +199,8 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
+        "429": {$ref: "#/components/responses/RateLimited"}
+        "503": {$ref: "#/components/responses/Unavailable"}
     post:
       operationId: createVessel
       summary: Register a vessel
@@ -210,7 +226,10 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "409": {$ref: "#/components/responses/Conflict"}
+        "413": {$ref: "#/components/responses/TooLarge"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
+        "429": {$ref: "#/components/responses/RateLimited"}
+        "503": {$ref: "#/components/responses/Unavailable"}
   /vessels/{id}:
     parameters:
       - $ref: "#/components/parameters/VesselID"
@@ -225,6 +244,8 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
+        "429": {$ref: "#/components/responses/RateLimited"}
+        "503": {$ref: "#/components/responses/Unavailable"}
     patch:
       operationId: editVessel
       summary: Change a vessel's name or capacity
@@ -249,12 +270,15 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
         "412": {$ref: "#/components/responses/PreconditionFailed"}
+        "413": {$ref: "#/components/responses/TooLarge"}
         "422":
           description: A field is invalid (validation.failed), or capacity would fall below the active load (vessel.capacity_below_load).
           content:
             application/problem+json:
               schema: {$ref: "#/components/schemas/ValidationProblem"}
         "428": {$ref: "#/components/responses/PreconditionRequired"}
+        "429": {$ref: "#/components/responses/RateLimited"}
+        "503": {$ref: "#/components/responses/Unavailable"}
     delete:
       operationId: deleteVessel
       summary: Delete a vessel (soft)
@@ -281,6 +305,8 @@ paths:
         "412": {$ref: "#/components/responses/PreconditionFailed"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
         "428": {$ref: "#/components/responses/PreconditionRequired"}
+        "429": {$ref: "#/components/responses/RateLimited"}
+        "503": {$ref: "#/components/responses/Unavailable"}
   /vessels/{id}/location:
     parameters:
       - $ref: "#/components/parameters/VesselID"
@@ -308,7 +334,10 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
         "412": {$ref: "#/components/responses/PreconditionFailed"}
+        "413": {$ref: "#/components/responses/TooLarge"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
+        "429": {$ref: "#/components/responses/RateLimited"}
+        "503": {$ref: "#/components/responses/Unavailable"}
   /vessels/{id}/positions/{position_id}/correction:
     parameters:
       - $ref: "#/components/parameters/VesselID"
@@ -320,8 +349,9 @@ paths:
       operationId: correctVesselPosition
       summary: Correct a wrong vessel position
       description: >-
-        Adds a position that replaces the wrong one, which stays in the log. When the wrong one was the
-        vessel's latest, the vessel moves to the corrected location (version + 1). A position corrected
+        Adds a position that replaces the wrong one, which stays in the log. The correction takes the
+        wrong one's recorded_at, as it describes the same moment (Q41). Only when the wrong one was the
+        vessel's latest does the vessel move to the corrected location (version + 1). A position corrected
         already is 409 position.already_corrected. Needs vessels:location.
       tags: [Vessels]
       requestBody:
@@ -340,7 +370,10 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
+        "413": {$ref: "#/components/responses/TooLarge"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
+        "429": {$ref: "#/components/responses/RateLimited"}
+        "503": {$ref: "#/components/responses/Unavailable"}
   /cargoes:
     get:
       operationId: listCargoes
@@ -374,6 +407,8 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
+        "429": {$ref: "#/components/responses/RateLimited"}
+        "503": {$ref: "#/components/responses/Unavailable"}
     post:
       operationId: createCargo
       summary: Book vessel capacity for cargo
@@ -408,6 +443,7 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "409": {$ref: "#/components/responses/IdempotencyInProgress"}
+        "413": {$ref: "#/components/responses/TooLarge"}
         "422":
           description: >-
             An invalid field (validation.failed), a missing target vessel (cargo.vessel_not_found), a
@@ -419,6 +455,8 @@ paths:
           content:
             application/problem+json:
               schema: {$ref: "#/components/schemas/ValidationProblem"}
+        "429": {$ref: "#/components/responses/RateLimited"}
+        "503": {$ref: "#/components/responses/Unavailable"}
   /cargoes/{id}:
     parameters:
       - $ref: "#/components/parameters/CargoID"
@@ -436,6 +474,8 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/CargoNotFound"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
+        "429": {$ref: "#/components/responses/RateLimited"}
+        "503": {$ref: "#/components/responses/Unavailable"}
     patch:
       operationId: editCargo
       summary: Edit a cargo booking
@@ -469,8 +509,11 @@ paths:
             application/problem+json:
               schema: {$ref: "#/components/schemas/Problem"}
         "412": {$ref: "#/components/responses/CargoPreconditionFailed"}
+        "413": {$ref: "#/components/responses/TooLarge"}
         "422": {$ref: "#/components/responses/CargoValidationFailed"}
         "428": {$ref: "#/components/responses/PreconditionRequired"}
+        "429": {$ref: "#/components/responses/RateLimited"}
+        "503": {$ref: "#/components/responses/Unavailable"}
   /cargoes/{id}/cancel:
     parameters:
       - $ref: "#/components/parameters/CargoID"
@@ -511,8 +554,11 @@ paths:
             application/problem+json:
               schema: {$ref: "#/components/schemas/Problem"}
         "412": {$ref: "#/components/responses/CargoPreconditionFailed"}
+        "413": {$ref: "#/components/responses/TooLarge"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
         "428": {$ref: "#/components/responses/PreconditionRequired"}
+        "429": {$ref: "#/components/responses/RateLimited"}
+        "503": {$ref: "#/components/responses/Unavailable"}
   /cargoes/{id}/status:
     parameters:
       - $ref: "#/components/parameters/CargoID"
@@ -545,8 +591,11 @@ paths:
             application/problem+json:
               schema: {$ref: "#/components/schemas/Problem"}
         "412": {$ref: "#/components/responses/CargoPreconditionFailed"}
+        "413": {$ref: "#/components/responses/TooLarge"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
         "428": {$ref: "#/components/responses/PreconditionRequired"}
+        "429": {$ref: "#/components/responses/RateLimited"}
+        "503": {$ref: "#/components/responses/Unavailable"}
   /cargoes/{id}/tracking:
     parameters:
       - $ref: "#/components/parameters/CargoID"
@@ -560,8 +609,10 @@ paths:
         notes, corrections and created_by. Other keys get the customer view (Q34): no coordinates,
         positions replaced by arrival and departure items at the facilities the caller may see, only
         customer entries, a corrected entry only in its latest version, and no created_by,
-        corrects_id or corrected_by. A page can hold fewer items than limit while next_cursor is
-        set, when positions at sea give no item.
+        corrects_id or corrected_by. A page holds at most limit items, except that one vessel position
+        can add both a departure and an arrival, so a page can hold limit + 1 (Q43). A page can also
+        hold fewer items than limit while next_cursor is set, when positions at sea give no item; read
+        until next_cursor is null.
       tags: [Tracking]
       parameters:
         - name: limit
@@ -581,6 +632,8 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/CargoNotFound"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
+        "429": {$ref: "#/components/responses/RateLimited"}
+        "503": {$ref: "#/components/responses/Unavailable"}
     post:
       operationId: reportTracking
       summary: Add a tracking entry, or correct one
@@ -589,7 +642,9 @@ paths:
         status and vessel. The cargo's owner always writes customer entries; a platform system's
         entries are internal unless visibility is customer. With corrects_id and a note it corrects an
         earlier manual entry of this cargo instead (once; the correction keeps that entry's
-        visibility), which is allowed on any status. A new report on delivered or cancelled cargo is
+        visibility and recorded_at, so it stands right after it in the history, Q41), which is allowed
+        on any status. A key without internal:read may correct only customer entries; naming an
+        internal one is 404 tracking.not_found, as for an unknown id. A new report on delivered or cancelled cargo is
         409 tracking.cargo_closed. The answer is the new entry in the caller's view. With an
         Idempotency-Key, a retry with the same key and body replays the first 201 for 24 h instead of
         adding a second entry (Q16).
@@ -611,7 +666,9 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "404":
-          description: The cargo is not visible to the caller (cargo.not_found), or has no entry corrects_id names (tracking.not_found).
+          description: >-
+            The cargo is not visible to the caller (cargo.not_found), or has no entry corrects_id names
+            that the caller may see (tracking.not_found).
           content:
             application/problem+json:
               schema: {$ref: "#/components/schemas/Problem"}
@@ -625,6 +682,7 @@ paths:
           content:
             application/problem+json:
               schema: {$ref: "#/components/schemas/Problem"}
+        "413": {$ref: "#/components/responses/TooLarge"}
         "422":
           description: >-
             An invalid field (validation.failed), a location facility that is unknown, hidden or
@@ -634,6 +692,8 @@ paths:
           content:
             application/problem+json:
               schema: {$ref: "#/components/schemas/ValidationProblem"}
+        "429": {$ref: "#/components/responses/RateLimited"}
+        "503": {$ref: "#/components/responses/Unavailable"}
 components:
   parameters:
     FacilityCode:
@@ -822,6 +882,33 @@ components:
             detail: You are not allowed to do this.
             code: auth.forbidden
             request_id: 0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b
+    TooLarge:
+      description: >-
+        The body is larger than the limit (request.too_large): 1 MiB at nginx, HTTP_MAX_BODY_BYTES at
+        the api.
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    RateLimited:
+      description: >-
+        The API key or the client IP went over its rate limit at nginx (request.rate_limited). Retry
+        after Retry-After.
+      headers:
+        Retry-After: {$ref: "#/components/headers/RetryAfter"}
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Unavailable:
+      description: >-
+        The request ran past its time limit (request.timeout), the replica already runs its limit of
+        requests (server.overloaded) or is shutting down (server.shutting_down), or a well-formed key
+        cannot be checked because the replica has no fresh key list (auth.unavailable). Retry after
+        Retry-After.
+      headers:
+        Retry-After: {$ref: "#/components/headers/RetryAfter"}
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
   schemas:
     Problem:
       type: object
