@@ -315,9 +315,43 @@ No index is removed and none is changed.
    replica sheds with `503` and `Retry-After: 1`, and nginx keeps both replicas in rotation.
 4. **The generic-plan risk of `ListCargoes` did not appear** under load.
 
+## Dashboards
+
+Taken on the dev stack with the obs profile (`POSTGRES_PORT=5452 make docker-run-obs`) during a read run,
+a booking run and a rate-limit burst. Grafana is on `127.0.0.1:3000`, Prometheus on `127.0.0.1:9090`,
+Jaeger on `127.0.0.1:16686`.
+
+**API overview:** requests, request rate and p50/p95/p99 latency per route. The error-rate panel is empty
+because no request ended in a `5xx`.
+
+![API overview](assets/benchmarks/grafana-api-overview.jpg)
+
+**Rejections by reason** (lower part of the same dashboard): the API's own rejections (`server.overloaded`,
+`request.timeout`). The `429`s of nginx do not reach the API, so they are not counted here.
+
+![Rejections](assets/benchmarks/grafana-api-overview-rejections.jpg)
+
+**Events:** outbox lag, oldest unpublished event and consumer lag, all at 0.
+
+![Events](assets/benchmarks/grafana-events.jpg)
+
+**Oldest published event missing from the audit.** The panel read 1.6 hours: a local `make migrate-down`
+had rolled back the migration that creates `cargo_events`, so an event that Kafka had delivered and the
+consumer had committed was no longer in the audit. `worker backfill-audit 1` added it back and the panel
+fell to 0. Left alone, `AuditBehind` would have fired at 24 hours.
+
+![Audit backfill](assets/benchmarks/grafana-events-audit-backfill.jpg)
+
+**Prometheus:** both replicas and the worker scraped; both alerts inactive.
+
+![Prometheus targets](assets/benchmarks/prometheus-targets.jpg)
+![Prometheus alerts](assets/benchmarks/prometheus-alerts.jpg)
+
+**Jaeger:** a trace per request, with its database spans.
+
+![Jaeger traces](assets/benchmarks/jaeger-traces.jpg)
+
 ## Not done
 
 1. **Full scale.** Runs used 10% of the planned volume; the disk had about 25 GB free. Run
    `make bench-seed BENCH_SCALE=1` on a larger disk to confirm the flat buffers at ×10 again.
-2. **Grafana screenshots.** The dashboards (`API overview`, `Events`) are provisioned and their metrics are
-   checked by `deploy/grafana/events_integration_test.go`, but no screenshot was captured.
