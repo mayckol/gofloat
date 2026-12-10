@@ -120,6 +120,7 @@ seed:
 deps-up:
 	docker compose up -d --build postgres migrate seed kafka
 	docker compose wait seed
+	docker compose up -d --wait kafka
 
 docker-run:
 	docker compose up -d --build --wait
