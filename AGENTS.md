@@ -10,7 +10,7 @@ Instructions and engineering guardrails for AI coding agents working in **gofloa
 
 - **Go version:** `1.27.4` (`go.mod`)
 - **Current wave status (see [`docs/roadmap.md`](docs/roadmap.md)):**
-  - **Implemented (Waves 1.1–3.2):** project layout, Zog env config, Zap logging, chi server and middleware, RFC 9457 errors, graceful shutdown, distroless Docker, 2-replica Compose stack behind nginx, smoke tests; PostgreSQL (`pgx/v5`, `sqlc`, `golang-migrate`, `testcontainers-go`); OpenTelemetry/Prometheus/Jaeger/Grafana; DB-backed API keys and roles; Facilities (2.0); Vessels, the position log, the e2e stack and the 80% coverage gate (2.1); Cargoes (2.2); cargo history, status changes and the outbox (2.3); Postgres idempotency keys and the worker's cleanup job (2.4); the outbox relay, Kafka and the audit consumer (2.5); README, Swagger UI at `/docs` (3.1); load, failover and index benchmarks in `docs/benchmarks.md` (3.2).
+  - **Implemented (Waves 1.1–3.3):** project layout, Zog env config, Zap logging, chi server and middleware, RFC 9457 errors, graceful shutdown, distroless Docker, 2-replica Compose stack behind nginx, smoke tests; PostgreSQL (`pgx/v5`, `sqlc`, `golang-migrate`, `testcontainers-go`); OpenTelemetry/Prometheus/Jaeger/Grafana; DB-backed API keys and roles; Facilities (2.0); Vessels, the position log, the e2e stack and the 80% coverage gate (2.1); Cargoes (2.2); cargo history, status changes and the outbox (2.3); Postgres idempotency keys and the worker's cleanup job (2.4); the outbox relay, Kafka and the audit consumer (2.5); README, Swagger UI at `/docs` (3.1); load, failover and index benchmarks in `docs/benchmarks.md` (3.2); the demo web UI `cmd/demo` (3.3, Q45).
 
 > **Source-of-truth note:** Treat the live codebase, [`docs/decisions.md`](docs/decisions.md), and [`docs/requirements.md`](docs/requirements.md) as authoritative. Two early answers were superseded (wrong JSON field types return **422 `validation.failed`**, not 400; nginx uses **static fixed IPs with no `resolve`/`resolver`**, not DNS re-resolution).
 
@@ -53,7 +53,7 @@ Cargo writes confirm the Postgres commit. Kafka carries committed status events 
 
 ### Process Lifecycle & Graceful Shutdown
 
-Both `cmd/api` and `cmd/worker` run through `internal/infra/lifecycle`:
+`cmd/api`, `cmd/worker` and `cmd/demo` run through `internal/infra/lifecycle`:
 - `errgroup` + `signal.NotifyContext` for `SIGINT`/`SIGTERM` (registered *before* logging `"starting"`).
 - On shutdown signal:
   1. `MarkNotReady()` (`/readyz` immediately answers `503 server.shutting_down`; `/livez` stays `200`).
@@ -70,6 +70,8 @@ Both `cmd/api` and `cmd/worker` run through `internal/infra/lifecycle`:
 cmd/
   api/                      # API binary entrypoint (+ `healthcheck`, `migrate`, `client` and `key` subcommands)
   worker/                   # Worker binary entrypoint: outbox relay, audit consumer, cleanup job (+ `backfill-audit`)
+  demo/                     # Demo web UI (Q45): htmx pages behind nginx at /demo/; calls /api/v1 through nginx with
+                            #   the role's demo key (keys stay server-side); templates/ and static/ are embedded
   startup_integration_test.go
 configs/                    # Zog-validated env configuration (`configs.Load`)
 internal/
@@ -114,7 +116,8 @@ All standard commands are defined in [`Makefile`](Makefile) and verified in [`.g
 
 | Task | Command | Notes |
 |---|---|---|
-| Build binaries | `make build` | Builds `bin/api` and `bin/worker` (`go build -o bin/ ./cmd/api ./cmd/worker`). |
+| Build binaries | `make build` | Builds `bin/api`, `bin/worker` and `bin/demo` (`go build -o bin/ ./cmd/api ./cmd/worker ./cmd/demo`). |
+| Run the demo UI locally | `make run-demo` | Loads `.env` and runs `go run ./cmd/demo` on `:8081`, calling the API at `DEMO_API_URL`. |
 | Run API locally | `make run` | Loads `.env` safely (plain `KEY=value`, caller env wins) and runs `go run ./cmd/api`. |
 | Format code | `make fmt` | Runs `golangci-lint fmt ./...` (`gofmt` + `goimports` with local prefix `github.com/mayckol/gofloat`). |
 | Lint code | `make lint` | Runs pinned `golangci-lint@v2.15.0` with `integration` and `e2e` build tags. |
@@ -180,8 +183,8 @@ All standard commands are defined in [`Makefile`](Makefile) and verified in [`.g
 - `configs.Load(getenv)` parses and validates all env vars through one Zog schema via a custom `envProvider`.
 - Values are used **as-is** (no trimming, no case folding); unset or empty string takes the default.
 - Validation error messages state **allowed values only** and **never echo the rejected value**.
-- Every variable read by `configs.Load` **must** be documented in `.env.example` with `# Allowed values:` and `# Default:` comment lines right above `NAME=...` (enforced by `configs/config_test.go`).
-- Binaries (`cmd/api`, `cmd/worker`) read only process environment variables, never `.env` files.
+- Every variable read by `configs.Load` or `configs.LoadDemo` (the demo UI's own schema) **must** be documented in `.env.example` with `# Allowed values:` and `# Default:` comment lines right above `NAME=...` (enforced by `configs/config_test.go`).
+- Binaries (`cmd/api`, `cmd/worker`, `cmd/demo`) read only process environment variables, never `.env` files.
 
 ### Logging (`internal/infra/logger/`)
 - Structured JSON via `zap` to `stdout` (`ts` in UTC `RFC3339Nano`, lowercase `level`, `msg`). Startup/fatal failures write one JSON line to `stderr` via `logger.NewStderr()` and exit with code `1`.
@@ -235,7 +238,7 @@ All standard commands are defined in [`Makefile`](Makefile) and verified in [`.g
 1. **NEVER** echo rejected client input values or invalid environment variable values in validation/config error messages.
 2. **NEVER** leak internal error text, stack traces, SQL errors, or upstream IPs/ports into HTTP responses. `500` responses must always use the generic detail; nginx error pages may interpolate `$req_id` and no other variable.
 3. **NEVER** log API key secrets or put them in URLs, rate-limit keys, or metrics. Only `key_id`, `client`, and `role` may appear in logs.
-4. **NEVER** expose `/metrics` through nginx (`deny all`) or publish host ports on `api-1`/`api-2` in `docker-compose.yml`.
+4. **NEVER** expose `/metrics` through nginx (`deny all`) or publish host ports on `api-1`/`api-2`/`demo` in `docker-compose.yml`.
 5. **NEVER** read `.env` files from Go application code (`cmd/api`, `cmd/worker`) and never commit `.env` or real secrets.
 6. **NEVER** run containers as root or switch away from distroless without explicit approval; keep `HEALTHCHECK` in exec form (`["CMD", "/api", "healthcheck"]`).
 
@@ -244,7 +247,7 @@ All standard commands are defined in [`Makefile`](Makefile) and verified in [`.g
 8. **NEVER** reorder middleware lightly: `Recover` must stay outermost; `/livez` and `/readyz` must stay outside `Timeout`, `BodyLimit`, `LoadShed`, and authentication.
 9. **NEVER** set `http.Server.ReadTimeout` or `WriteTimeout` in `internal/infra/webserver/server.go` (slow bodies are bounded by per-request read deadlines in `Timeout`; `WriteTimeout` would cut valid slow responses).
 10. **NEVER** write a `http.ResponseWriter` wrapper without `Unwrap() http.ResponseWriter`.
-11. **NEVER** add `resolve`, `resolver`, `http_5xx`, or `non_idempotent` to `deploy/nginx/default.conf`. Keep static upstream IPs (`10.77.13.11`, `10.77.13.12`) synchronized with `docker-compose.yml`.
+11. **NEVER** add `resolve`, `resolver`, `http_5xx`, or `non_idempotent` to `deploy/nginx/default.conf`. Keep static upstream IPs (`10.77.13.11`, `10.77.13.12`, demo `10.77.13.13`) synchronized with `docker-compose.yml`.
 12. **NEVER** let `lifecycle.DefaultDeadlines` (`Drain + Grace + Closers`) exceed Compose `stop_grace_period` (`20s`), and keep `safeRequestID` regex (`^[A-Za-z0-9._-]{1,64}$`) identical in both `middleware/requestid.go` and `deploy/nginx/default.conf`.
 13. **NEVER** change `httpx.WriteProblem` payload keys/status headers without updating `deploy/nginx/default.conf` (and vice versa); `deploy/nginx/errorpages_test.go` enforces parity.
 

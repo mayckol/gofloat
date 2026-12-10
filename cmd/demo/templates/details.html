@@ -1,0 +1,177 @@
+{{define "flash"}}{{if .Flash}}<p class="flash" role="status">{{.Flash}}</p>{{end}}{{end}}
+
+{{/* location: a facility select and coordinates the map can fill in. Takes dict "prefix" "facilities" "legend". */}}
+{{define "location"}}
+<fieldset class="location" data-pick>
+  <legend>{{.legend}}</legend>
+  <select name="{{.prefix}}_facility_code" aria-label="Facility">
+    <option value="">No facility</option>
+    {{range .facilities}}<option value="{{.Code}}"{{if eq .Code $.selected}} selected{{end}}>{{.Code}} · {{.Name}}</option>{{end}}
+  </select>
+  <div class="pair">
+    <input name="{{.prefix}}_latitude" data-pick-lat placeholder="latitude" inputmode="decimal" aria-label="Latitude">
+    <input name="{{.prefix}}_longitude" data-pick-lng placeholder="longitude" inputmode="decimal" aria-label="Longitude">
+  </div>
+  <small class="muted">Pick a facility, or click the map for coordinates, or both.</small>
+</fieldset>
+{{end}}
+
+{{define "vessel"}}
+<div class="detail" hx-get="/demo/vessels/{{.Vessel.ID}}" hx-trigger="role-changed from:body" hx-target="#detail">
+  {{template "flash" .}}
+  <p class="kicker">Vessel</p>
+  <h3>{{.Vessel.Name}}{{if .Vessel.DeletedAt}} <span class="badge cancelled">deleted</span>{{end}}</h3>
+  <dl class="facts">
+    <dt>Capacity</dt><dd>{{.Vessel.Capacity | num}} t</dd>
+    <dt>Location</dt><dd>{{with .Vessel.Location}}{{if .Latitude}}{{printf "%.6f" (deref .Latitude)}}, {{printf "%.6f" (deref .Longitude)}}{{if .FacilityCode}} · at {{text .FacilityCode}}{{end}}{{else if .FacilityCode}}at {{text .FacilityCode}} <small class="muted">(no coordinates for this role)</small>{{else}}at sea, position hidden for this role (Q34){{end}}{{else}}none reported{{end}}</dd>
+    <dt>Version</dt><dd>{{.Vessel.Version}}</dd>
+  </dl>
+  <div class="sea" hx-get="/demo/vessels/{{.Vessel.ID}}/sea" hx-trigger="load" hx-target="this"><p class="muted">Reading sea conditions…</p></div>
+
+  {{if not .Vessel.DeletedAt}}
+  {{if .Can "vessels:location"}}
+  <form class="action" hx-post="/demo/vessels/{{.Vessel.ID}}/location" hx-target="find .problem">
+    <h4>Report location <small>PUT /vessels/{id}/location</small></h4>
+    <input type="hidden" name="version" value="{{.Vessel.Version}}">
+    {{template "location" (dict "prefix" "location" "facilities" .Facilities "legend" "New location" "selected" "")}}
+    <button class="btn">Report location</button>
+    <div class="problem"></div>
+  </form>
+  {{end}}
+  {{if .Can "vessels:write"}}
+  <form class="action" hx-post="/demo/vessels/{{.Vessel.ID}}/edit" hx-target="find .problem">
+    <h4>Edit <small>PATCH /vessels/{id}, If-Match "{{.Vessel.Version}}"</small></h4>
+    <input type="hidden" name="version" value="{{.Vessel.Version}}">
+    <label>Name <input name="name" value="{{.Vessel.Name}}"></label>
+    <label>Capacity (t) <input name="capacity_tonnes" value="{{.Vessel.Capacity | num}}" inputmode="decimal"></label>
+    <button class="btn">Save</button>
+    <div class="problem"></div>
+  </form>
+  {{end}}
+  {{if .Can "vessels:delete"}}
+  <form class="action danger" hx-post="/demo/vessels/{{.Vessel.ID}}/delete" hx-target="find .problem" hx-confirm="Delete {{.Vessel.Name}}? It stays readable with its history.">
+    <input type="hidden" name="version" value="{{.Vessel.Version}}">
+    <button class="btn ghost">Delete vessel</button> <small class="muted">Refused while it carries pending or in-transit cargo.</small>
+    <div class="problem"></div>
+  </form>
+  {{end}}
+  {{end}}
+</div>
+{{end}}
+
+{{define "sea"}}
+{{if .State}}<div class="sea-box">
+  <span class="wave" style="--dir: {{deref .State.WaveDirection}}deg" aria-hidden="true">➤</span>
+  <div><strong>{{printf "%.1f" (deref .State.WaveHeight)}} m waves</strong>{{if .State.WaveDirection}} from {{printf "%.0f" (deref .State.WaveDirection)}}°{{end}}
+  <small class="muted">at {{.Place}}, {{.State.Time}} UTC · Open-Meteo</small></div>
+</div>
+{{else if .Place}}<p class="muted">Sea conditions are unavailable right now.</p>
+{{else}}<p class="muted">No sea conditions: this role does not see where the vessel is.</p>{{end}}
+{{end}}
+
+{{define "facility"}}
+<div class="detail" hx-get="/demo/facilities/{{.Facility.Code}}" hx-trigger="role-changed from:body" hx-target="#detail">
+  {{template "flash" .}}
+  <p class="kicker">Facility · {{.Facility.Kind}}{{if .Facility.Owner}} · private{{else}} · public{{end}}</p>
+  <h3>{{.Facility.Code}} <small>{{.Facility.Name}}</small> {{if not .Facility.Active}}<span class="badge cancelled">inactive</span>{{end}}</h3>
+  <dl class="facts">
+    <dt>Coordinates</dt><dd>{{printf "%.4f" .Facility.Latitude}}, {{printf "%.4f" .Facility.Longitude}}</dd>
+    <dt>Version</dt><dd>{{.Facility.Version}}</dd>
+  </dl>
+  {{if .Can "facilities:write"}}
+  <form class="action" hx-post="/demo/facilities/{{.Facility.Code}}/{{if .Facility.Active}}deactivate{{else}}reactivate{{end}}" hx-target="find .problem">
+    <input type="hidden" name="version" value="{{.Facility.Version}}">
+    <button class="btn{{if .Facility.Active}} ghost{{end}}">{{if .Facility.Active}}Deactivate{{else}}Reactivate{{end}}</button>
+    <small class="muted">A deactivated facility is refused in new locations and stays in history.</small>
+    <div class="problem"></div>
+  </form>
+  {{end}}
+</div>
+{{end}}
+
+{{define "cargo"}}
+<div class="detail" hx-get="/demo/cargoes/{{.Cargo.ID}}" hx-trigger="role-changed from:body" hx-target="#detail">
+  {{template "flash" .}}
+  <p class="kicker">Cargo</p>
+  <h3>{{.Cargo.Description}} <span class="badge {{.Cargo.Status}}">{{.Cargo.Status}}</span></h3>
+  <dl class="facts">
+    <dt>Route</dt><dd>{{or (text .Cargo.Origin.FacilityCode) "door"}} → {{or (text .Cargo.Destination.FacilityCode) "door"}}</dd>
+    <dt>Vessel</dt><dd><button class="link" hx-get="/demo/vessels/{{.Cargo.VesselID}}" hx-target="#detail">{{.VesselName}}</button></dd>
+    <dt>Weight</dt><dd>{{.Cargo.Weight | num}} t</dd>
+    <dt>Version</dt><dd>{{.Cargo.Version}}</dd>
+  </dl>
+  <div id="route-data" hidden data-route="{{json .Route}}"></div>
+
+  <div class="actions-row">
+    {{if and .NextStatus (.Can "cargoes:status")}}
+    <form class="action inline" hx-post="/demo/cargoes/{{.Cargo.ID}}/status" hx-target="find .problem">
+      <input type="hidden" name="version" value="{{.Cargo.Version}}">
+      <input type="hidden" name="status" value="{{.NextStatus}}">
+      <button class="btn">Move to {{.NextStatus}}</button>
+      <div class="problem"></div>
+    </form>
+    {{end}}
+    {{if and (eq .Cargo.Status "pending") (.Can "cargoes:write")}}
+    <form class="action inline" hx-post="/demo/cargoes/{{.Cargo.ID}}/cancel" hx-target="find .problem" hx-confirm="Cancel this booking?">
+      <input type="hidden" name="version" value="{{.Cargo.Version}}">
+      <button class="btn ghost">Cancel booking</button>
+      <div class="problem"></div>
+    </form>
+    {{end}}
+  </div>
+
+  <h4 class="timeline-title">History <small>{{if .Can "internal:read"}}internal view: positions, coordinates, every entry{{else}}customer view: milestones only (Q34){{end}}</small></h4>
+  <ol class="timeline">
+    {{range .History}}
+    <li class="t-{{.Source}}{{if .CorrectedBy}} corrected{{end}}">
+      <span class="t-dot" aria-hidden="true"></span>
+      <div>
+        <strong>{{.Source}}</strong>{{if .Status}} <span class="badge {{.Status}}">{{.Status}}</span>{{end}}{{if eq .Visibility "internal"}} <span class="badge internal">internal</span>{{end}}{{if .CorrectedBy}} <span class="badge cancelled">corrected</span>{{end}}
+        <small class="muted">{{time .RecordedAt}}</small>
+        <div class="t-where">{{with .Location}}{{if .FacilityCode}}{{text .FacilityCode}}{{end}}{{if .Latitude}} {{printf "%.4f" (deref .Latitude)}}, {{printf "%.4f" (deref .Longitude)}}{{end}}{{if and (not .FacilityCode) (not .Latitude)}}at sea{{end}}{{end}}</div>
+        {{with .Note}}<p class="t-note">{{.}}</p>{{end}}
+        {{if and (eq .Source "manual") (not .CorrectedBy) ($.Can "tracking:write")}}
+        <details class="correct">
+          <summary>Correct this entry</summary>
+          <form class="action" hx-post="/demo/cargoes/{{$.Cargo.ID}}/tracking" hx-target="find .problem">
+            <input type="hidden" name="corrects_id" value="{{.ID}}">
+            <input type="hidden" name="idempotency_key" value="{{$.IdempotencyKey}}-{{.ID}}">
+            <label>Why it was wrong <input name="note" required></label>
+            {{template "location" (dict "prefix" "location" "facilities" $.Facilities "legend" "Corrected location" "selected" "")}}
+            <button class="btn small">Send correction</button>
+            <div class="problem"></div>
+          </form>
+        </details>
+        {{end}}
+      </div>
+    </li>
+    {{else}}<li class="muted">No history.</li>{{end}}
+  </ol>
+
+  {{if .Can "tracking:write"}}
+  <form class="action" hx-post="/demo/cargoes/{{.Cargo.ID}}/tracking" hx-target="find .problem">
+    <h4>Add a tracking entry <small>POST /cargoes/{id}/tracking, Idempotency-Key</small></h4>
+    <input type="hidden" name="idempotency_key" value="{{.IdempotencyKey}}">
+    <label>Note <input name="note" placeholder="Customs cleared at the terminal"></label>
+    {{if .Can "internal:read"}}<label>Visibility <select name="visibility"><option value="internal">internal</option><option value="customer">customer</option></select></label>{{end}}
+    {{template "location" (dict "prefix" "location" "facilities" .Facilities "legend" "Where" "selected" "")}}
+    <button class="btn">Add entry</button>
+    <div class="problem"></div>
+  </form>
+  {{end}}
+
+  {{if and (.Can "cargoes:write") (or (eq .Cargo.Status "pending") (eq .Cargo.Status "in_transit"))}}
+  <form class="action" hx-post="/demo/cargoes/{{.Cargo.ID}}/edit" hx-target="find .problem">
+    <h4>Edit <small>PATCH /cargoes/{id}, If-Match "{{.Cargo.Version}}"</small></h4>
+    <input type="hidden" name="version" value="{{.Cargo.Version}}">
+    <label>Description <input name="description" value="{{.Cargo.Description}}"></label>
+    {{if eq .Cargo.Status "pending"}}
+    <label>Weight (t) <input name="weight_tonnes" value="{{.Cargo.Weight | num}}" inputmode="decimal"></label>
+    <label>Vessel <select name="vessel_id">{{range .Vessels}}<option value="{{.ID}}"{{if eq .ID $.Cargo.VesselID}} selected{{end}}>{{.Name}}</option>{{end}}</select></label>
+    {{else}}<small class="muted">In transit: only the description may change.</small>{{end}}
+    <button class="btn">Save</button>
+    <div class="problem"></div>
+  </form>
+  {{end}}
+</div>
+{{end}}

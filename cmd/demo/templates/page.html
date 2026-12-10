@@ -1,0 +1,67 @@
+{{define "page"}}<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>gofloat demo</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+        integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous">
+  <link rel="stylesheet" href="/demo/static/demo.css">
+  <script src="https://unpkg.com/htmx.org@2.0.11/dist/htmx.min.js"
+          integrity="sha384-2OatzQy1H+Zd/IIrjr1TcuDGqLXeHhbooAyJY1KdQMKnr4LZ22k31GBLdYKHmVjg" crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+          integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous"></script>
+  <script src="/demo/static/demo.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="logo">go<b>float</b></span><span class="tag">maritime logistics API demo</span></div>
+    <form class="role-switch" hx-post="/demo/role" hx-trigger="change" hx-target="#role-info">
+      <label for="role">Calling the API as</label>
+      <select id="role" name="role">
+        {{range .Roles}}<option value="{{.Role}}"{{if eq .Role $.Role}} selected{{end}}>{{.Label}}</option>{{end}}
+      </select>
+    </form>
+    <p id="role-info" class="role-info">{{template "role-info" .Current}}</p>
+  </header>
+
+  <main class="layout">
+    <section class="map-wrap" aria-label="Map of vessels and facilities">
+      <div id="map"></div>
+      <p class="map-hint" id="map-hint" hidden>Click the map to fill in the coordinates of the open form.</p>
+      <div class="legend">
+        <span><i class="dot port"></i>public port</span>
+        <span><i class="dot private"></i>private site</span>
+        <span><i class="dot ship"></i>vessel</span>
+        <span><i class="dash"></i>cargo route</span>
+      </div>
+    </section>
+
+    <aside class="panel">
+      <section class="card" id="detail-card">
+        <div id="detail"><p class="muted">Open a vessel, a cargo or a facility to see its details and what this role may do with it.</p></div>
+      </section>
+      <section class="card">
+        <h2>Vessels</h2>
+        <div id="vessels" hx-get="/demo/vessels" hx-trigger="load, every 5s, role-changed from:body, data-changed from:body"><p class="muted">Loading…</p></div>
+      </section>
+      <section class="card">
+        <h2>Cargoes</h2>
+        <div id="cargoes" hx-get="/demo/cargoes" hx-trigger="load, role-changed from:body, data-changed from:body"><p class="muted">Loading…</p></div>
+      </section>
+      <details class="card">
+        <summary><h2>Facilities</h2></summary>
+        <div id="facilities" hx-get="/demo/facilities" hx-trigger="load, role-changed from:body, data-changed from:body"><p class="muted">Loading…</p></div>
+      </details>
+    </aside>
+  </main>
+  <footer class="foot">Map data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors. Sea conditions: <a href="https://open-meteo.com/">Open-Meteo</a> Marine API (CC BY 4.0).</footer>
+</body>
+</html>{{end}}
+
+{{define "role-info"}}<strong>{{.Label}}</strong> {{.Explain}}{{end}}
+
+{{define "problem"}}<div class="problem-box" role="alert">
+  <strong>{{if .Status}}{{.Status}} {{end}}{{.Title}}</strong>{{if .Code}} <code>{{.Code}}</code>{{end}}
+  {{if .Errors}}<ul>{{range .Errors}}<li><code>{{.Field}}</code> {{.Message}}</li>{{end}}</ul>{{end}}
+</div>{{end}}

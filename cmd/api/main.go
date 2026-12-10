@@ -125,7 +125,7 @@ func runAPI() {
 
 func runHealthcheck() {
 	cfg := loadConfig()
-	if err := healthcheck(context.Background(), "http://127.0.0.1:"+strconv.Itoa(cfg.HTTPPort)); err != nil {
+	if err := webserver.Healthcheck(context.Background(), "http://127.0.0.1:"+strconv.Itoa(cfg.HTTPPort)); err != nil {
 		fail("healthcheck failed", err)
 	}
 }

@@ -3,7 +3,7 @@
 Logistics API for a company that ships cargo on vessels: cargoes, vessels and the movement history of each cargo.
 Built in Go, on PostgreSQL and Kafka, run with Docker.
 
-Status: **Waves 0.1 to 3.2 implemented**; the Phase 0 items the owner dropped are marked (Q39). Each wave ended with a review gate: the owner reviewed and validated it before the next wave started.
+Status: **Waves 0.1 to 3.3 implemented**; the Phase 0 items the owner dropped are marked (Q39). Each wave ended with a review gate: the owner reviewed and validated it before the next wave started.
 
 ---
 
@@ -264,6 +264,13 @@ Each wave includes: migration (with `down`), sqlc queries, repository (integrati
 - [x] Index benchmark analysis as described in [`entities.md` → "Benchmark analysis"](entities.md#benchmark-analysis-after-implementation): `make bench-seed`, `EXPLAIN (ANALYZE, BUFFERS)` for every planned query, k6 with `pg_stat_statements`, unused indexes from `pg_stat_user_indexes`, write cost per optional index; results and keep/remove decisions in `docs/benchmarks.md`
 
 **Done when:** the k6 report and Grafana screenshots are attached to the pull request; `docs/benchmarks.md` records a measured keep/remove decision for every index in the plan.
+
+### Wave 3.3: Demo web UI
+- [x] `cmd/demo` (Q45): one htmx page behind nginx at `/demo/`, a Leaflet map of facilities and vessels (ships bob, turn to their heading and glide to a new position with a wake; a cargo's voyage replays once), the vessel and cargo lists, a cargo's history as a timeline, sea conditions from the Open-Meteo Marine API
+- [x] A role switcher (viewer, operator, tracker, fleet admin, admin): the demo calls the API with that role's demo key, kept server-side; the actions each role may take, with `If-Match` and `Idempotency-Key`, and the API's problems shown next to the form
+- [x] Compose service with a fixed address and no host port, nginx `location /demo/`, smoke TC-25, screenshots in the README
+
+**Done when:** `make docker-run` serves `http://localhost:8080/demo/`; a customer role's page holds no vessel coordinates and no page holds a key.
 
 ---
 

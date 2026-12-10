@@ -1,0 +1,65 @@
+{{define "new-cargo"}}
+<div class="detail" hx-get="/demo/new/cargo" hx-trigger="role-changed from:body" hx-target="#detail">
+  <p class="kicker">New</p>
+  <h3>Book a cargo</h3>
+  {{if .Can "cargoes:write"}}
+  <form class="action" hx-post="/demo/cargoes" hx-target="find .problem">
+    <p class="muted"><code>POST /cargoes</code> with an Idempotency-Key: sending this form twice books once.</p>
+    <input type="hidden" name="idempotency_key" value="{{.IdempotencyKey}}">
+    <label>Description <input name="description" placeholder="40 pallets of coffee"></label>
+    <label>Weight (t) <input name="weight_tonnes" inputmode="decimal" placeholder="120.5"></label>
+    <label>Vessel <select name="vessel_id">{{range .Vessels}}<option value="{{.ID}}">{{.Name}} · {{.Capacity | num}} t</option>{{end}}</select></label>
+    <div class="pair">
+      <label>From <select name="origin_facility_code"><option value="">Choose…</option>{{range .Facilities}}<option value="{{.Code}}">{{.Code}} · {{.Name}}</option>{{end}}</select></label>
+      <label>To <select name="destination_facility_code"><option value="">Choose…</option>{{range .Facilities}}<option value="{{.Code}}">{{.Code}} · {{.Name}}</option>{{end}}</select></label>
+    </div>
+    <button class="btn">Book</button>
+    <div class="problem"></div>
+  </form>
+  {{else}}<p class="muted">This role cannot book cargo (no <code>cargoes:write</code>).</p>{{end}}
+</div>
+{{end}}
+
+{{define "new-vessel"}}
+<div class="detail" hx-get="/demo/new/vessel" hx-trigger="role-changed from:body" hx-target="#detail">
+  <p class="kicker">New</p>
+  <h3>Register a vessel</h3>
+  {{if .Can "vessels:write"}}
+  <form class="action" hx-post="/demo/vessels" hx-target="find .problem">
+    <p class="muted"><code>POST /vessels</code>. The location is optional.</p>
+    <label>Name <input name="name" placeholder="Demo Delphinus"></label>
+    <label>Capacity (t) <input name="capacity_tonnes" inputmode="decimal" placeholder="5000"></label>
+    {{template "location" (dict "prefix" "location" "facilities" .Facilities "legend" "First location (optional)" "selected" "")}}
+    <button class="btn">Register</button>
+    <div class="problem"></div>
+  </form>
+  {{else}}<p class="muted">This role cannot register vessels (no <code>vessels:write</code>).</p>{{end}}
+</div>
+{{end}}
+
+{{define "new-facility"}}
+<div class="detail" hx-get="/demo/new/facility" hx-trigger="role-changed from:body" hx-target="#detail">
+  <p class="kicker">New</p>
+  <h3>Add a facility</h3>
+  {{if .Can "facilities:write"}}
+  <form class="action" hx-post="/demo/facilities" hx-target="find .problem">
+    <p class="muted"><code>POST /facilities</code>: a public facility. Click the map for its coordinates.</p>
+    <div class="pair">
+      <label>Code <input name="code" placeholder="DEMO-HUB2"></label>
+      <label>UN/LOCODE <input name="unlocode" placeholder="optional"></label>
+    </div>
+    <label>Name <input name="name" placeholder="Demo Hub 2"></label>
+    <label>Kind <select name="kind"><option>seaport</option><option>terminal</option><option>warehouse</option><option>depot</option><option>airport</option></select></label>
+    <fieldset class="location" data-pick>
+      <legend>Coordinates</legend>
+      <div class="pair">
+        <input name="latitude" data-pick-lat placeholder="latitude" inputmode="decimal" aria-label="Latitude">
+        <input name="longitude" data-pick-lng placeholder="longitude" inputmode="decimal" aria-label="Longitude">
+      </div>
+    </fieldset>
+    <button class="btn">Add facility</button>
+    <div class="problem"></div>
+  </form>
+  {{else}}<p class="muted">This role cannot add facilities (no <code>facilities:write</code>).</p>{{end}}
+</div>
+{{end}}

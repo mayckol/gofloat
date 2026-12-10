@@ -76,6 +76,8 @@ type rawConfig struct {
 
 var logLevels = []string{"debug", "info", "warn", "error"}
 
+var joinedLogLevels = strings.Join(logLevels, " ")
+
 // wholeRange is the range of a whole-number variable, both ends included. The schema checks a
 // value against it and Load converts the value with it, so each range is written once.
 type wholeRange struct{ lo, hi int64 }
@@ -100,7 +102,7 @@ var otlpEndpointSchemes = []string{"http", "https"}
 // never the rejected value. Zog's int and duration schemas give an issue with an
 // empty message, so the numbers and the duration are checked as strings.
 var schema = z.Struct(z.Shape{
-	"LogLevel":           z.String().OneOf(logLevels, z.Message("must be one of "+strings.Join(logLevels, " "))).Default("info"),
+	"LogLevel":           z.String().OneOf(logLevels, z.Message("must be one of "+joinedLogLevels)).Default("info"),
 	"HTTPPort":           wholeNumberSchema("8080", portRange, "must be a whole number from 1 to 65535"),
 	"HTTPRequestTimeout": z.String().Default("10s").TestFunc(isPositiveDuration, z.Message("must be a positive duration with a unit, like 10s or 500ms")),
 	"HTTPMaxBodyBytes":   wholeNumberSchema("1048576", maxBodyRange, "must be a whole number of at least 1"),

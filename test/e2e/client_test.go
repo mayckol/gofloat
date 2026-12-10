@@ -37,8 +37,8 @@ const (
 	fleetAdminKey = "DEMO_FLEET_ADMIN_API_KEY"
 )
 
-// demoKeyLine matches a commented demo key line of .env.example: # DEMO_<ROLE>_API_KEY=<key>.
-var demoKeyLine = regexp.MustCompile(`(?m)^# (DEMO_[A-Z_]+_API_KEY)=(\S+)$`)
+// demoKeyLine matches a demo key line of .env.example: DEMO_<ROLE>_API_KEY=<key>.
+var demoKeyLine = regexp.MustCompile(`(?m)^(DEMO_[A-Z_]+_API_KEY)=(\S+)$`)
 
 var demoKeys = sync.OnceValues(func() (map[string]string, error) {
 	src, err := os.ReadFile("../../.env.example")

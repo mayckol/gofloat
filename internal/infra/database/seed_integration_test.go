@@ -352,8 +352,8 @@ func TestDemoSeedBooksCargoInEveryStatusWithItsHistoryAndEventsOnce(t *testing.T
 	})
 }
 
-// envExampleKeyLine matches a commented demo key line of .env.example: # DEMO_<ROLE>_API_KEY=<key>.
-var envExampleKeyLine = regexp.MustCompile(`(?m)^# (DEMO_[A-Z_]+_API_KEY)=(\S+)$`)
+// envExampleKeyLine matches a demo key line of .env.example: DEMO_<ROLE>_API_KEY=<key>.
+var envExampleKeyLine = regexp.MustCompile(`(?m)^(DEMO_[A-Z_]+_API_KEY)=(\S+)$`)
 
 func TestEveryDemoKeyInEnvExampleAuthenticatesAsItsClientAndRole(t *testing.T) {
 	pool, _ := testdb.New(t)

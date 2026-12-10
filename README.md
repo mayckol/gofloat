@@ -9,13 +9,14 @@ nginx sits in front of two stateless API replicas.
 
 | Read next | For |
 |---|---|
-| [`docs/decisions.md`](docs/decisions.md) | Every design decision (Q1–Q44) and the assumptions behind them |
+| [`docs/decisions.md`](docs/decisions.md) | Every design decision (Q1–Q45) and the assumptions behind them |
 | [`docs/requirements.md`](docs/requirements.md) | Functional (FR) and non-functional (NFR) requirements |
 | [`docs/entities.md`](docs/entities.md) | Every table, column and rule |
 | [`docs/use-cases.md`](docs/use-cases.md), [`docs/roles.md`](docs/roles.md) | Flows and who may do what |
 | [`docs/roadmap.md`](docs/roadmap.md) | How it was built, wave by wave |
 | [`docs/benchmarks.md`](docs/benchmarks.md) | Load, failover, overload and index measurements, with a decision per index |
 | `http://localhost:8080/docs` | Swagger UI on the OpenAPI 3.1 contract ([`api/openapi.yaml`](api/openapi.yaml)) |
+| `http://localhost:8080/demo/` | The demo web UI: a map of vessels and facilities, cargo histories and every role's actions |
 
 ## Contents
 
@@ -57,7 +58,7 @@ and `curl`. Free ports on `127.0.0.1`: `8080` (the API), `5432` (Postgres) and `
    ```
 
    It returns once every service is healthy: Postgres (migrated and seeded with demo data), Kafka, two API
-   replicas, the worker, and nginx on port `8080`.
+   replicas, the worker, nginx on port `8080` and the demo web UI behind it.
 
 4. Check it answers:
 
@@ -67,7 +68,7 @@ and `curl`. Free ports on `127.0.0.1`: `8080` (the API), `5432` (Postgres) and `
 
    Open <http://localhost:8080/docs> in a browser for the interactive API documentation (Swagger UI).
 
-5. Call the API with a demo key. The seed creates one key per role; they are the commented
+5. Call the API with a demo key. The seed creates one key per role; they are the
    `DEMO_*_API_KEY` lines of [`.env.example`](.env.example). For example, as the fleet admin:
 
    ```sh
@@ -100,11 +101,38 @@ and `curl`. Free ports on `127.0.0.1`: `8080` (the API), `5432` (Postgres) and `
    curl -s localhost:8080/api/v1/cargoes/019af0d0-0000-7000-8000-000000000302/tracking -H "X-API-Key: $TRACKER"
    ```
 
-6. Optional: traces, metrics and dashboards. `make docker-run-obs` starts the same stack plus Grafana
+6. Open the demo web UI at <http://localhost:8080/demo/> (<http://localhost:8080/> leads there too).
+   Pick a role in the header: the page calls the API as that role, through nginx, with the role's demo key;
+   the key stays on the demo server and never reaches the browser. Open a cargo to see its history as a
+   timeline and its route on the map (an in-transit or delivered cargo replays its voyage once). Then report
+   a new location for `Demo Cygnus` (in the page, or `PUT /api/v1/vessels/{id}/location` in Swagger UI with
+   the tracker key) and watch the ship glide there on the next 5 s refresh, leaving a wake. Opening a vessel
+   also shows the sea conditions at its position, from the free Open-Meteo Marine API.
+
+   ![The demo UI as the tracker: the in-transit cargo's track, its history and the vessels at their coordinates](docs/assets/demo-internal-view.jpeg)
+
+   The same cargo as the operator (a customer system, Q34): `Demo Cygnus` is at sea, so it is not on the
+   map, and the history lists milestones instead of positions.
+
+   ![The demo UI as the operator: no vessel at sea on the map and a history of milestones](docs/assets/demo-customer-view.jpeg)
+
+   | Role | What it can do in the demo UI |
+   |---|---|
+   | Viewer | Read: vessels without coordinates, public ports; no cargo (it cannot book). Any action it sends gets the API's `403`, shown in the page |
+   | Operator | Book a cargo (with an `Idempotency-Key`), edit and cancel its own cargo, move it `pending` → `in_transit` → `delivered`, add tracking entries and correct its own manual ones; sees vessels only at facilities it may see |
+   | Tracker | Every cargo and every coordinate; report vessel locations (pick a facility or click the map), move cargo status, add internal or customer tracking entries and correct manual ones |
+   | Fleet admin | Every cargo and coordinate; register, rename, re-size, move and soft-delete vessels; add facilities (click the map for coordinates), deactivate and reactivate them |
+   | Admin | All of the above |
+
+   Every write sends the version the page last read as `If-Match`, so a form left open while another client
+   changed the resource shows the API's `412` next to it; a closed cargo shows `409`, a bad field `422` with
+   its field errors. The demo checks nothing itself: what you see is the API's answer.
+
+7. Optional: traces, metrics and dashboards. `make docker-run-obs` starts the same stack plus Grafana
    (<http://localhost:3000>, dashboards "API overview" and "Events"), Prometheus (<http://localhost:9090>)
    and Jaeger (<http://localhost:16686>).
 
-7. Stop it:
+8. Stop it:
 
    ```sh
    make docker-down               # stops everything, keeps the data
@@ -127,7 +155,7 @@ make docker-down         # http://localhost:8080/docs while it runs
 
 `make docker-run` starts Postgres, runs the migrations and the demo seed (automatically, every time;
 the seed is safe to run again), then Kafka, two API replicas, the worker and nginx on port `8080`.
-The demo API keys are the commented `DEMO_*_API_KEY` lines of [`.env.example`](.env.example), one per role.
+The demo API keys are the `DEMO_*_API_KEY` lines of [`.env.example`](.env.example), one per role.
 
 | Need | Command |
 |---|---|
@@ -144,6 +172,7 @@ cp .env.example .env     # plain NAME=value lines; a variable already set in you
 make deps-up             # Postgres (migrated and seeded) and Kafka in containers
 make run                 # the API on :8080, metrics on :9464
 make run-worker          # in a second terminal: relay, audit consumer, cleanup; metrics on :9465
+make run-demo            # optional, a third terminal: the demo web UI on http://localhost:8081/demo/
 ```
 
 The binaries read only process environment variables; `make run` and `make run-worker` load `.env` for you.
@@ -173,6 +202,9 @@ allowed values (never the rejected value). Empty or unset means the default. Ful
 | `KAFKA_BROKERS` | `127.0.0.1:9092` | comma-separated `host:port` |
 | `KAFKA_TOPIC_PARTITIONS` | `6` | 1–10000 |
 | `OUTBOX_RETENTION` | `168h` | a positive duration |
+| `DEMO_HTTP_PORT` | `8081` (`8080` in compose) | 1–65535; the demo web UI only |
+| `DEMO_API_URL` | `http://127.0.0.1:8080` | an `http(s)://` URL; the demo web UI only |
+| `DEMO_VIEWER_API_KEY`, `DEMO_TRACKER_API_KEY`, `DEMO_OPERATOR_API_KEY`, `DEMO_FLEET_ADMIN_API_KEY`, `DEMO_ADMIN_API_KEY` | required by the demo web UI (compose passes the seeded keys) | well-formed API keys |
 | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_PORT` | `gofloat`, `gofloat`, `gofloat`, `5432` | compose only |
 
 ## Using the API

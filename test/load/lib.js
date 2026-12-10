@@ -3,8 +3,8 @@ import { Counter } from 'k6/metrics';
 
 export const baseURL = __ENV.BASE_URL || 'http://127.0.0.1:8080';
 
-// The commented "# DEMO_<ROLE>_API_KEY=<key>" lines of .env.example, which `make load` mounts.
-const keyLine = /^# (DEMO_[A-Z_]+_API_KEY)=(\S+)$/gm;
+// The "DEMO_<ROLE>_API_KEY=<key>" lines of .env.example, which `make load` mounts.
+const keyLine = /^(DEMO_[A-Z_]+_API_KEY)=(\S+)$/gm;
 export const keys = {};
 for (const m of open('/env.example').matchAll(keyLine)) {
   keys[m[1]] = m[2];

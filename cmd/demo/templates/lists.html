@@ -1,0 +1,42 @@
+{{define "vessels"}}
+{{if .Can "vessels:write"}}<button class="btn small new" hx-get="/demo/new/vessel" hx-target="#detail">+ Register vessel</button>{{end}}
+<ul class="rows">
+  {{range .Vessels}}
+  <li><button class="row" hx-get="/demo/vessels/{{.ID}}" hx-target="#detail" data-vessel="{{.ID}}">
+    <span class="ship-glyph" aria-hidden="true">⛴</span>
+    <span class="grow"><strong>{{.Name}}</strong>
+      <small>{{.Capacity | num}} t ·
+        {{with .Location}}{{if .Latitude}}{{printf "%.4f" (deref .Latitude)}}, {{printf "%.4f" (deref .Longitude)}}{{if .FacilityCode}} at {{text .FacilityCode}}{{end}}
+        {{else if .FacilityCode}}at {{text .FacilityCode}}{{else}}<em>at sea, position hidden</em>{{end}}{{else}}no location yet{{end}}
+      </small></span>
+  </button></li>
+  {{else}}<li class="muted">No vessels.</li>{{end}}
+</ul>
+<div id="vessel-data" hidden data-vessels="{{json .Markers}}"></div>
+{{end}}
+
+{{define "cargoes"}}
+{{if .Can "cargoes:write"}}<button class="btn small new" hx-get="/demo/new/cargo" hx-target="#detail">+ Book cargo</button>{{end}}
+<ul class="rows">
+  {{range .Cargoes}}
+  <li><button class="row" hx-get="/demo/cargoes/{{.ID}}" hx-target="#detail">
+    <span class="grow"><strong>{{.Description}}</strong>
+      <small>{{.Weight | num}} t · {{or (text .Origin.FacilityCode) "door"}} → {{or (text .Destination.FacilityCode) "door"}}</small></span>
+    <span class="badge {{.Status}}">{{.Status}}</span>
+  </button></li>
+  {{else}}<li class="muted">No cargo this role may see.{{if not (.Can "cargoes:all")}} A customer sees only its own bookings (Q28).{{end}}</li>{{end}}
+</ul>
+{{end}}
+
+{{define "facilities"}}
+{{if .Can "facilities:write"}}<button class="btn small new" hx-get="/demo/new/facility" hx-target="#detail">+ Add facility</button>{{end}}
+<ul class="rows compact">
+  {{range .Facilities}}
+  <li><button class="row" hx-get="/demo/facilities/{{.Code}}" hx-target="#detail">
+    <span class="grow"><strong>{{.Code}}</strong> <small>{{.Name}} · {{.Kind}}{{if .Owner}} · private{{end}}</small></span>
+    {{if not .Active}}<span class="badge cancelled">inactive</span>{{end}}
+  </button></li>
+  {{end}}
+</ul>
+<div id="facility-data" hidden data-facilities="{{json .Markers}}"></div>
+{{end}}
