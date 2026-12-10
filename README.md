@@ -9,7 +9,7 @@ nginx sits in front of two stateless API replicas.
 
 | Read next | For |
 |---|---|
-| [`docs/decisions.md`](docs/decisions.md) | Every design decision (Q1–Q37) and the assumptions behind them |
+| [`docs/decisions.md`](docs/decisions.md) | Every design decision (Q1–Q44) and the assumptions behind them |
 | [`docs/requirements.md`](docs/requirements.md) | Functional (FR) and non-functional (NFR) requirements |
 | [`docs/entities.md`](docs/entities.md) | Every table, column and rule |
 | [`docs/use-cases.md`](docs/use-cases.md), [`docs/roles.md`](docs/roles.md) | Flows and who may do what |
@@ -19,17 +19,80 @@ nginx sits in front of two stateless API replicas.
 
 ## Contents
 
-1. [Run it with Docker](#run-it-with-docker)
-2. [Run it locally](#run-it-locally)
-3. [Configuration](#configuration)
-4. [Using the API](#using-the-api)
-5. [Architecture](#architecture)
-6. [Data model](#data-model)
-7. [A status change, end to end](#a-status-change-end-to-end)
-8. [Design decisions](#design-decisions)
-9. [Errors](#errors)
-10. [Tests](#tests)
-11. [Where each challenge criterion is covered](#where-each-challenge-criterion-is-covered)
+1. [Quick start](#quick-start)
+2. [Run it with Docker](#run-it-with-docker)
+3. [Run it locally](#run-it-locally)
+4. [Configuration](#configuration)
+5. [Using the API](#using-the-api)
+6. [Architecture](#architecture)
+7. [Data model](#data-model)
+8. [A status change, end to end](#a-status-change-end-to-end)
+9. [Design decisions](#design-decisions)
+10. [Errors](#errors)
+11. [Tests](#tests)
+12. [Where each challenge criterion is covered](#where-each-challenge-criterion-is-covered)
+
+## Quick start
+
+Everything runs in Docker; nothing else needs installing except `make` and `curl`.
+
+**You need:** Docker with Compose v2 (Docker Desktop, or Docker Engine with the compose plugin), `make`, `git`
+and `curl`. Free ports on `127.0.0.1`: `8080` (the API), `5432` (Postgres) and `9092` (Kafka).
+
+1. Get the code:
+
+   ```sh
+   git clone https://github.com/mayckol/gofloat.git
+   cd gofloat
+   ```
+
+2. Put the `.env` file in the `gofloat` folder (next to this README). Without one, copy the example:
+   `cp .env.example .env`. Docker works with the defaults either way; `.env` matters for running without
+   Docker and for overriding ports.
+
+3. Start everything. The first run builds the image and pulls Postgres and Kafka, so it takes a few minutes:
+
+   ```sh
+   make docker-run
+   ```
+
+   It returns once every service is healthy: Postgres (migrated and seeded with demo data), Kafka, two API
+   replicas, the worker, and nginx on port `8080`.
+
+4. Check it answers:
+
+   ```sh
+   curl -i localhost:8080/readyz          # 200 {"status":"ready"}
+   ```
+
+   Open <http://localhost:8080/docs> in a browser for the interactive API documentation (Swagger UI).
+
+5. Call the API with a demo key. The seed creates one key per role; they are the commented
+   `DEMO_*_API_KEY` lines of [`.env.example`](.env.example). For example, as the fleet admin:
+
+   ```sh
+   export FLEET=gf_test_DemoFleetAdm_RZvcR4VVSBKlp0YunydYCRYtALnJCvalVuSoIPbCUrw0SIg8D
+   curl -s localhost:8080/api/v1/vessels -H "X-API-Key: $FLEET"
+   curl -s localhost:8080/api/v1/facilities -H "X-API-Key: $FLEET"
+   ```
+
+   In Swagger UI, press **Authorize**, paste a key, then use **Try it out** on any route.
+   [Using the API](#using-the-api) walks through a booking, a status change and the history.
+
+6. Optional: traces, metrics and dashboards. `make docker-run-obs` starts the same stack plus Grafana
+   (<http://localhost:3000>, dashboards "API overview" and "Events"), Prometheus (<http://localhost:9090>)
+   and Jaeger (<http://localhost:16686>).
+
+7. Stop it:
+
+   ```sh
+   make docker-down               # stops everything, keeps the data
+   docker compose down -v         # also deletes the data: the next start is a fresh, seeded database
+   ```
+
+**If a port is taken** (another Postgres on 5432, say), start with other host ports:
+`POSTGRES_PORT=5452 KAFKA_PORT=9093 make docker-run`. Port `8080` is fixed.
+**If `make` is missing:** `docker compose up -d --build --wait` does the same as `make docker-run`.
 
 ## Run it with Docker
 
@@ -37,9 +100,8 @@ Needs Docker with Compose v2.
 
 ```sh
 make docker-run          # builds the image, starts everything, waits until it is healthy
-curl localhost:8080/livez
-open http://localhost:8080/docs
-make docker-down
+curl localhost:8080/readyz
+make docker-down         # http://localhost:8080/docs while it runs
 ```
 
 `make docker-run` starts Postgres, runs the migrations and the demo seed (automatically, every time;
