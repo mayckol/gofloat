@@ -269,6 +269,7 @@ Each wave includes: migration (with `down`), sqlc queries, repository (integrati
 - [x] `cmd/demo` (Q45): one htmx page behind nginx at `/demo/`, a Leaflet map of facilities and vessels (ships bob, turn to their heading and glide to a new position with a wake; a cargo's voyage replays once), the vessel and cargo lists, a cargo's history as a timeline, sea conditions from the Open-Meteo Marine API
 - [x] A role switcher (viewer, operator, tracker, fleet admin, admin): the demo calls the API with that role's demo key, kept server-side; the actions each role may take, with `If-Match` and `Idempotency-Key`, and the API's problems shown next to the form
 - [x] Compose service with a fixed address and no host port, nginx `location /demo/`, smoke TC-25, screenshots in the README
+- [x] A step-by-step walkthrough of the UI, by tour and by role: [`docs/demo-ui.md`](demo-ui.md)
 
 **Done when:** `make docker-run` serves `http://localhost:8080/demo/`; a customer role's page holds no vessel coordinates and no page holds a key.
 

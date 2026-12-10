@@ -16,7 +16,7 @@ nginx sits in front of two stateless API replicas.
 | [`docs/roadmap.md`](docs/roadmap.md) | How it was built, wave by wave |
 | [`docs/benchmarks.md`](docs/benchmarks.md) | Load, failover, overload and index measurements, with a decision per index |
 | `http://localhost:8080/docs` | Swagger UI on the OpenAPI 3.1 contract ([`api/openapi.yaml`](api/openapi.yaml)) |
-| `http://localhost:8080/demo/` | The demo web UI: a map of vessels and facilities, cargo histories and every role's actions |
+| [`docs/demo-ui.md`](docs/demo-ui.md), `http://localhost:8080/demo/` | The demo web UI and a step-by-step walkthrough of it: a map of vessels and facilities, cargo histories and every role's actions |
 
 ## Contents
 
@@ -102,31 +102,12 @@ and `curl`. Free ports on `127.0.0.1`: `8080` (the API), `5432` (Postgres) and `
    ```
 
 6. Open the demo web UI at <http://localhost:8080/demo/> (<http://localhost:8080/> leads there too).
-   Pick a role in the header: the page calls the API as that role, through nginx, with the role's demo key;
-   the key stays on the demo server and never reaches the browser. Open a cargo to see its history as a
-   timeline and its route on the map (an in-transit or delivered cargo replays its voyage once). Then report
-   a new location for `Demo Cygnus` (in the page, or `PUT /api/v1/vessels/{id}/location` in Swagger UI with
-   the tracker key) and watch the ship glide there on the next 5 s refresh, leaving a wake. Opening a vessel
-   also shows the sea conditions at its position, from the free Open-Meteo Marine API.
+   Pick a role in the header: the page calls the API as that role, through nginx, with the role's demo key,
+   which stays on the demo server. **[`docs/demo-ui.md`](docs/demo-ui.md) walks through it step by step**:
+   the same cargo as the platform and as a customer, moving a vessel and watching it glide, a cargo's whole
+   life, tracking corrections, the API's errors, and what each role can do.
 
    ![The demo UI as the tracker: the in-transit cargo's track, its history and the vessels at their coordinates](docs/assets/demo-internal-view.jpeg)
-
-   The same cargo as the operator (a customer system, Q34): `Demo Cygnus` is at sea, so it is not on the
-   map, and the history lists milestones instead of positions.
-
-   ![The demo UI as the operator: no vessel at sea on the map and a history of milestones](docs/assets/demo-customer-view.jpeg)
-
-   | Role | What it can do in the demo UI |
-   |---|---|
-   | Viewer | Read: vessels without coordinates, public ports; no cargo (it cannot book). Any action it sends gets the API's `403`, shown in the page |
-   | Operator | Book a cargo (with an `Idempotency-Key`), edit and cancel its own cargo, move it `pending` → `in_transit` → `delivered`, add tracking entries and correct its own manual ones; sees vessels only at facilities it may see |
-   | Tracker | Every cargo and every coordinate; report vessel locations (pick a facility or click the map), move cargo status, add internal or customer tracking entries and correct manual ones |
-   | Fleet admin | Every cargo and coordinate; register, rename, re-size, move and soft-delete vessels; add facilities (click the map for coordinates), deactivate and reactivate them |
-   | Admin | All of the above |
-
-   Every write sends the version the page last read as `If-Match`, so a form left open while another client
-   changed the resource shows the API's `412` next to it; a closed cargo shows `409`, a bad field `422` with
-   its field errors. The demo checks nothing itself: what you see is the API's answer.
 
 7. Optional: traces, metrics and dashboards. `make docker-run-obs` starts the same stack plus Grafana
    (<http://localhost:3000>, dashboards "API overview" and "Events"), Prometheus (<http://localhost:9090>)
