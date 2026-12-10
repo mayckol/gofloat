@@ -354,9 +354,9 @@ tc3_worker() {
 }
 
 tc5_replicas_not_published() {
-  check "TC-5 api-1 and api-2 publish no host port"
+  check "TC-5 api-1, api-2 and the demo publish no host port"
   local service
-  for service in api-1 api-2; do
+  for service in api-1 api-2 demo; do
     expect_eq "output of docker compose port $service 8080" "$(docker compose port "$service" 8080 2> /dev/null || true)" ""
   done
 }
@@ -485,7 +485,7 @@ psql_value() {
 tc11_demo_admin_key() {
   check "TC-11 (keys) the demo admin key of .env.example gets 404 until its seeded expires_at, 401 after it"
   local key has_expired
-  key=$(sed -n 's/^# DEMO_ADMIN_API_KEY=//p' .env.example)
+  key=$(sed -n 's/^DEMO_ADMIN_API_KEY=//p' .env.example)
   [[ $key =~ ^gf_test_[0-9A-Za-z]{12}_[0-9A-Za-z]{49}$ ]] \
     || fail "DEMO_ADMIN_API_KEY line of .env.example" "\"$key\"" "one well-formed gf_test_ key"
   has_expired=$(psql_value "SELECT expires_at <= now() FROM api_keys WHERE key_id = '${key:8:12}'" 2>&1 || true)
@@ -576,6 +576,27 @@ tc9_metrics_denied() {
   req GET /metrics
   expect_problem 403 "Forbidden" auth.forbidden "You are not allowed to do this."
   expect_not_in_api_logs "$(resp_header X-Request-ID)"
+}
+
+# --- TC-25: the demo web UI behind nginx ---
+
+tc25_demo_ui() {
+  check "TC-25 / redirects to /demo/; the demo shows coordinates to an internal role only and never a key"
+  req GET /
+  expect_eq "GET / status" "$STATUS" 302
+  [[ $(resp_header Location) == */demo/ ]] || fail "GET / Location" "\"$(resp_header Location)\"" "a URL ending in /demo/"
+  req GET /demo/
+  expect_eq "GET /demo/ status" "$STATUS" 200
+  req GET /demo/vessels -H 'Cookie: demo_role=tracker'
+  expect_eq "GET /demo/vessels as tracker, status" "$STATUS" 200
+  grep -q 'Demo Cygnus' "$WORK/resp.b" || fail "vessels as tracker" "$(head -c 200 "$WORK/resp.b")" "Demo Cygnus"
+  grep -q '&#34;lat&#34;' "$WORK/resp.b" || fail "map data as tracker" "no coordinates" "the vessels' coordinates"
+  ! grep -q 'gf_test_\|gf_live_' "$WORK/resp.b" || fail "vessels as tracker" "a key in the page" "no key"
+  req GET /demo/vessels -H 'Cookie: demo_role=operator'
+  expect_eq "GET /demo/vessels as operator, status" "$STATUS" 200
+  grep -q 'at sea or at a facility this role may not see' "$WORK/resp.b" || fail "vessels as operator" "$(head -c 200 "$WORK/resp.b")" "a vessel at sea with its position hidden"
+  ! grep -q '&#34;lat&#34;' "$WORK/resp.b" || fail "map data as operator" "coordinates" "none (Q34)"
+  ! grep -q 'gf_test_\|gf_live_' "$WORK/resp.b" || fail "vessels as operator" "a key in the page" "no key"
 }
 
 # --- TC-10 to TC-16: rate limits ---
@@ -833,6 +854,7 @@ tc7_body_limit
 tc11_demo_admin_key
 tc8_hostile_request_id
 tc9_metrics_denied
+tc25_demo_ui
 
 refill
 tc10_per_key_limit

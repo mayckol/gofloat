@@ -242,9 +242,9 @@ func TestUsesOfOneTickAreWrittenInOneUpdateWithTheLastTimeAndUpdatedAtUnchanged(
 	reloads, others := queries.counts()
 	assert.False(t, key.LastUsedAt.After(lastAnswered), "last_used_at %s is after the last answer %s", key.LastUsedAt, lastAnswered)
 	assert.Equal(t, rowA.UpdatedAt, key.UpdatedAt, "updated_at of key A changed")
-	// Every tick reloads before it writes and the first load writes nothing, so one UPDATE per tick
-	// at most means fewer UPDATEs than reloads.
-	assert.Less(t, len(others), reloads, "queries other than reloads: %v", others)
+	// Writes and reloads tick at the same interval on two goroutines, so the writes may be one tick
+	// ahead of the reloads when the counts are read. One UPDATE per request would be about 50.
+	assert.LessOrEqual(t, len(others), reloads+1, "queries other than reloads: %v", others)
 	for _, sql := range others {
 		assert.Equal(t, "-- name: MarkAPIKeysUsed :exec", sql)
 	}

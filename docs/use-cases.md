@@ -249,7 +249,7 @@ All paths are under `/api/v1`.
 
 **Main flow**
 1. Client sends `POST /cargoes/{id}/tracking` with `location` (required), optional `note` and optional `visibility` (`internal` or `customer`; ignored and set to `customer` when the cargo's owner writes it) (optionally `Idempotency-Key`).
-2. The system validates the input.
+2. The system validates the input and, in the entry's transaction, checks the facility named in `location` and keeps it locked until the commit, so a deactivation at the same moment cannot pass it by (Q42).
 3. The system adds an entry with `source = manual`, the cargo's current status and vessel, and `recorded_at = now`.
 4. The system returns `201` with the entry.
 
@@ -261,6 +261,7 @@ All paths are under `/api/v1`.
 | Validation failure | `422` |
 | Missing location | `422` |
 | Unknown facility code | `422` `location.facility_not_found` |
+| Deactivated facility | `422` `location.facility_inactive` |
 | Cargo is `delivered` or `cancelled` | `409` `tracking.cargo_closed` |
 | Idempotency errors | as in UC-09 |
 
@@ -281,6 +282,7 @@ All paths are under `/api/v1`.
 2. The system reads the cargo's tracking entries and, for the time the cargo was `in_transit`, its vessel's positions.
 3. The system returns `200` with `{data: [...], next_cursor}`, oldest first; each item has a `source` (`created`, `manual`, `status_change`, `vessel_position`) and a `location` (`null` on an automatic entry written while the vessel had no location).
    Without `internal:read` (customer systems) the system returns the customer view instead (Q34): locations show only the facility, vessel positions become `arrival` / `departure` items, only `customer` entries are listed, and a corrected entry shows only in its latest version.
+   A page holds at most `limit` items, except that one vessel position can give both a departure and an arrival, so a page can hold `limit + 1`; in the customer view a page can also hold fewer than `limit` items while `next_cursor` is set, as positions at sea give none (Q43).
 4. Client repeats with `cursor=<next_cursor>` until `next_cursor` is `null`.
 
 **Errors**
@@ -288,7 +290,7 @@ All paths are under `/api/v1`.
 | When | Result |
 |---|---|
 | Cargo not found | `404` |
-| Invalid `limit` or `cursor` | `400` |
+| Invalid `limit` or `cursor` | `422` `validation.failed` |
 
 **Postconditions:** none (read only).
 
@@ -390,20 +392,21 @@ Wave 2.3 adds the cancellation tracking entry and outbox row to the same transac
 
 **Main flow (tracking entry)**
 1. Client sends `POST /cargoes/{id}/tracking` with the right `location`, `corrects_id: <wrong entry>` and a `note` with the reason.
-2. The system checks the wrong entry belongs to this cargo, is a `manual` entry and isn't corrected yet.
-3. The system adds an entry with `source = correction`.
-4. The system returns `201`. In history both rows appear; the wrong one carries `corrected_by`.
+2. The system checks the wrong entry belongs to this cargo, is one the caller may see (a customer system sees only `customer` entries, Q34), is a `manual` entry and isn't corrected yet.
+3. The system adds an entry with `source = correction`, the wrong entry's visibility and the wrong entry's `recorded_at`: it describes the same moment (Q41).
+4. The system returns `201`. In history both rows appear, the correction right after the wrong one, which carries `corrected_by`.
 
 **Main flow (vessel position)**
 1. Client sends `POST /vessels/{id}/positions/{position_id}/correction` with the right `location` and a `note`.
-2. The system adds a position row with `corrects_id`; if the wrong one was the vessel's latest, the vessel's current location is updated too (version + 1).
+2. The system adds a position row with `corrects_id` and the wrong position's `recorded_at` (Q41), so it stands right after the wrong one in the position log and in the cargo histories; only if the wrong one was the vessel's latest, the vessel's current location is updated too (version + 1) and the correction is its latest position.
 3. The system returns `201`.
 
 **Errors**
 
 | When | Result |
 |---|---|
-| Wrong row not found, or not of this cargo / vessel | `404` (`position.not_found` for a vessel position) |
+| Wrong row not found, or not of this cargo / vessel | `404` (`tracking.not_found`, or `position.not_found` for a vessel position) |
+| A customer system names an `internal` entry | `404` `tracking.not_found`, the same answer as an unknown id, so the entry's existence does not leak (Q34) |
 | Vessel deleted | `409` `vessel.deleted` |
 | Missing `note` or location | `422` |
 | Trying to correct an automatic entry (`created`, `status_change`) | `422` `tracking.not_correctable` (correct the vessel position instead) |

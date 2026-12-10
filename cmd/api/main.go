@@ -96,12 +96,18 @@ func runAPI() {
 	facilities := handlers.NewFacilities(facilityService)
 	vesselStore := repository.NewVesselRepository(pool)
 	vessels := handlers.NewVessels(service.NewVessels(vesselStore, facilityService, txManager, time.Now))
-	cargoes := handlers.NewCargoes(service.NewCargoes(
-		repository.NewCargoRepository(pool), vesselStore, facilityService, txManager, time.Now))
+	cargoStore := repository.NewCargoRepository(pool)
+	trackingStore := repository.NewTrackingRepository(pool)
+	keyStore := repository.NewIdempotencyRepository(pool)
+	cargoes := handlers.NewCargoes(service.NewCargoes(cargoStore, vesselStore, trackingStore,
+		repository.NewOutboxRepository(pool), keyStore, facilityService, txManager, time.Now))
+	tracking := handlers.NewTracking(service.NewTracking(cargoStore, trackingStore, facilityService, keyStore, txManager, time.Now))
 	lc.AddServer(webserver.New(webserver.Options{
-		Listener:       listener,
-		Readiness:      readiness,
-		Routes:         routes.Mount(routes.Handlers{Facilities: facilities, Vessels: vessels, Cargoes: cargoes}),
+		Listener:  listener,
+		Readiness: readiness,
+		Routes: routes.Mount(routes.Handlers{
+			Facilities: facilities, Vessels: vessels, Cargoes: cargoes, Tracking: tracking,
+		}),
 		Authenticator:  middleware.NewAPIKeyAuthenticator(keys, time.Now),
 		RequestTimeout: cfg.HTTPRequestTimeout,
 		MaxBodyBytes:   cfg.HTTPMaxBodyBytes,
@@ -119,7 +125,7 @@ func runAPI() {
 
 func runHealthcheck() {
 	cfg := loadConfig()
-	if err := healthcheck(context.Background(), "http://127.0.0.1:"+strconv.Itoa(cfg.HTTPPort)); err != nil {
+	if err := webserver.Healthcheck(context.Background(), "http://127.0.0.1:"+strconv.Itoa(cfg.HTTPPort)); err != nil {
 		fail("healthcheck failed", err)
 	}
 }

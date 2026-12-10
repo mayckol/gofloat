@@ -13,6 +13,8 @@ var (
 	ErrUnavailable        = errors.New("unavailable")
 	ErrUnauthenticated    = errors.New("unauthenticated")
 	ErrForbidden          = errors.New("forbidden")
+	// ErrInProgress is a conflict with the same request still running: the client retries shortly.
+	ErrInProgress = errors.New("in progress")
 )
 
 // FieldError says what is wrong with one field of a request body.

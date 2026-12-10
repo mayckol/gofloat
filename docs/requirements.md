@@ -76,7 +76,7 @@ Functional (FR) and non-functional (NFR) requirements of the logistics API. Each
 | FR-25 | Every response is JSON: resources as objects, lists as `{data, next_cursor}`, errors as `application/problem+json` with a stable `code`. Errors from nginx use the same format. | Challenge, A2 | Clients can't parse errors reliably |
 | FR-26 | Versioned resources (vessel, cargo) return an `ETag`; writes require `If-Match` (`428` if missing, `412` if stale), except `PUT /vessels/{id}/location`, where it is optional and checked only when sent (Q24). | Q13 | Lost updates between concurrent clients |
 | FR-27 | `POST /cargoes` and `POST /cargoes/{id}/tracking` with an `Idempotency-Key` run at most once per client, path and key for 24 h; a matching retry replays the original successful status, headers and body. A different body returns `422`. A duplicate waiting more than 2 s for the same key claim gets `409 idempotency.in_progress` with `Retry-After`. The client generates one key per intended operation and reuses it, with the same body, on every retry. Other routes ignore the header: vessel and facility creation rely on their unique fields (`409`), status changes and cancellation on `If-Match` and the transition checks (Q16). | Q16 | A retry after a lost response books a second cargo or adds a permanent duplicate tracking entry |
-| FR-28 | Lists use cursor pagination: `limit` 1–100 (default 20) and an opaque `cursor`. | Q11 | Unbounded responses; slow pages |
+| FR-28 | Lists use cursor pagination: `limit` 1–100 (default 20) and an opaque `cursor`. A page holds at most `limit` items, except a cargo history page: one vessel position can add both a departure and an arrival, so a page can hold `limit + 1` (Q43). | Q11, Q43 | Unbounded responses; slow pages |
 | FR-29 | The API is documented in OpenAPI 3.1 and served with Swagger UI at `/docs`. | Q11, Challenge | Evaluators and clients can't discover the API |
 | FR-30 | `/livez` reports the process is up; `/readyz` reports whether its dependencies are reachable and turns `503` during shutdown. | Q14 | Traffic goes to an instance that can't serve it |
 
@@ -163,7 +163,7 @@ Each NFR names how it is checked; the wave that delivers it is in [`roadmap.md`]
 |---|---|---|
 | NFR-18 | Structured JSON logs (zap) with `request_id`, client name, `trace_id`, `span_id` on every line written while serving a request. | Unit test on the logging middleware |
 | NFR-19 | Traces cover HTTP → database → Kafka → consumer in one trace. | Jaeger check (Wave 2.5) |
-| NFR-20 | Metrics: request rate, errors and latency per route; rejections by reason; outbox lag; consumer lag; age of the oldest published event missing from the audit. Show these on Grafana and alert before Kafka retention expires (Q26). | Grafana check (Waves 1.5, 3.2) |
+| NFR-20 | Metrics: request rate, errors and latency per route; rejections by reason; outbox lag; consumer lag; age of the oldest published event missing from the audit (checked at most once a minute, Q38). Show these on Grafana and alert before Kafka retention expires (Q26). | Grafana check (Waves 1.5, 3.2) |
 
 ### Delivery and testing
 

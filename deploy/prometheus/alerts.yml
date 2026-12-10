@@ -1,0 +1,21 @@
+# Loaded by deploy/prometheus/prometheus.yml. Kafka keeps events 7 days, so an audit 24 h behind leaves
+# time to recover before the outbox copy is the only one (docs/decisions.md, event retention and recovery).
+groups:
+  - name: events
+    rules:
+      - alert: AuditBehind
+        expr: gofloat_audit_oldest_missing_age_seconds > 24 * 3600
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: A published status event has been missing from the audit for over 24 h.
+          description: The audit consumer is stalled or failing. Follow the recovery procedure before Kafka retention passes.
+      - alert: WorkerTelemetryMissing
+        expr: absent(up{job="worker"} == 1)
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: Prometheus gets no metrics from the worker.
+          description: Without them, a stalled relay or audit cannot be seen.

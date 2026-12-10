@@ -6,6 +6,8 @@
 !configs/
 !internal/
 !pkg/
+!api/openapi.yaml
+!api/spec.go
 
 # Never in the build context, even inside an allowed directory.
 **/.env

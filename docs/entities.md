@@ -112,7 +112,7 @@ The table answers three questions for each entity: why it exists, whether a row 
 | `vessel_id` | uuid | FK → Vessel, `ON DELETE RESTRICT` (vessels are only soft-deleted) |
 | `latitude`, `longitude` | numeric(9,6) | NOT NULL: copy of the vessel's location at that moment |
 | `facility_code` | varchar(16) | Optional, FK → Facility |
-| `recorded_at` | timestamptz | Set by the server |
+| `recorded_at` | timestamptz | Set by the server; a correction takes the `recorded_at` of the position it corrects (Q41) |
 | `corrects_id` | uuid | Optional, FK → VesselPosition of the same vessel: this row fixes that one |
 | `note` | text | Required on a correction (the reason), ≤ 500 characters |
 | `created_by` | uuid | FK → ApiClient: the system that reported the position (Q27) |
@@ -120,7 +120,7 @@ The table answers three questions for each entity: why it exists, whether a row 
 **Rules:**
 - Add-only: triggers reject `UPDATE`, `DELETE` and `TRUNCATE` (A4).
 - Rows are created on vessel creation (if a location is given), on every location change, and by `POST /vessels/{id}/positions/{position_id}/correction`.
-- A position can be corrected once (`409 position.already_corrected`). If the corrected position is the vessel's latest, the vessel's current location is updated too.
+- A position can be corrected once (`409 position.already_corrected`). The correction describes the same moment, so it takes the corrected position's `recorded_at` and stands right after it in the log and in cargo histories (Q41). Only if the corrected position is the vessel's latest is the vessel's current location updated too; the correction is then the latest position.
 - In history, a corrected position carries `corrected_by` so clients can hide it.
 
 **Indexes:** `(vessel_id, recorded_at, id)`; UNIQUE `(corrects_id) WHERE corrects_id IS NOT NULL` (one correction per row, and finds the correction when reading).
@@ -189,7 +189,7 @@ pending ──► in_transit ──► delivered
 | `source` | enum | `created`, `manual`, `status_change`, `correction` |
 | `note` | text | Optional, ≤ 500 characters; required on a correction (the reason) |
 | `visibility` | enum | `internal` or `customer` (Q34). `created` and `status_change` entries are `customer`; a `manual` entry written by the cargo's owner is `customer`, one written by a platform system defaults to `internal`; a `correction` copies the visibility of the entry it corrects |
-| `recorded_at` | timestamptz | Set by the server (A9) |
+| `recorded_at` | timestamptz | Set by the server (A9); a correction takes the `recorded_at` of the entry it corrects (Q41) |
 | `corrects_id` | uuid | Optional, FK → TrackingEntry of the same cargo: this entry fixes that one |
 | `created_by` | uuid | FK → ApiClient: the system that reported it, or the client whose request wrote an automatic entry (Q27) |
 
@@ -197,7 +197,7 @@ pending ──► in_transit ──► delivered
 - Add-only: triggers reject `UPDATE`, `DELETE` and `TRUNCATE` (A4).
 - `created` and `status_change` entries take their location from the vessel's current location (A7).
 - `manual` entries are rejected with `409` on `delivered` or `cancelled` cargo.
-- Corrections: `POST /cargoes/{id}/tracking` with `corrects_id` and a `note`. Only `manual` entries can be corrected (an automatic entry copies the vessel's location, so fix the vessel position instead); each entry once (`409 tracking.already_corrected`). Allowed on any cargo status, delivered included, because fixing history after the fact is the point.
+- Corrections: `POST /cargoes/{id}/tracking` with `corrects_id` and a `note`. Only `manual` entries can be corrected (an automatic entry copies the vessel's location, so fix the vessel position instead); each entry once (`409 tracking.already_corrected`). Allowed on any cargo status, delivered included, because fixing history after the fact is the point. A correction keeps the corrected entry's `recorded_at`, so the history lists it right after that entry (Q41). A customer system may correct only `customer` entries: an `internal` one is `404 tracking.not_found`, as an unknown id (Q34).
 - In history, a corrected entry carries `corrected_by` so clients can hide it; both rows stay.
 
 **Read model:** the history endpoint returns tracking entries **plus** the vessel's positions recorded while the cargo was `in_transit`, the latter with `source = vessel_position`. Positions are joined at read time, not copied. Without `internal:read` the same endpoint returns the customer view (Q34): no coordinates, arrivals at and departures from facilities derived from consecutive positions instead of raw positions, only `customer` entries, and only the latest version of a corrected entry.
@@ -241,6 +241,7 @@ pending ──► in_transit ──► delivered
 | `payload` | jsonb | `{event_id, cargo_id, old_status, new_status, occurred_at}` |
 | `created_at` | timestamptz | |
 | `published_at` | timestamptz | Empty until Kafka acknowledges |
+| `trace_context` | jsonb | W3C trace context of the request that queued the event, carried into the Kafka headers (Q37) |
 
 **Rules:** a row is eligible for batched deletion when its `published_at` is older than `OUTBOX_RETENTION` (default 7 days) and a committed `cargo_events` row has the same `event_id`. Unpublished rows and published rows missing from the audit remain available (Q26).
 

@@ -3,7 +3,7 @@
 Logistics API for a company that ships cargo on vessels: cargoes, vessels and the movement history of each cargo.
 Built in Go, on PostgreSQL and Kafka, run with Docker.
 
-Status: **planning**. No feature code yet. Each wave ends with a review gate: the owner reviews and validates it before the next wave starts.
+Status: **Waves 0.1 to 3.3 implemented**; the Phase 0 items the owner dropped are marked (Q39). Each wave ended with a review gate: the owner reviewed and validated it before the next wave started.
 
 ---
 
@@ -41,22 +41,22 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
 - [x] `docs/roles.md`: five API roles (viewer, tracker, operator, fleet_admin, admin) with the permission matrix, plus outbox relay, event consumer, maintenance job, platform team (purpose, can, cannot)
 - [x] `docs/entities.md`: Vessel, VesselPosition, Cargo, TrackingEntry, CargoEvent, OutboxMessage, IdempotencyKey, Port (now Facility), ApiClient, ApiKey (purpose, fields, rules, lifecycle, who writes)
 - [x] `docs/use-cases.md`: UC-01…UC-12 (actor, preconditions, main flow, alternate and error flows with HTTP codes) + traceability FR → UC
-- [ ] `docs/test-cases.md`: for each FR, the test cases and the bug each one would catch
-- [ ] `docs/api.md`: endpoint table (draft of the OpenAPI spec)
+- [ ] ~~`docs/test-cases.md`: for each FR, the test cases and the bug each one would catch~~ dropped (Q39)
+- [ ] ~~`docs/api.md`: endpoint table (draft of the OpenAPI spec)~~ dropped (Q39)
 
-**Done when:** every FR has at least one use case, one test case and a "worst case if this breaks" line; every use case lists its error flows and HTTP codes.
+**Done when:** every FR has at least one use case and a "worst case if this breaks" line; every use case lists its error flows and HTTP codes. (The test-case document was dropped, Q39.)
 
 ### Wave 0.2: Diagrams (archify)
-- [ ] `docs/assets/diagrams/context.html`: system context (client → nginx → api-1/api-2 → Postgres; worker → Postgres / Kafka)
-- [ ] `docs/assets/diagrams/erd.html`: facilities, api_clients, api_keys, vessels, vessel_positions, cargoes, tracking_entries, idempotency_keys, outbox, cargo_events
-- [ ] `docs/assets/diagrams/cargo-status.html`: state machine pending → in_transit → delivered, and pending → cancelled
-- [ ] `docs/assets/diagrams/seq-status-change.html`: PATCH status → transaction (cargo + tracking + outbox) → relay → Kafka → consumer → cargo_events
-- [ ] `docs/assets/diagrams/seq-idempotent-post.html`: first request, concurrent duplicate (waits, then 409), replay, body mismatch, expired key
-- [ ] `docs/assets/diagrams/deployment.html`: compose services, profiles, ports, networks, health dependencies
+- [ ] ~~`docs/assets/diagrams/context.html`: system context (client → nginx → api-1/api-2 → Postgres; worker → Postgres / Kafka)~~ dropped (Q39)
+- [ ] ~~`docs/assets/diagrams/erd.html`: facilities, api_clients, api_keys, vessels, vessel_positions, cargoes, tracking_entries, idempotency_keys, outbox, cargo_events~~ dropped (Q39)
+- [ ] ~~`docs/assets/diagrams/cargo-status.html`: state machine pending → in_transit → delivered, and pending → cancelled~~ dropped (Q39)
+- [ ] ~~`docs/assets/diagrams/seq-status-change.html`: PATCH status → transaction (cargo + tracking + outbox) → relay → Kafka → consumer → cargo_events~~ dropped (Q39)
+- [ ] ~~`docs/assets/diagrams/seq-idempotent-post.html`: first request, concurrent duplicate (waits, then 409), replay, body mismatch, expired key~~ dropped (Q39)
+- [ ] ~~`docs/assets/diagrams/deployment.html`: compose services, profiles, ports, networks, health dependencies~~ dropped (Q39)
 - [x] `docs/assets/diagrams/auth-request-flow.html` and `auth-key-lifecycle.html`: how a request is authenticated and authorized; the stages of an API key
-- [ ] `docs/index.md` linking all Phase 0 documents
+- [ ] ~~`docs/index.md` linking all Phase 0 documents~~ dropped (Q39)
 
-**Done when:** the diagrams match [`decisions.md`](decisions.md) and open from `docs/index.md`.
+**Done when:** the auth diagrams match [`decisions.md`](decisions.md). (The six other diagrams and `docs/index.md` were dropped, Q39.)
 
 ---
 
@@ -78,7 +78,7 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
   internal/infra/database/mocks/    # mockgen output of interfaces.go
   internal/infra/database/migrations/  # golang-migrate SQL, embedded in the binary
   internal/infra/database/queries/  # sqlc input
-  internal/infra/database/seed/     # demo data only (demo clients, keys, vessels): never run by migrations or a production boot
+  internal/infra/database/seed/     # demo data only (demo clients, keys, facility, vessels, cargoes): never run by migrations or a production boot
   internal/infra/database/sqlc/     # sqlc output (generated)
   internal/infra/webserver/         # HANDLERS: server.go (chi router, /livez, /readyz), health.go
   internal/infra/webserver/routes/      # routes.go: each path and method -> Require(permission) -> handler
@@ -125,21 +125,21 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
 **Done when:** a cold `make docker-run` works with one command; an oversized body and a burst of requests both return problem+json from nginx; stopping `api-1` under traffic sends requests to `api-2` with no client errors beyond the requests in flight.
 
 ### Wave 1.4: Database
-- [ ] Postgres added to compose and `deps-up`; `pgxpool` with pool size and timeouts taken from env; the API registers Postgres in `/readyz`
-- [ ] golang-migrate + an empty baseline migration; one-shot `migrate` service, then a one-shot `seed` service (no-op until 1.6), started only by the dev compose file; the APIs depend on both completing
-- [ ] `sqlc.yaml` (pgx/v5 driver, input `internal/infra/database/queries`, output `internal/infra/database/sqlc`); migrations embedded with `//go:embed`
-- [ ] Transaction helper (`WithTx(ctx, fn)`); repository error translation (`database.Err*` sentinels from pgx errors)
-- [ ] sqlc override mapping `numeric(9,6)` coordinates to `float64`, with one integration test proving the round trip
-- [ ] testcontainers Postgres helper (Wave 1.4 also adds the `testcontainers-go` dependency): one container per package; each test gets a fresh schema (dropped afterwards, never cleaned by deleting rows)
+- [x] Postgres added to compose and `deps-up`; `pgxpool` with pool size and timeouts taken from env; the API registers Postgres in `/readyz`
+- [x] golang-migrate + an empty baseline migration; one-shot `migrate` service, then a one-shot `seed` service (no-op until 1.6), started only by the dev compose file; the APIs depend on both completing
+- [x] `sqlc.yaml` (pgx/v5 driver, input `internal/infra/database/queries`, output `internal/infra/database/sqlc`); migrations embedded with `//go:embed`
+- [x] Transaction helper (`WithTx(ctx, fn)`); repository error translation (`database.Err*` sentinels from pgx errors)
+- [x] sqlc override mapping `numeric(9,6)` coordinates to `float64`, with one integration test proving the round trip
+- [x] testcontainers Postgres helper (Wave 1.4 also adds the `testcontainers-go` dependency): one container per package; each test gets a fresh schema (dropped afterwards, never cleaned by deleting rows)
 
 **Done when:** `make migrate-up` works against compose; an integration test runs a migration up/down round trip; integration tests show a unique and an FK violation come back as `database.ErrUniqueViolation` / `database.ErrFKViolation`.
 
 ### Wave 1.5: Instrumentation and telemetry
-- [ ] OpenTelemetry SDK: traces (OTLP → Jaeger) and metrics (Prometheus exporter on `/metrics` on an internal port, in both api and worker)
-- [ ] `otelhttp` middleware on chi (after request id), `otelpgx` on the pool
-- [ ] RED metrics per route; `http_rejected_total{reason}` for load shed, timeouts and auth
-- [ ] Compose profile `obs`: Jaeger, Prometheus (scrapes `api-1`, `api-2` and, from 2.4, the worker directly), Grafana with provisioned datasources and an "API overview" dashboard
-- [ ] Telemetry exporters fail quietly when the `obs` profile is off
+- [x] OpenTelemetry SDK: traces (OTLP → Jaeger) and metrics (Prometheus exporter on `/metrics` on an internal port, in both api and worker)
+- [x] `otelhttp` middleware on chi (after request id), `otelpgx` on the pool
+- [x] RED metrics per route; `http_rejected_total{reason}` for load shed, timeouts and auth
+- [x] Compose profile `obs`: Jaeger, Prometheus (scrapes `api-1`, `api-2` and, from 2.4, the worker directly), Grafana with provisioned datasources and an "API overview" dashboard
+- [x] Telemetry exporters fail quietly when the `obs` profile is off
 
 **Done when:** with `make docker-run-obs`, one request shows up as a trace in Jaeger and on the Grafana dashboard; without the profile, the API runs with no errors in its logs.
 
@@ -190,55 +190,56 @@ Each wave includes: migration (with `down`), sqlc queries, repository (integrati
 **Done when:** CRUD works through nginx; a stale `If-Match` returns 412; a missing one returns 428; moving a vessel twice leaves 3 position rows (create + 2 moves); an unknown facility code returns 422; a port-only location stores the port's coordinates; every e2e response matches the spec; a deleted vessel is hidden from the list, still readable by id, refuses a new position, and its name can be reused; correcting the latest position moves the vessel; a `viewer` key reading a vessel gets no coordinates while a `fleet_admin` key gets them.
 
 ### Wave 2.2: Cargoes
-- [ ] Migration: `cargo_status` enum (`pending`, `in_transit`, `delivered`, `cancelled`); `cargoes` (id, description, weight_tonnes > 0, status, vessel_id FK `ON DELETE RESTRICT` NOT NULL, version, timestamps, created_by, updated_by, owner_client_id FK NOT NULL, origin and destination as `*_latitude`, `*_longitude`, `*_facility_code` with the A6 CHECKs (Q35)); indexes `(owner_client_id, created_at, id)`, `(owner_client_id, status, created_at, id)`, `(vessel_id, created_at, id)`, `(status, created_at, id)`, `(created_at, id)`, and partial `(vessel_id) INCLUDE (weight_tonnes) WHERE status IN ('pending', 'in_transit')` for the capacity check (see the index plan in [`entities.md`](entities.md#index-plan))
-- [ ] `POST /cargoes`, `GET /cargoes` (filter by status, vessel or both), `GET /cargoes/{id}`, `PATCH /cargoes/{id}` (description while pending or in transit, other fields only while pending). Origin and destination are required on create. The owner sees its own origin and destination with coordinates.
-- [ ] Confirm cargo writes after the Postgres transaction commits. Check capacity across all owners under the vessel lock on every A5 path. Vessel capacity PATCH accepts a decrease to exactly the active load and gives `422 vessel.capacity_below_load` when the decrease would put capacity below that load. Verify a booking immediately after successful cancellation can use the released capacity.
-- [ ] Deleting a vessel with `pending` or `in_transit` cargo returns 409 (`vessel.has_active_cargo`); a deleted vessel refuses new cargo and reassignment (`422 vessel.deleted`)
-- [ ] Owner filter (Q28): cargo create sets `owner_client_id` from the `Principal`; every cargo query takes the principal and adds `owner_client_id = $client` unless it has `cargoes:all`; another client's cargo returns 404. Applied in the repository layer, so 2.3 tracking routes inherit it
-- [ ] `POST /cargoes/{id}/cancel` (UC-13) takes the current `If-Match` and applies only to `pending` cargo. Wave 2.2 accepts no cancellation reason (D-0016). Wave 2.3 adds the cancellation tracking entry and outbox row.
-- [ ] Publish the five cargo operations and vessel active-load errors in [OpenAPI](../api/openapi.yaml), including owner scope, location snapshots, pagination and conditional headers.
+- [x] Migration: `cargo_status` enum (`pending`, `in_transit`, `delivered`, `cancelled`); `cargoes` (id, description, weight_tonnes > 0, status, vessel_id FK `ON DELETE RESTRICT` NOT NULL, version, timestamps, created_by, updated_by, owner_client_id FK NOT NULL, origin and destination as `*_latitude`, `*_longitude`, `*_facility_code` with the A6 CHECKs (Q35)); indexes `(owner_client_id, created_at, id)`, `(owner_client_id, status, created_at, id)`, `(vessel_id, created_at, id)`, `(status, created_at, id)`, `(created_at, id)`, and partial `(vessel_id) INCLUDE (weight_tonnes) WHERE status IN ('pending', 'in_transit')` for the capacity check (see the index plan in [`entities.md`](entities.md#index-plan))
+- [x] `POST /cargoes`, `GET /cargoes` (filter by status, vessel or both), `GET /cargoes/{id}`, `PATCH /cargoes/{id}` (description while pending or in transit, other fields only while pending). Origin and destination are required on create. The owner sees its own origin and destination with coordinates.
+- [x] Confirm cargo writes after the Postgres transaction commits. Check capacity across all owners under the vessel lock on every A5 path. Vessel capacity PATCH accepts a decrease to exactly the active load and gives `422 vessel.capacity_below_load` when the decrease would put capacity below that load. Verify a booking immediately after successful cancellation can use the released capacity.
+- [x] Deleting a vessel with `pending` or `in_transit` cargo returns 409 (`vessel.has_active_cargo`); a deleted vessel refuses new cargo and reassignment (`422 vessel.deleted`)
+- [x] Owner filter (Q28): cargo create sets `owner_client_id` from the `Principal`; the service turns the principal into an owner filter (`owner_client_id = $client`, none with `cargoes:all`) that every cargo query applies; another client's cargo returns 404. 2.3 tracking routes use the same filter
+- [x] `POST /cargoes/{id}/cancel` (UC-13) takes the current `If-Match` and applies only to `pending` cargo. Wave 2.2 accepts no cancellation reason (D-0016). Wave 2.3 adds the cancellation tracking entry and outbox row.
+- [x] Publish the five cargo operations and vessel active-load errors in [OpenAPI](../api/openapi.yaml), including owner scope, location snapshots, pagination and conditional headers.
 
 **Done when:** creating cargo on a missing vessel returns 422; going over capacity returns 422 (also when two concurrent creates would together exceed it); reassigning or changing the weight of non-pending cargo returns 409. An `operator` key of client A gets 404 for client B's cargo on get, edit and cancel, and doesn't see it in lists; a `tracker` key sees both.
 
 ### Wave 2.3: Tracking, status changes, outbox write
-- [ ] Migrations:
+- [x] Migrations:
   - `tracking_entries` (id, cargo_id FK, vessel_id FK `ON DELETE RESTRICT`, latitude, longitude, facility_code FK, status_at_time, source `created|manual|status_change|correction`, visibility `internal|customer` (Q34), note, recorded_at, corrects_id, created_by); indexes `(cargo_id, recorded_at, id)` and UNIQUE `(corrects_id) WHERE corrects_id IS NOT NULL`; triggers rejecting UPDATE/DELETE/TRUNCATE; CHECK that `manual` and `correction` entries have a location
   - `outbox` (id bigserial, event_id uuid, aggregate_id, type, payload jsonb, created_at, published_at); partial index `WHERE published_at IS NULL`
-- [ ] Cargo creation writes a `created` tracking entry at the cargo's origin (back-fills 2.2); `delivered` writes its entry at the destination, `in_transit` at the vessel's location (Q35)
-- [ ] `PATCH /cargoes/{id}/status` with `If-Match`: in **one transaction**, check the transition, update the status, add a tracking entry, write an outbox row
-- [ ] `POST /cargoes/{id}/tracking` (409 `tracking.cargo_closed` on delivered or cancelled cargo); corrections with `corrects_id` + `note` (UC-14), each entry once; history marks corrected items with `corrected_by`
-- [ ] Cancel (from 2.2) now also writes its `status_change` tracking entry and outbox row
-- [ ] `GET /cargoes/{id}/tracking`: paginated, oldest first; returns the `UNION ALL` of the cargo's tracking entries and its vessel's positions recorded after its `in_transit` entry and before its `delivered` entry (no upper bound while still in transit; strictly after, so the position already on the status-change entry isn't repeated) (`source = vessel_position`). Both legs apply the cursor `(recorded_at, id) > (…)` and `LIMIT n+1` before the outer `ORDER BY … LIMIT`, so each leg uses its index (NFR-13)
-- [ ] Customer view of the history for keys without `internal:read` (Q34): no coordinates; vessel positions replaced by `arrival` / `departure` items derived from consecutive positions whose `facility_code` changes (still paginated by cursor and served by the same indexes); only `customer` entries; a corrected entry shown only in its latest version; no `created_by`. `POST /cargoes/{id}/tracking` takes an optional `visibility` (owner-written entries are always `customer`)
+- [x] Cargo creation writes a `created` tracking entry at the cargo's origin (back-fills 2.2); `delivered` writes its entry at the destination, `in_transit` at the vessel's location (Q35)
+- [x] `PATCH /cargoes/{id}/status` with `If-Match`: in **one transaction**, check the transition, update the status, add a tracking entry, write an outbox row
+- [x] `POST /cargoes/{id}/tracking` (409 `tracking.cargo_closed` on delivered or cancelled cargo); corrections with `corrects_id` + `note` (UC-14), each entry once; history marks corrected items with `corrected_by`
+- [x] Cancel (from 2.2) now also writes its `status_change` tracking entry and outbox row
+- [x] `GET /cargoes/{id}/tracking`: paginated, oldest first; returns the `UNION ALL` of the cargo's tracking entries and its vessel's positions recorded after its `in_transit` entry and before its `delivered` entry (no upper bound while still in transit; strictly after, so the position already on the status-change entry isn't repeated) (`source = vessel_position`). Both legs apply the cursor `(recorded_at, id) > (…)` and `LIMIT n+1` on their own index, and the repository merges them (NFR-13)
+- [x] Customer view of the history for keys without `internal:read` (Q34): no coordinates; vessel positions replaced by `arrival` / `departure` items derived from consecutive positions whose `facility_code` changes (still paginated by cursor and served by the same indexes); only `customer` entries; a corrected entry shown only in its latest version; no `created_by`. `POST /cargoes/{id}/tracking` takes an optional `visibility` (owner-written entries are always `customer`)
 
 **Done when:** pending→delivered returns 409; two concurrent status updates give one 200 and one 412; each status change leaves exactly one tracking row and one outbox row; the history can't be changed even with direct SQL; a manual entry without a location returns 422; moving a vessel that carries two in-transit cargoes adds exactly one row, and both histories show it, while its pending and delivered cargoes do not. An `operator` reading its own cargo's history sees arrivals at and departures from facilities, its own entries and platform entries marked `customer`, and no coordinates; a `tracker` sees the raw positions with coordinates and every entry.
 
 ### Wave 2.4: Idempotency (Postgres) + worker
-- [ ] Migration: `idempotency_keys` (client_id FK, method, path, key, request_hash, response_status, response_headers, response_body, created_at, expires_at); index `(expires_at)` for the cleanup job; UNIQUE `(client_id, method, path, key)`: the client, not the key, so retries survive a key rotation. `path` is the real request path (`/api/v1/cargoes/<id>/tracking`), never the route pattern. `request_hash` is SHA-256 of the raw body, so any byte change (whitespace included) counts as a different body
-- [ ] Check the Q16 partner question before implementation. Keep the two-route replay contract unless partners confirm stable references and agree to different retry behaviour.
-- [ ] Applies only to `POST /cargoes` and `POST /cargoes/{id}/tracking` (Q16); every other route ignores the header (vessel and facility creation rely on their unique fields, status changes and cancellation on `If-Match` and the transition checks). The client generates one key per intended operation and reuses it with the same body on every retry. The header is optional; without it there is no idempotency. The **service** runs the flow inside its `WithTx`:
+- [x] Migration: `idempotency_keys` (client_id FK, method, path, key, request_hash, response_status, response_headers, response_body, created_at, expires_at); index `(expires_at)` for the cleanup job; UNIQUE `(client_id, method, path, key)`: the client, not the key, so retries survive a key rotation. `path` is the real request path (`/api/v1/cargoes/<id>/tracking`), never the route pattern. `request_hash` is SHA-256 of the raw body, so any byte change (whitespace included) counts as a different body
+- [x] Check the Q16 partner question before implementation. Keep the two-route replay contract unless partners confirm stable references and agree to different retry behaviour. No partner answer changed it, so the two-route replay contract stands.
+- [x] Applies only to `POST /cargoes` and `POST /cargoes/{id}/tracking` (Q16); every other route ignores the header (vessel and facility creation rely on their unique fields, status changes and cancellation on `If-Match` and the transition checks). The client generates one key per intended operation and reuses it with the same body on every retry. The header is optional; without it there is no idempotency. The **service** runs the flow inside its `WithTx`:
   1. Save the current lock timeout and apply `SET LOCAL lock_timeout = '2s'` for the key claim.
   2. Claim the key with `INSERT … ON CONFLICT … DO UPDATE … WHERE expires_at < now()`, so an expired row counts as absent and the request runs as new
   3. A concurrent duplicate waits on the unique index; past 2 s it gets `409 idempotency.in_progress` + `Retry-After`
   4. Restore the previous lock timeout as soon as the claim statement succeeds. A fresh key waiting on a vessel lock uses normal business contention handling.
   5. Live row with the same hash → replay the stored status, headers (`ETag`, `Location`) and body; different hash → `422 idempotency.key_reused`
   6. Fresh claim → do the work; last statement stores the serialised result; commit; only then does the handler write to the client
-- [ ] Only successful (2xx) results are stored: on 4xx/5xx the transaction rolls back and the key can be reused
-- [ ] `worker` service added to compose with a job that deletes expired rows (space only; correctness does not depend on it)
-- [ ] Worker pool sized on its own: compose sets the worker's `DB_MAX_CONNS` to 5 (`HTTP_MAX_IN_FLIGHT` does not apply to it), so 2 api replicas × 20 + worker replicas × 5 stays under Postgres's `max_connections` of 100. A standby relay also holds one pinned connection; count it
+- [x] Only successful (2xx) results are stored: on 4xx/5xx the transaction rolls back and the key can be reused
+- [x] `worker` service added to compose with a job that deletes expired rows (space only; correctness does not depend on it)
+- [x] Worker pool sized on its own: compose sets the worker's `DB_MAX_CONNS` to 5 (`HTTP_MAX_IN_FLIGHT` does not apply to it), so 2 api replicas × 20 + worker replicas × 5 stays under Postgres's `max_connections` of 100. The active relay pins one of them for its lock, so the worker refuses to start below 2 (Q44); a standby borrows one only for each try of the lock
 
 **Done when:** 10 parallel POSTs with the same key through nginx create exactly one cargo, and every response is either that cargo or a 409; two identical cargo bodies with different keys create two cargoes; a tracking POST retried with its key adds one entry; `POST /vessels` with an `Idempotency-Key` ignores it; a booking with a fresh key can wait more than 2 s on a vessel lock and succeed within its request deadline; killing the API mid-request leaves no key behind; a key used after expiry runs again, and its retry replays the new response.
 
 ### Wave 2.5: Events (relay → Kafka → consumer)
-- [ ] Kafka (KRaft) added to compose and `deps-up`; topic `cargo.status_changed` created at worker startup with 6 partitions (`KAFKA_TOPIC_PARTITIONS`, default 6), fixed from the start: adding partitions later moves cargo ids to other partitions and breaks per-cargo order during the move; consumer replicas beyond the partition count sit idle; `cargo_events` migration (event_id UNIQUE, cargo_id, old_status, new_status, occurred_at, received_at)
-- [ ] Relay in `cmd/worker`: holds the advisory lock on a pinned connection (re-acquired after a reconnect), reads in id order, produces with `franz-go` (key = cargo_id, idempotent producer), marks `published_at` after the ack
-- [ ] Consumer: consumer group; logs + inserts into `cargo_events` with `ON CONFLICT DO NOTHING`; commits the offset after the DB commit
+- [x] Kafka (KRaft) added to compose and `deps-up`; topic `cargo.status_changed` created at worker startup with 6 partitions (`KAFKA_TOPIC_PARTITIONS`, default 6), fixed from the start: adding partitions later moves cargo ids to other partitions and breaks per-cargo order during the move; consumer replicas beyond the partition count sit idle; `cargo_events` migration (event_id UNIQUE, cargo_id, old_status, new_status, occurred_at, received_at)
+- [x] Relay in `cmd/worker`: holds the advisory lock on a pinned connection (re-acquired after a reconnect), reads in id order, produces with `franz-go` (key = cargo_id, idempotent producer), marks `published_at` after the ack
+- [x] Consumer: consumer group; logs + inserts into `cargo_events` with `ON CONFLICT DO NOTHING`; commits the offset after the DB commit
   - A message that can never be processed (bad payload) → dead-letter topic
   - A DB error → retry with backoff, offset not committed
-- [ ] Trace context carried in Kafka headers; worker `/readyz` checks Postgres + Kafka
-- [ ] Measure outbox lag, consumer lag, and age since publication of the oldest event missing from the audit. Alert at 24 h with seven-day Kafka retention, and on missing worker telemetry.
-- [ ] In each cleanup batch, require both a publication older than `OUTBOX_RETENTION` (default 7 days) and a matching audit `event_id` in the deletion predicate (FR-37). Use the partial publication-time index and the unique audit event index.
-- [ ] Exercise the [audit recovery procedure](decisions.md#event-retention-and-recovery-q7-q8-q26) with an expired Kafka offset. Verify that cleanup retains unpublished, young audited and old unaudited rows, and deletes eligible old audited rows. Recover the missing event from the outbox and replay overlapping records. Check the original event ID and time, one audit row per event, and eligibility for the next cleanup batch.
+- [x] Trace context carried in Kafka headers; worker `/readyz` checks Postgres + Kafka
+- [x] Measure outbox lag, consumer lag, and age since publication of the oldest event missing from the audit. Alert at 24 h with seven-day Kafka retention, and on missing worker telemetry.
+- [x] In each cleanup batch, require both a publication older than `OUTBOX_RETENTION` (default 7 days) and a matching audit `event_id` in the deletion predicate (FR-37). Use the partial publication-time index and the unique audit event index.
+- [x] Exercise the database side of the [audit recovery procedure](decisions.md#event-retention-and-recovery-q7-q8-q26) in `TestCleanupKeepsTheRecoveryCopyAndBackfillRestoresTheAudit`. Kafka is not involved: the test starts from an audit that misses one published event, as after the audit group's offset expired. Cleanup keeps the unpublished, young audited and old unaudited rows and deletes the old audited one. The backfill (`worker backfill-audit <outbox id>`) up to the last outbox id restores only the missing published event, with its original event ID and time, and leaves the unpublished one to the relay; running it again over the same range adds nothing. The recovered row is then eligible for the next cleanup batch.
+- [x] Demo cargoes in `internal/infra/database/seed` (`004_demo_cargoes.sql`): one per status for the demo operator, with the tracking entries, vessel moves and unpublished outbox events the API would have written, so the worker publishes them at start-up and the consumer audits them; safe to run again
 
 **Done when:** stopping Kafka, changing a status, then starting Kafka still delivers the event exactly once into `cargo_events`; restarting the relay after broker acknowledgement but before marking publication still leaves one audit row per event; two worker replicas preserve per-cargo order; one trace in Jaeger covers HTTP → outbox → Kafka → consumer.
 
@@ -247,22 +248,30 @@ Each wave includes: migration (with `down`), sqlc queries, repository (integrati
 ## Phase 3: Delivery
 
 ### Wave 3.1: Documentation and coverage
-- [ ] `README.md` (links `docs/decisions.md`): local setup (`make deps-up && make run`) and Docker setup (database seeded automatically), `.env` reference, endpoint examples (curl, request + response), design decisions (summary of `docs/decisions.md`), Mermaid ERD + status-change sequence, units (tonnes), why cargo has no DELETE, the error-handling layers
-- [ ] Document committed booking and cancellation responses, 24 h replay on the two POST routes, and asynchronous status-event delivery in the README examples and sequence diagram.
-- [ ] OpenAPI complete; Swagger UI at `/docs`
-- [ ] `make cover`: runs unit + integration tests with `-coverpkg=./internal/...,./pkg/...,./configs/...`, excludes `internal/infra/database/sqlc` (generated), `mocks/` and `internal/testbin`, fails below 80%
-- [ ] Final run on a clean machine: `make docker-run && make test-e2e`
+- [x] `README.md` (links `docs/decisions.md`): local setup (`make deps-up && make run`) and Docker setup (database seeded automatically), `.env` reference, endpoint examples (curl, request + response), design decisions (summary of `docs/decisions.md`), Mermaid ERD + status-change sequence, units (tonnes), why cargo has no DELETE, the error-handling layers
+- [x] Document committed booking and cancellation responses, 24 h replay on the two POST routes, and asynchronous status-event delivery in the README examples and sequence diagram.
+- [x] OpenAPI complete; Swagger UI at `/docs`
+- [x] `make cover`: runs unit + integration tests with `-coverpkg=./internal/...,./pkg/...,./configs/...`, excludes `internal/infra/database/sqlc` (generated), `mocks/` and `internal/testbin`, fails below 80%
+- [x] Final run on a clean machine: `make docker-run && make test-e2e` (checked on fresh volumes: the e2e stack starts from an empty in-memory database)
 
 **Done when:** every evaluation criterion of the challenge maps to a section of the README; `make cover` passes.
 
 ### Wave 3.2: Load and scale checks
-- [ ] k6 scenarios in `test/load/`: burst for one API key → 429 from nginx; overload → 503 + `Retry-After` from load shedding (both replicas stay in rotation)
-- [ ] Grafana panels: rejections, p95 latency, outbox lag, consumer lag, oldest published event missing from the audit
-- [ ] Compare equal-rate booking bursts across many vessels and on one busy vessel. Record write p95, vessel-lock waits and time to drain the burst in `docs/benchmarks.md`. Interpret against agreed write and freshness targets when available (see [ingestion review criteria](decisions.md#when-to-revisit-asynchronous-ingestion)).
-- [ ] Stop one API replica during load → no 5xx beyond the requests that were in flight
-- [ ] Index benchmark analysis as described in [`entities.md` → "Benchmark analysis"](entities.md#benchmark-analysis-after-implementation): `make bench-seed`, `EXPLAIN (ANALYZE, BUFFERS)` for every planned query, k6 with `pg_stat_statements`, unused indexes from `pg_stat_user_indexes`, write cost per optional index; results and keep/remove decisions in `docs/benchmarks.md`
+- [x] k6 scenarios in `test/load/`: burst for one API key → 429 from nginx; overload → 503 + `Retry-After` from load shedding (both replicas stay in rotation)
+- [x] Grafana panels: rejections, p95 latency, outbox lag, consumer lag, oldest published event missing from the audit (dashboards `API overview` and `Events`; screenshots in `docs/benchmarks.md`)
+- [x] Compare equal-rate booking bursts across many vessels and on one busy vessel. Record write p95, vessel-lock waits and time to drain the burst in `docs/benchmarks.md`. Interpret against agreed write and freshness targets when available (see [ingestion review criteria](decisions.md#when-to-revisit-asynchronous-ingestion)).
+- [x] Stop one API replica during load → no 5xx beyond the requests that were in flight
+- [x] Index benchmark analysis as described in [`entities.md` → "Benchmark analysis"](entities.md#benchmark-analysis-after-implementation): `make bench-seed`, `EXPLAIN (ANALYZE, BUFFERS)` for every planned query, k6 with `pg_stat_statements`, unused indexes from `pg_stat_user_indexes`, write cost per optional index; results and keep/remove decisions in `docs/benchmarks.md`
 
 **Done when:** the k6 report and Grafana screenshots are attached to the pull request; `docs/benchmarks.md` records a measured keep/remove decision for every index in the plan.
+
+### Wave 3.3: Demo web UI
+- [x] `cmd/demo` (Q45): one htmx page behind nginx at `/demo/`, a Leaflet map of facilities and vessels (ships bob, turn to their heading and glide to a new position with a wake; a cargo's voyage replays once), the vessel and cargo lists, a cargo's history as a timeline, sea conditions from the Open-Meteo Marine API
+- [x] A role switcher (viewer, operator, tracker, fleet admin, admin): the demo calls the API with that role's demo key, kept server-side; the actions each role may take, with `If-Match` and `Idempotency-Key`, and the API's problems shown next to the form
+- [x] Compose service with a fixed address and no host port, nginx `location /demo/`, smoke TC-25, screenshots in the README
+- [x] A step-by-step walkthrough of the UI, by tour and by role: [`docs/demo-ui.md`](demo-ui.md)
+
+**Done when:** `make docker-run` serves `http://localhost:8080/demo/`; a customer role's page holds no vessel coordinates and no page holds a key.
 
 ---
 

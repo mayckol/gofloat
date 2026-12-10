@@ -34,3 +34,15 @@ type Cargo struct {
 	UpdatedAt     time.Time
 	UpdatedBy     uuid.UUID
 }
+
+// CanChangeStatusTo reports whether a status change may take c to status (FR-12): forward only, pending to
+// in_transit to delivered. Cancelling is its own operation (FR-34).
+func (c Cargo) CanChangeStatusTo(status CargoStatus) bool {
+	return c.Status == CargoStatusPending && status == CargoStatusInTransit ||
+		c.Status == CargoStatusInTransit && status == CargoStatusDelivered
+}
+
+// Closed reports whether c reached a final status: no tracking can be added to it.
+func (c Cargo) Closed() bool {
+	return c.Status == CargoStatusDelivered || c.Status == CargoStatusCancelled
+}

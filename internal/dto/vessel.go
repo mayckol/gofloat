@@ -69,13 +69,8 @@ type ListVesselsIn struct {
 }
 
 var listVesselsSchema = z.Struct(z.Shape{
-	"Limit": z.Int().Default(20).
-		GTE(1, z.Message("must be at least 1")).
-		LTE(100, z.Message("must be at most 100")),
-	"Cursor": z.String().TestFunc(func(cursor *string, _ z.Ctx) bool {
-		_, _, ok := keyOfCursor(*cursor)
-		return ok
-	}, z.Message("is not a cursor this API returned")),
+	"Limit":          limitRule(),
+	"Cursor":         keyCursorRule(),
 	"IncludeDeleted": z.Bool(),
 })
 
@@ -229,9 +224,7 @@ var correctPositionSchema = z.Struct(z.Shape{
 	"ID":         uuidRule(),
 	"PositionID": z.String().Required(z.Message("is required")).UUID(z.Message("must be a UUID")),
 	"Location":   z.Ptr(locationSchema()).NotNil(z.Message("is required")),
-	"Note": z.String().Required(z.Message("is required")).
-		Match(notBlank, z.Message("must not be blank")).
-		Max(500, z.Message("must be at most 500 characters")),
+	"Note":       noteRule().Required(z.Message("is required")),
 })
 
 // Schema implements httpx.RequestBody.

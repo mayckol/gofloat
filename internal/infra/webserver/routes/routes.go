@@ -15,6 +15,7 @@ type Handlers struct {
 	Facilities *handlers.Facilities
 	Vessels    *handlers.Vessels
 	Cargoes    *handlers.Cargoes
+	Tracking   *handlers.Tracking
 }
 
 // Mount returns what mounts every /api/v1 route, each behind its permission: the Routes of
@@ -23,9 +24,8 @@ func Mount(h Handlers) func(r chi.Router) {
 	return func(r chi.Router) {
 		facilities(r, h.Facilities)
 		vessels(r, h.Vessels)
-		if h.Cargoes != nil {
-			cargoes(r, h.Cargoes)
-		}
+		cargoes(r, h.Cargoes)
+		tracking(r, h.Tracking)
 	}
 }
 
@@ -38,6 +38,13 @@ func cargoes(r chi.Router, h *handlers.Cargoes) {
 	write.Post("/cargoes", httpx.Handle(h.Create))
 	write.Patch("/cargoes/{id}", httpx.Handle(h.Edit))
 	write.Post("/cargoes/{id}/cancel", httpx.Handle(h.Cancel))
+
+	r.With(middleware.Require(entity.PermCargoesStatus)).Patch("/cargoes/{id}/status", httpx.Handle(h.ChangeStatus))
+}
+
+func tracking(r chi.Router, h *handlers.Tracking) {
+	r.With(middleware.Require(entity.PermTrackingRead)).Get("/cargoes/{id}/tracking", httpx.Handle(h.List))
+	r.With(middleware.Require(entity.PermTrackingWrite)).Post("/cargoes/{id}/tracking", httpx.Handle(h.Create))
 }
 
 func facilities(r chi.Router, h *handlers.Facilities) {

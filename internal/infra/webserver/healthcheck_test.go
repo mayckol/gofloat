@@ -1,4 +1,4 @@
-package main
+package webserver
 
 import (
 	"net/http"
@@ -30,7 +30,7 @@ func TestHealthcheckPassesOnlyWhenLivezAnswers200(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 
-			err := healthcheck(t.Context(), server.URL)
+			err := Healthcheck(t.Context(), server.URL)
 
 			if tc.wantErr {
 				assert.Error(t, err)

@@ -1,4 +1,4 @@
-package main
+package webserver
 
 import (
 	"context"
@@ -7,9 +7,9 @@ import (
 	"time"
 )
 
-// healthcheck asks the api at baseURL whether it is alive. It returns nil only when /livez
-// answers 200 within 2 s.
-func healthcheck(ctx context.Context, baseURL string) error {
+// Healthcheck asks the server at baseURL (the api or the demo) whether it is alive. It returns nil
+// only when /livez answers 200 within 2 s.
+func Healthcheck(ctx context.Context, baseURL string) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 

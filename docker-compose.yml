@@ -2,6 +2,8 @@
 x-api: &api
   build: .
   image: gofloat:dev
+  # Built here, never pulled: no registry has this image.
+  pull_policy: build
   environment:
     # Fixed: the nginx upstream points at port 8080, so .env must not change it.
     HTTP_PORT: "8080"
@@ -71,6 +73,8 @@ services:
   migrate:
     build: .
     image: gofloat:dev
+    # Built here, never pulled: no registry has this image.
+    pull_policy: build
     command: ["migrate"]
     environment:
       LOG_LEVEL: ${LOG_LEVEL:-info}
@@ -117,6 +121,70 @@ services:
       default:
         ipv4_address: 10.77.13.12
 
+  # Single-node Kafka in KRaft mode (Q7). Containers use kafka:29092; host tools use 127.0.0.1:${KAFKA_PORT:-9092}.
+  # Topics are created by the worker with a fixed partition count, never by the broker on first use.
+  kafka:
+    image: apache/kafka:4.2.0
+    environment:
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:29092,HOST://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,HOST://127.0.0.1:${KAFKA_PORT:-9092}
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,HOST:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      # Seven days: the outbox keeps every event until the audit holds it (docs/decisions.md).
+      KAFKA_LOG_RETENTION_HOURS: "168"
+      KAFKA_HEAP_OPTS: -Xmx512m -Xms512m
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-broker-api-versions.sh", "--bootstrap-server", "localhost:29092"]
+      interval: 5s
+      timeout: 10s
+      start_period: 30s
+      retries: 5
+    # Loopback only: host tools reach it, other machines do not.
+    ports:
+      - "127.0.0.1:${KAFKA_PORT:-9092}:9092"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+
+  # Background jobs: the outbox relay, the audit consumer and the cleanup. Exposes /livez, /readyz and
+  # /metrics on the compose network only.
+  worker:
+    image: gofloat:dev
+    # Built here, never pulled: no registry has this image.
+    pull_policy: build
+    entrypoint: ["/worker"]
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      METRICS_PORT: "9464"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+      DATABASE_URL: *database-url
+      KAFKA_BROKERS: kafka:29092
+      KAFKA_TOPIC_PARTITIONS: ${KAFKA_TOPIC_PARTITIONS:-6}
+      OUTBOX_RETENTION: ${OUTBOX_RETENTION:-168h}
+      # Its own pool: 2 api replicas x 20 plus 5 per worker stays under PostgreSQL's limit of 100. The
+      # active relay pins one of the 5 for its lock, so the worker refuses fewer than 2 (Q44).
+      DB_MAX_CONNS: "5"
+      # The worker serves no requests; the shared config only needs it at most DB_MAX_CONNS.
+      HTTP_MAX_IN_FLIGHT: "5"
+      DB_CONNECT_TIMEOUT: ${DB_CONNECT_TIMEOUT:-5s}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      kafka:
+        condition: service_healthy
+    restart: unless-stopped
+    # Above the worker's 15 s drain + 2 s grace + 2 s closers.
+    stop_grace_period: 20s
+
   nginx:
     image: nginxinc/nginx-unprivileged:1.31.7-alpine
     # The upstream uses fixed addresses, so nginx starts even while a replica is stopped; restart it if it exits.
@@ -137,6 +205,42 @@ services:
       api-2:
         condition: service_healthy
 
+  # The demo web UI (cmd/demo), served by nginx under /demo/. It calls the API through nginx with the demo
+  # key of the role picked in the page, like any client; the keys stay in this container. No host port.
+  # A fixed address, like the replicas: nginx proxies to it without DNS.
+  demo:
+    image: gofloat:dev
+    # Built here, never pulled: no registry has this image.
+    pull_policy: build
+    entrypoint: ["/demo"]
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      # Fixed: nginx proxies /demo/ to this port.
+      DEMO_HTTP_PORT: "8080"
+      DEMO_API_URL: http://nginx:8080
+      # The seeded demo keys of .env.example; public and for development only.
+      DEMO_VIEWER_API_KEY: ${DEMO_VIEWER_API_KEY:-gf_test_DemoViewer01_3V4HkCq2P1a4BcyQhwszNlsHXU4GL8lXJ0sA7atef3l1VO0Vv}
+      DEMO_TRACKER_API_KEY: ${DEMO_TRACKER_API_KEY:-gf_test_DemoTracker1_WRay9aAShhxNQxIcMk8vUrVkXgBmEBmVB6itQIq5XW20gEjex}
+      DEMO_OPERATOR_API_KEY: ${DEMO_OPERATOR_API_KEY:-gf_test_DemoOperator_HZ7Xj9jrE3OYjaQ9l7WZecYPtVnMj91cVoAyUzpkKnX0Im877}
+      DEMO_FLEET_ADMIN_API_KEY: ${DEMO_FLEET_ADMIN_API_KEY:-gf_test_DemoFleetAdm_RZvcR4VVSBKlp0YunydYCRYtALnJCvalVuSoIPbCUrw0SIg8D}
+      DEMO_ADMIN_API_KEY: ${DEMO_ADMIN_API_KEY:-gf_test_DemoAdmin001_PcZe2rarhTlyXbJultIY1KEkieas9YEZALerXyrOWdv0RMb90}
+    depends_on:
+      nginx:
+        condition: service_healthy
+    restart: unless-stopped
+    # Exec form: the distroless image has no shell.
+    healthcheck:
+      test: ["CMD", "/demo", "healthcheck"]
+      interval: 5s
+      timeout: 3s
+      start_period: 5s
+      retries: 3
+    # Above the demo's 15 s drain + 2 s grace + 2 s closers.
+    stop_grace_period: 20s
+    networks:
+      default:
+        ipv4_address: 10.77.13.13
+
   # The obs profile (make docker-run-obs): traces, metrics and the dashboard. Plain make docker-run starts
   # none of them. Their web pages are on loopback only; the OTLP ports stay on the compose network.
 
@@ -154,6 +258,7 @@ services:
       - "127.0.0.1:9090:9090"
     volumes:
       - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
 
   grafana:
     image: grafana/grafana:12.2.0
@@ -177,6 +282,7 @@ services:
 
 volumes:
   postgres-data:
+  kafka-data:
 
 networks:
   default:

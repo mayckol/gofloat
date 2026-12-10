@@ -1,0 +1,7 @@
+# The benchmark stack: docker-compose.yml with these overrides, as its own compose project (make bench-up),
+# so its volumes never mix with the dev database. It uses the dev stack's fixed subnet and host ports,
+# so stop the dev stack first (make docker-down). make bench-down removes it with its data.
+services:
+  postgres:
+    # pg_stat_statements records every query's time for docs/benchmarks.md.
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "pg_stat_statements.track=all"]
