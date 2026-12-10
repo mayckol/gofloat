@@ -126,11 +126,10 @@ type OutboxMessage struct {
 	TraceContext map[string]string
 }
 
-// OutboxLag is how far publication and the audit are behind. A nil time means nothing is behind.
+// OutboxLag is how far publication is behind. A nil time means nothing is behind.
 type OutboxLag struct {
 	Unpublished       int64
 	OldestUnpublished *time.Time // created_at of the oldest unpublished event
-	OldestUnaudited   *time.Time // published_at of the oldest published event missing from the audit
 }
 
 // OutboxQueue is the worker's side of the outbox: publish it, recover from it and clean it (Q26).
@@ -146,6 +145,9 @@ type OutboxQueue interface {
 	// DeleteAudited deletes up to limit rows published before publishedBefore that the audit holds (FR-37).
 	DeleteAudited(ctx context.Context, publishedBefore time.Time, limit int) (int64, error)
 	Lag(ctx context.Context) (OutboxLag, error)
+	// OldestUnaudited returns published_at of the oldest published event missing from the audit, nil
+	// when the audit holds them all. It reads the whole outbox and audit (Q38).
+	OldestUnaudited(ctx context.Context) (*time.Time, error)
 }
 
 // SessionLock is a lock one process holds at a time, such as the relay's advisory lock.

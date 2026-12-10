@@ -115,8 +115,16 @@ func (r *OutboxRepository) Lag(ctx context.Context) (database.OutboxLag, error) 
 	return database.OutboxLag{
 		Unpublished:       row.Unpublished,
 		OldestUnpublished: optionalTime(row.OldestUnpublished),
-		OldestUnaudited:   optionalTime(row.OldestUnaudited),
 	}, nil
+}
+
+// OldestUnaudited implements database.OutboxQueue.
+func (r *OutboxRepository) OldestUnaudited(ctx context.Context) (*time.Time, error) {
+	at, err := r.queries(ctx).OldestUnauditedOutbox(ctx)
+	if err != nil {
+		return nil, database.TranslateError(err)
+	}
+	return optionalTime(at), nil
 }
 
 func outboxMessage(id int64, eventID, cargoID pgtype.UUID, kind string, payload, traceContext []byte) (database.OutboxMessage, error) {

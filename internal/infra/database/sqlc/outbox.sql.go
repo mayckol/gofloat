@@ -173,26 +173,38 @@ func (q *Queries) MarkOutboxPublished(ctx context.Context, arg MarkOutboxPublish
 	return err
 }
 
+const oldestUnauditedOutbox = `-- name: OldestUnauditedOutbox :one
+SELECT (SELECT o.published_at FROM outbox o
+        WHERE o.published_at IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM cargo_events e WHERE e.event_id = o.event_id)
+        ORDER BY o.published_at LIMIT 1)::timestamptz AS oldest_unaudited
+`
+
+// OldestUnauditedOutbox anti-joins the whole outbox with the whole audit, so the worker runs it at most
+// once a minute (Q38).
+func (q *Queries) OldestUnauditedOutbox(ctx context.Context) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, oldestUnauditedOutbox)
+	var oldest_unaudited pgtype.Timestamptz
+	err := row.Scan(&oldest_unaudited)
+	return oldest_unaudited, err
+}
+
 const outboxLag = `-- name: OutboxLag :one
 SELECT
     (SELECT count(*) FROM outbox WHERE published_at IS NULL)::bigint AS unpublished,
-    (SELECT min(created_at) FROM outbox WHERE published_at IS NULL)::timestamptz AS oldest_unpublished,
-    (SELECT o.published_at FROM outbox o
-     WHERE o.published_at IS NOT NULL
-       AND NOT EXISTS (SELECT 1 FROM cargo_events e WHERE e.event_id = o.event_id)
-     ORDER BY o.published_at LIMIT 1)::timestamptz AS oldest_unaudited
+    (SELECT min(created_at) FROM outbox WHERE published_at IS NULL)::timestamptz AS oldest_unpublished
 `
 
 type OutboxLagRow struct {
 	Unpublished       int64
 	OldestUnpublished pgtype.Timestamptz
-	OldestUnaudited   pgtype.Timestamptz
 }
 
+// OutboxLag reads only unpublished rows, through outbox_unpublished_idx.
 func (q *Queries) OutboxLag(ctx context.Context) (OutboxLagRow, error) {
 	row := q.db.QueryRow(ctx, outboxLag)
 	var i OutboxLagRow
-	err := row.Scan(&i.Unpublished, &i.OldestUnpublished, &i.OldestUnaudited)
+	err := row.Scan(&i.Unpublished, &i.OldestUnpublished)
 	return i, err
 }
 

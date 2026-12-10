@@ -134,11 +134,14 @@ EXPLAIN (ANALYZE, BUFFERS)
 SELECT id, event_id, aggregate_id, type, payload, trace_context FROM outbox
 WHERE published_at IS NULL ORDER BY id LIMIT 100;
 
-\echo '#Q OutboxLag (metrics)'
+\echo '#Q OutboxLag (metrics, every scrape)'
 EXPLAIN (ANALYZE, BUFFERS)
 SELECT (SELECT count(*) FROM outbox WHERE published_at IS NULL),
-       (SELECT min(created_at) FROM outbox WHERE published_at IS NULL),
-       (SELECT o.published_at FROM outbox o WHERE o.published_at IS NOT NULL
+       (SELECT min(created_at) FROM outbox WHERE published_at IS NULL);
+
+\echo '#Q OldestUnauditedOutbox (metrics, once a minute)'
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT (SELECT o.published_at FROM outbox o WHERE o.published_at IS NOT NULL
           AND NOT EXISTS (SELECT 1 FROM cargo_events e WHERE e.event_id = o.event_id)
         ORDER BY o.published_at LIMIT 1);
 

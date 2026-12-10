@@ -162,7 +162,8 @@ What this shows:
 4. **`ListFacilities` reads the whole table and sorts it**: 21 rows in one buffer. That stays right until
    there are hundreds of facilities.
 5. **Two queries grow with the tables**: `OutboxLag` (behind the lag metrics) and `ListUnauditedOutbox`
-   (the backfill command) compare the whole outbox with the whole audit table. See the findings below.
+   (the backfill command) compare the whole outbox with the whole audit table. See the findings below
+   (measured before Q38 split `OutboxLag`).
 
 ### The generic-plan risk of `ListCargoes`
 
@@ -305,8 +306,10 @@ No index is removed and none is changed.
 1. **The lag metrics scan the outbox and the audit table on every scrape.** `OutboxLag` takes 35–58 ms at
    10% (5,295 buffers) and grows with the tables: about 0.6 s per scrape at full scale, every 5 s. The part
    that grows is the "oldest published event missing from the audit" age (an anti-join of the two tables).
-   The backfill command's `ListUnauditedOutbox` has the same shape but runs only by hand. Not changed here:
-   the options are an owner's call (see the pull request).
+   The backfill command's `ListUnauditedOutbox` has the same shape but runs only by hand. Addressed by
+   Q38: that part is now its own query, `OldestUnauditedOutbox`, which the worker runs at most once a
+   minute; `OutboxLag` keeps only the unpublished count and age, on `outbox_unpublished_idx`, at every
+   scrape. The measurements above are of the query before the split.
 2. **Bookings do not contend at the planned peak.** One busy vessel answers as fast as a hundred at 35
    bookings/s; no lock wait was seen. The capacity check grows with the active cargo on the vessel
    (p95 6.6 ms at about 700, 11.5 ms at 2,627); the plan's 5,000 active cargoes on one vessel should be

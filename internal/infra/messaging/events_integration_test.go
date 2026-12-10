@@ -17,6 +17,8 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
@@ -381,4 +383,78 @@ func TestCleanupKeepsTheRecoveryCopyAndBackfillRestoresTheAudit(t *testing.T) {
 
 	clean()
 	assert.ElementsMatch(t, []string{"unpublished", "young audited"}, left(), "the recovered row is eligible for the next batch")
+}
+
+// countsAuditChecks counts the full outbox and audit reads.
+type countsAuditChecks struct {
+	database.OutboxQueue
+	checks atomic.Int32
+}
+
+func (c *countsAuditChecks) OldestUnaudited(ctx context.Context) (*time.Time, error) {
+	c.checks.Add(1)
+	return c.OutboxQueue.OldestUnaudited(ctx)
+}
+
+func TestTheMissingAuditAgeIsCheckedAtMostOnceAMinute(t *testing.T) {
+	env := newEventsEnv(t)
+	env.startConsumer(t, env.audit) // the consumer lag needs a live group
+	admin := kadm.NewClient(env.producer)
+	require.Eventually(t, func() bool {
+		groups, err := admin.Lag(t.Context(), messaging.AuditGroup)
+		return err == nil && groups.Error() == nil && groups[messaging.AuditGroup].State == "Stable"
+	}, 60*time.Second, 200*time.Millisecond, "the audit consumer never joined its group")
+	outbox := &countsAuditChecks{OutboxQueue: env.outbox}
+	clock := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
+	reader := sdkmetric.NewManualReader()
+	require.NoError(t, messaging.RegisterLagMetrics(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)).Meter("test"),
+		outbox, admin, func() time.Time { return clock }))
+	collect := func() (age float64, unpublished int64) {
+		t.Helper()
+		var rm metricdata.ResourceMetrics
+		require.NoError(t, reader.Collect(t.Context(), &rm))
+		found := 0
+		for _, sm := range rm.ScopeMetrics {
+			for _, m := range sm.Metrics {
+				switch m.Name {
+				case "gofloat.audit.oldest_missing_age":
+					age = m.Data.(metricdata.Gauge[float64]).DataPoints[0].Value
+					found++
+				case "gofloat.outbox.unpublished":
+					unpublished = m.Data.(metricdata.Gauge[int64]).DataPoints[0].Value
+					found++
+				}
+			}
+		}
+		require.Equal(t, 2, found, "both gauges are reported")
+		return age, unpublished
+	}
+
+	age, unpublished := collect()
+	assert.Zero(t, age)
+	assert.Zero(t, unpublished)
+	assert.Equal(t, int32(1), outbox.checks.Load())
+
+	// An event published an hour ago that the audit misses.
+	event := env.queue(t, t.Context(), uuid.New(), entity.CargoStatusPending, entity.CargoStatusInTransit)
+	_, err := env.pool.Exec(t.Context(), "UPDATE outbox SET published_at = $1 WHERE event_id = $2",
+		clock.Add(-time.Hour), event.EventID)
+	require.NoError(t, err)
+	env.queue(t, t.Context(), uuid.New(), entity.CargoStatusPending, entity.CargoStatusInTransit)
+
+	clock = clock.Add(59 * time.Second)
+	age, unpublished = collect()
+	assert.Zero(t, age, "within the minute, the last value")
+	assert.Equal(t, int64(1), unpublished, "the cheap gauges follow every collection")
+	assert.Equal(t, int32(1), outbox.checks.Load(), "no second full read within the minute")
+
+	clock = clock.Add(time.Second)
+	age, _ = collect()
+	assert.InDelta(t, time.Hour.Seconds()+60, age, 0.001, "a minute later, read again")
+	assert.Equal(t, int32(2), outbox.checks.Load())
+
+	clock = clock.Add(30 * time.Second)
+	age, _ = collect()
+	assert.InDelta(t, time.Hour.Seconds()+90, age, 0.001, "the age of the event the last read found")
+	assert.Equal(t, int32(2), outbox.checks.Load())
 }

@@ -163,7 +163,7 @@ Each NFR names how it is checked; the wave that delivers it is in [`roadmap.md`]
 |---|---|---|
 | NFR-18 | Structured JSON logs (zap) with `request_id`, client name, `trace_id`, `span_id` on every line written while serving a request. | Unit test on the logging middleware |
 | NFR-19 | Traces cover HTTP → database → Kafka → consumer in one trace. | Jaeger check (Wave 2.5) |
-| NFR-20 | Metrics: request rate, errors and latency per route; rejections by reason; outbox lag; consumer lag; age of the oldest published event missing from the audit. Show these on Grafana and alert before Kafka retention expires (Q26). | Grafana check (Waves 1.5, 3.2) |
+| NFR-20 | Metrics: request rate, errors and latency per route; rejections by reason; outbox lag; consumer lag; age of the oldest published event missing from the audit (checked at most once a minute, Q38). Show these on Grafana and alert before Kafka retention expires (Q26). | Grafana check (Waves 1.5, 3.2) |
 
 ### Delivery and testing
 
