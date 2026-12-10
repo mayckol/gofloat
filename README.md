@@ -79,6 +79,27 @@ and `curl`. Free ports on `127.0.0.1`: `8080` (the API), `5432` (Postgres) and `
    In Swagger UI, press **Authorize**, paste a key, then use **Try it out** on any route.
    [Using the API](#using-the-api) walks through a booking, a status change and the history.
 
+   The demo data: three vessels, a private warehouse `DEMO-WH01` of the demo operator, and four cargoes
+   of the demo operator, one per status, with their history and status events (the worker publishes the
+   events to Kafka at start-up and the consumer audits them in `cargo_events`). Details:
+   [`internal/infra/database/seed/README.md`](internal/infra/database/seed/README.md).
+
+   | Demo key (role) | What to try |
+   |---|---|
+   | `DEMO_OPERATOR_API_KEY` (operator) | `GET /cargoes` lists 4 cargoes, one per status; `GET /cargoes/{id}/tracking` is the customer view: facilities only, departures and arrivals, no internal entry |
+   | `DEMO_VIEWER_API_KEY` (viewer) | `GET /cargoes` is empty (a viewer cannot book, and sees only its own cargo); an operator cargo id answers `404` |
+   | `DEMO_TRACKER_API_KEY` (tracker) | All 4 cargoes; the history in the internal view: coordinates, vessel positions, the internal entry and the correction marks |
+   | `DEMO_FLEET_ADMIN_API_KEY` (fleet admin), `DEMO_ADMIN_API_KEY` (admin) | The same internal view; `GET /vessels` and `GET /facilities/DEMO-WH01` with coordinates |
+
+   ```sh
+   export OPERATOR=gf_test_DemoOperator_HZ7Xj9jrE3OYjaQ9l7WZecYPtVnMj91cVoAyUzpkKnX0Im877
+   export TRACKER=gf_test_DemoTracker1_WRay9aAShhxNQxIcMk8vUrVkXgBmEBmVB6itQIq5XW20gEjex
+   curl -s localhost:8080/api/v1/cargoes -H "X-API-Key: $OPERATOR"
+   # the in-transit cargo's history: the customer view, then the internal view
+   curl -s localhost:8080/api/v1/cargoes/019af0d0-0000-7000-8000-000000000302/tracking -H "X-API-Key: $OPERATOR"
+   curl -s localhost:8080/api/v1/cargoes/019af0d0-0000-7000-8000-000000000302/tracking -H "X-API-Key: $TRACKER"
+   ```
+
 6. Optional: traces, metrics and dashboards. `make docker-run-obs` starts the same stack plus Grafana
    (<http://localhost:3000>, dashboards "API overview" and "Events"), Prometheus (<http://localhost:9090>)
    and Jaeger (<http://localhost:16686>).

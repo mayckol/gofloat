@@ -78,7 +78,7 @@ Output: Markdown + HTML diagrams in `docs/`. Diagrams are made with **archify** 
   internal/infra/database/mocks/    # mockgen output of interfaces.go
   internal/infra/database/migrations/  # golang-migrate SQL, embedded in the binary
   internal/infra/database/queries/  # sqlc input
-  internal/infra/database/seed/     # demo data only (demo clients, keys, vessels): never run by migrations or a production boot
+  internal/infra/database/seed/     # demo data only (demo clients, keys, facility, vessels, cargoes): never run by migrations or a production boot
   internal/infra/database/sqlc/     # sqlc output (generated)
   internal/infra/webserver/         # HANDLERS: server.go (chi router, /livez, /readyz), health.go
   internal/infra/webserver/routes/      # routes.go: each path and method -> Require(permission) -> handler
@@ -239,6 +239,7 @@ Each wave includes: migration (with `down`), sqlc queries, repository (integrati
 - [x] Measure outbox lag, consumer lag, and age since publication of the oldest event missing from the audit. Alert at 24 h with seven-day Kafka retention, and on missing worker telemetry.
 - [x] In each cleanup batch, require both a publication older than `OUTBOX_RETENTION` (default 7 days) and a matching audit `event_id` in the deletion predicate (FR-37). Use the partial publication-time index and the unique audit event index.
 - [x] Exercise the database side of the [audit recovery procedure](decisions.md#event-retention-and-recovery-q7-q8-q26) in `TestCleanupKeepsTheRecoveryCopyAndBackfillRestoresTheAudit`. Kafka is not involved: the test starts from an audit that misses one published event, as after the audit group's offset expired. Cleanup keeps the unpublished, young audited and old unaudited rows and deletes the old audited one. The backfill (`worker backfill-audit <outbox id>`) up to the last outbox id restores only the missing published event, with its original event ID and time, and leaves the unpublished one to the relay; running it again over the same range adds nothing. The recovered row is then eligible for the next cleanup batch.
+- [x] Demo cargoes in `internal/infra/database/seed` (`004_demo_cargoes.sql`): one per status for the demo operator, with the tracking entries, vessel moves and unpublished outbox events the API would have written, so the worker publishes them at start-up and the consumer audits them; safe to run again
 
 **Done when:** stopping Kafka, changing a status, then starting Kafka still delivers the event exactly once into `cargo_events`; restarting the relay after broker acknowledgement but before marking publication still leaves one audit row per event; two worker replicas preserve per-cargo order; one trace in Jaeger covers HTTP → outbox → Kafka → consumer.
 
