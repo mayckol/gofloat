@@ -2,6 +2,8 @@
 x-api: &api
   build: .
   image: gofloat:dev
+  # Built here, never pulled: no registry has this image.
+  pull_policy: build
   environment:
     # Fixed: the nginx upstream points at port 8080, so .env must not change it.
     HTTP_PORT: "8080"
@@ -71,6 +73,8 @@ services:
   migrate:
     build: .
     image: gofloat:dev
+    # Built here, never pulled: no registry has this image.
+    pull_policy: build
     command: ["migrate"]
     environment:
       LOG_LEVEL: ${LOG_LEVEL:-info}
@@ -155,6 +159,8 @@ services:
   # /metrics on the compose network only.
   worker:
     image: gofloat:dev
+    # Built here, never pulled: no registry has this image.
+    pull_policy: build
     entrypoint: ["/worker"]
     environment:
       LOG_LEVEL: ${LOG_LEVEL:-info}
@@ -204,6 +210,8 @@ services:
   # A fixed address, like the replicas: nginx proxies to it without DNS.
   demo:
     image: gofloat:dev
+    # Built here, never pulled: no registry has this image.
+    pull_policy: build
     entrypoint: ["/demo"]
     environment:
       LOG_LEVEL: ${LOG_LEVEL:-info}
