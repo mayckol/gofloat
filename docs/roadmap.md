@@ -256,11 +256,11 @@ Each wave includes: migration (with `down`), sqlc queries, repository (integrati
 **Done when:** every evaluation criterion of the challenge maps to a section of the README; `make cover` passes.
 
 ### Wave 3.2: Load and scale checks
-- [ ] k6 scenarios in `test/load/`: burst for one API key → 429 from nginx; overload → 503 + `Retry-After` from load shedding (both replicas stay in rotation)
-- [ ] Grafana panels: rejections, p95 latency, outbox lag, consumer lag, oldest published event missing from the audit
-- [ ] Compare equal-rate booking bursts across many vessels and on one busy vessel. Record write p95, vessel-lock waits and time to drain the burst in `docs/benchmarks.md`. Interpret against agreed write and freshness targets when available (see [ingestion review criteria](decisions.md#when-to-revisit-asynchronous-ingestion)).
-- [ ] Stop one API replica during load → no 5xx beyond the requests that were in flight
-- [ ] Index benchmark analysis as described in [`entities.md` → "Benchmark analysis"](entities.md#benchmark-analysis-after-implementation): `make bench-seed`, `EXPLAIN (ANALYZE, BUFFERS)` for every planned query, k6 with `pg_stat_statements`, unused indexes from `pg_stat_user_indexes`, write cost per optional index; results and keep/remove decisions in `docs/benchmarks.md`
+- [x] k6 scenarios in `test/load/`: burst for one API key → 429 from nginx; overload → 503 + `Retry-After` from load shedding (both replicas stay in rotation)
+- [x] Grafana panels: rejections, p95 latency, outbox lag, consumer lag, oldest published event missing from the audit (dashboards `API overview` and `Events`; no screenshots yet)
+- [x] Compare equal-rate booking bursts across many vessels and on one busy vessel. Record write p95, vessel-lock waits and time to drain the burst in `docs/benchmarks.md`. Interpret against agreed write and freshness targets when available (see [ingestion review criteria](decisions.md#when-to-revisit-asynchronous-ingestion)).
+- [x] Stop one API replica during load → no 5xx beyond the requests that were in flight
+- [x] Index benchmark analysis as described in [`entities.md` → "Benchmark analysis"](entities.md#benchmark-analysis-after-implementation): `make bench-seed`, `EXPLAIN (ANALYZE, BUFFERS)` for every planned query, k6 with `pg_stat_statements`, unused indexes from `pg_stat_user_indexes`, write cost per optional index; results and keep/remove decisions in `docs/benchmarks.md`
 
 **Done when:** the k6 report and Grafana screenshots are attached to the pull request; `docs/benchmarks.md` records a measured keep/remove decision for every index in the plan.
 

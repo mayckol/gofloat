@@ -14,6 +14,7 @@ nginx sits in front of two stateless API replicas.
 | [`docs/entities.md`](docs/entities.md) | Every table, column and rule |
 | [`docs/use-cases.md`](docs/use-cases.md), [`docs/roles.md`](docs/roles.md) | Flows and who may do what |
 | [`docs/roadmap.md`](docs/roadmap.md) | How it was built, wave by wave |
+| [`docs/benchmarks.md`](docs/benchmarks.md) | Load, failover, overload and index measurements, with a decision per index |
 | `http://localhost:8080/docs` | Swagger UI on the OpenAPI 3.1 contract ([`api/openapi.yaml`](api/openapi.yaml)) |
 
 ## Contents
@@ -467,9 +468,11 @@ that runs past its time limit is `503 request.timeout`; a replica shutting down 
 | `make test-e2e` | Through nginx on the e2e stack; every response is checked against `api/openapi.yaml` |
 | `make docker-run && bash test/e2e/smoke.sh` | Failover, rate limits, shutdown, health and telemetry on the full stack |
 | `make lint` | `golangci-lint` with the integration and e2e tags |
+| `make bench-up && make bench-seed BENCH_SCALE=0.1 && make load SCENARIO=reads` | k6 scenarios and query plans on a seeded stack ([`docs/benchmarks.md`](docs/benchmarks.md)) |
 
 The integration tests include a Kafka outage, a relay crash after the broker's acknowledgement, two
-consumers keeping each cargo's order, the dead-letter topic, the outbox cleanup and the audit backfill.
+consumers keeping each cargo's order, the dead-letter topic, the outbox cleanup and the audit backfill. One
+more explains every paged query and fails when it is not served by its index without a sort (NFR-13).
 
 ## Where each challenge criterion is covered
 

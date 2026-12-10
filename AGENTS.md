@@ -10,8 +10,7 @@ Instructions and engineering guardrails for AI coding agents working in **gofloa
 
 - **Go version:** `1.27.4` (`go.mod`)
 - **Current wave status (see [`docs/roadmap.md`](docs/roadmap.md)):**
-  - **Implemented (Waves 1.1–2.5):** project layout, Zog env config, Zap logging, chi server and middleware, RFC 9457 errors, graceful shutdown, distroless Docker, 2-replica Compose stack behind nginx, smoke tests; PostgreSQL (`pgx/v5`, `sqlc`, `golang-migrate`, `testcontainers-go`); OpenTelemetry/Prometheus/Jaeger/Grafana; DB-backed API keys and roles; Facilities (2.0); Vessels, the position log, the e2e stack and the 80% coverage gate (2.1); Cargoes (2.2); cargo history, status changes and the outbox (2.3); Postgres idempotency keys and the worker's cleanup job (2.4); the outbox relay, Kafka and the audit consumer (2.5).
-  - **Planned (Waves 3.1–3.2):** README and docs, load and index benchmarks.
+  - **Implemented (Waves 1.1–3.2):** project layout, Zog env config, Zap logging, chi server and middleware, RFC 9457 errors, graceful shutdown, distroless Docker, 2-replica Compose stack behind nginx, smoke tests; PostgreSQL (`pgx/v5`, `sqlc`, `golang-migrate`, `testcontainers-go`); OpenTelemetry/Prometheus/Jaeger/Grafana; DB-backed API keys and roles; Facilities (2.0); Vessels, the position log, the e2e stack and the 80% coverage gate (2.1); Cargoes (2.2); cargo history, status changes and the outbox (2.3); Postgres idempotency keys and the worker's cleanup job (2.4); the outbox relay, Kafka and the audit consumer (2.5); README, Swagger UI at `/docs` (3.1); load, failover and index benchmarks in `docs/benchmarks.md` (3.2).
 
 > **Source-of-truth note:** Treat the live codebase, [`docs/decisions.md`](docs/decisions.md), and [`docs/requirements.md`](docs/requirements.md) as authoritative. Two early answers were superseded (wrong JSON field types return **422 `validation.failed`**, not 400; nginx uses **static fixed IPs with no `resolve`/`resolver`**, not DNS re-resolution).
 
@@ -101,7 +100,7 @@ test/
   e2e/smoke.sh              # End-to-end Docker Compose + nginx + failover + rate-limit smoke test
   e2e/*_test.go             # Go e2e tests (//go:build e2e) through nginx, every answer checked against api/openapi.yaml
   http/                     # Manual HTTP request scratch files
-  load/                     # k6 load test scripts [Wave 3.2]
+  load/                     # k6 scenarios, bench seed, EXPLAIN and write-cost scripts (make bench-up, bench-seed, bench-sql, load)
 ```
 
 ---
@@ -125,6 +124,7 @@ All standard commands are defined in [`Makefile`](Makefile) and verified in [`.g
 | Full stack smoke test | `make docker-run && bash test/e2e/smoke.sh` | Requires Bash >= 5, `curl`, `jq`, `docker compose` (~3 min). Ends with APIs stopped; clean up with `make docker-down`. |
 | Codegen & DB | `make mocks`, `make sqlc`, `make migrate-up`, `make migrate-down`, `make migrate-new name=<n>`, `make seed`, `make deps-up` | Run `make sqlc` after editing `internal/infra/database/queries/`; never edit `sqlc/` by hand. Every seed file must be safe to run again (`ON CONFLICT DO NOTHING`). |
 | Local port clash | `POSTGRES_PORT=5452 make docker-run` | Use when another Postgres holds host port 5432. |
+| Benchmarks | `make bench-up`, `make bench-seed BENCH_SCALE=0.1`, `make bench-sql [SQL=test/load/write-cost.sql]`, `make load SCENARIO=<name> [MODE=hot]`, `make bench-down` | Own compose project `gofloat-bench` with the obs profile and `pg_stat_statements`. Method and results in `docs/benchmarks.md`. The dev and e2e stacks must be down (same fixed subnet). |
 
 ---
 

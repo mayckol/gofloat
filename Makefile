@@ -30,7 +30,8 @@ MIGRATE ?= go run -tags postgres github.com/golang-migrate/migrate/v4/cmd/migrat
 	test test-unit test-integration test-e2e cover \
 	migrate-up migrate-down migrate-new seed \
 	client-create client-disable key-create key-revoke \
-	deps-up docker-run docker-run-obs docker-down docker-test-up docker-test-down
+	deps-up docker-run docker-run-obs docker-down docker-test-up docker-test-down \
+	bench-up bench-seed bench-sql bench-down load
 
 build:
 	go build -o bin/ ./cmd/api ./cmd/worker
@@ -138,3 +139,31 @@ docker-test-up:
 
 docker-test-down:
 	$(TEST_COMPOSE) down
+
+# The benchmark stack (docker-compose.bench.yml) with the obs profile, as its own compose project.
+BENCH_COMPOSE = docker compose -p gofloat-bench -f docker-compose.yml -f docker-compose.bench.yml --profile obs
+# 1 loads the volumes of docs/entities.md (about 18 million rows); 0.1 is a tenth of them.
+BENCH_SCALE ?= 1
+# A k6 scenario of test/load, run in the pinned k6 image against nginx on the host.
+SCENARIO ?= ratelimit
+
+bench-up:
+	$(BENCH_COMPOSE) up -d --build --wait
+
+bench-seed:
+	$(BENCH_COMPOSE) exec -T postgres sh -c 'psql -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -v scale=$(BENCH_SCALE)' < test/load/bench-seed.sql
+
+# Runs a script of test/load on the bench database: explain.sql (query plans) or write-cost.sql. The folder
+# is copied into the container first, because write-cost.sql includes write-cost-run.sql.
+SQL ?= test/load/explain.sql
+
+bench-sql:
+	$(BENCH_COMPOSE) cp test/load postgres:/tmp/
+	$(BENCH_COMPOSE) exec -T postgres sh -c 'psql -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -f /tmp/load/$(notdir $(SQL))'
+
+bench-down:
+	$(BENCH_COMPOSE) down -v
+
+load:
+	docker run --rm --network host -v $(CURDIR)/test/load:/scripts:ro -v $(CURDIR)/.env.example:/env.example:ro \
+		-e BASE_URL=$${BASE_URL:-http://127.0.0.1:8080} -e MODE=$${MODE:-spread} grafana/k6:2.4.0 run /scripts/$(SCENARIO).js
