@@ -30,11 +30,13 @@ the map by itself.
    entry marked `corrected`, its `correction`, and an `internal` entry.
 3. Pick **Operator**, then click **Coffee beans** again. `Demo Cygnus` is gone from the map (a customer
    never sees a position at sea), and the history lists only milestones: created, in_transit, departure
-   USNYC and the correction "at sea". No coordinates, no internal entry, not the corrected entry.
+   USNYC and the correction, at sea. No coordinates, no internal entry, not the corrected entry.
 
    ![The demo UI as the operator: no vessel at sea on the map and a history of milestones](assets/demo-customer-view.jpeg)
 4. Pick **Viewer**. The cargo list is empty: the viewer owns no cargo and never sees another client's.
-   `Demo Aurora` shows no facility, because `DEMO-WH01` belongs to the operator.
+   `Demo Aurora` shows no facility, because `DEMO-WH01` belongs to the operator: the API answers
+   `facility_code: null`, as for a vessel at sea, so the page says "at sea or at a facility this role may
+   not see".
 
 ## Tour 2: move a vessel and watch it glide
 
@@ -52,11 +54,13 @@ the map by itself.
 1. Pick **Operator**. Click **+ Book cargo** in **Cargoes**.
 2. Fill **Description** and **Weight (t)**, pick a **Vessel**, **From** and **To**, and click **Book**.
    The new cargo opens as `pending`. The form sent an `Idempotency-Key`: a retried booking returns the same
-   cargo instead of a second one.
+   cargo instead of a second one. Below the history, **Edit** changes the description, weight, vessel,
+   **From** and **To** while it is `pending` (`PATCH`, with `If-Match`); in transit only the description.
 3. Click **Move to in_transit**, then **Move to delivered**. Each step adds a status entry to the history
    and one status event, which the worker publishes to Kafka and the audit consumer stores.
 4. Open **Machine parts** (`pending`) and click **Cancel booking**. It becomes `cancelled`, and its
-   actions disappear: a closed cargo changes no more.
+   status, cancel and edit actions disappear: a closed cargo changes no more. The tracking form stays, so
+   you can see the API refuse a new entry (Tour 5).
 
 ## Tour 4: tracking entries and corrections
 
@@ -102,7 +106,7 @@ permission (for example with `curl` as the viewer) answers `403 auth.forbidden`.
 | Role | In the demo UI |
 |---|---|
 | Viewer | Read: vessels without coordinates and public ports. No cargo (it cannot book). |
-| Operator | Book, edit and cancel its own cargo; move it `pending` → `in_transit` → `delivered`; add tracking entries and correct its own manual ones. Sees vessels only at facilities it may see. |
+| Operator | Book, edit and cancel its own cargo; move it `pending` → `in_transit` → `delivered`; add tracking entries and correct the manual entries it sees (its own, and the platform's marked `customer`). Sees vessels only at facilities it may see. |
 | Tracker | Every cargo and coordinate; report vessel locations; move cargo status; add internal or customer tracking entries and correct manual ones. |
 | Fleet admin | Every cargo and coordinate; register, edit, move and soft-delete vessels; add, deactivate and reactivate facilities. |
 | Admin | All of the above. |

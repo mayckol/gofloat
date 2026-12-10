@@ -165,10 +165,11 @@ func (a *apiClient) get(ctx context.Context, role entity.Role, path string, out 
 	return a.do(ctx, role, call{method: http.MethodGet, path: path}, out)
 }
 
+// facilities reads deactivated facilities too: every role may see them, and a vessel or a history item
+// can still be at one, so the map needs its coordinates.
 func (a *apiClient) facilities(ctx context.Context, role entity.Role) ([]facility, error) {
 	var list page[facility]
-	includeInactive := strconv.FormatBool(role.Has(entity.PermFacilitiesWrite))
-	err := a.get(ctx, role, "/facilities?limit=100&include_inactive="+includeInactive, &list)
+	err := a.get(ctx, role, "/facilities?limit=100&include_inactive=true", &list)
 	return list.Data, err
 }
 

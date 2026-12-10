@@ -204,10 +204,10 @@ func TestACustomerRoleSeesNoVesselCoordinates(t *testing.T) {
 	customer := send(t, h, entity.RoleOperator, http.MethodGet, "/demo/vessels", nil).Body.String()
 	internal := send(t, h, entity.RoleTracker, http.MethodGet, "/demo/vessels", nil).Body.String()
 
-	assert.Contains(t, customer, "at sea, position hidden")
+	assert.Contains(t, customer, "at sea or at a facility this role may not see", "facility_code null is either (Q34)")
 	assert.NotContains(t, customer, "47.12")
 	assert.NotContains(t, customer, "&#34;lat&#34;", "the map data of a customer has no coordinates")
-	assert.Contains(t, internal, "47.1235, -31.6543")
+	assert.Contains(t, internal, "47.123456, -31.654321", "the coordinates as the API gives them, not rounded")
 	assert.Contains(t, internal, "&#34;lat&#34;:47.123456")
 }
 
@@ -447,6 +447,52 @@ func TestVesselAndFacilityActionsCallTheirRoutes(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), "demo.unknown_action")
 }
 
+func TestEveryRoleReadsTheDeactivatedFacilitiesItMaySee(t *testing.T) {
+	api := newFakeAPI(t)
+	var mu sync.Mutex
+	queries := map[string]url.Values{}
+	api.answers["GET /api/v1/facilities"] = func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		queries[r.Header.Get("X-API-Key")] = r.URL.Query()
+		mu.Unlock()
+		_, _ = io.WriteString(w, `{"data":[{"code":"DEMO-HUB2","name":"Hub","kind":"depot","latitude":43.3,"longitude":-8.4,"owner_client_id":null,"active":false,"version":2}],"next_cursor":null}`)
+	}
+	h := newTestDemo(t, api, "http://127.0.0.1:1")
+	for role, key := range testKeys {
+		t.Run(string(role), func(t *testing.T) {
+			body := send(t, h, role, http.MethodGet, "/demo/facilities", nil).Body.String()
+
+			mu.Lock()
+			defer mu.Unlock()
+			assert.Equal(t, "true", queries[key].Get("include_inactive"), "a vessel can still be at a deactivated facility")
+			assert.Contains(t, body, "&#34;code&#34;:&#34;DEMO-HUB2&#34;", "the map can place what is at it")
+			assert.Contains(t, body, `<span class="badge cancelled">inactive</span>`)
+		})
+	}
+}
+
+func TestAPendingCargoCanChangeItsOriginAndDestination(t *testing.T) {
+	api := newFakeAPI(t)
+	pending := strings.Replace(cargoAnswer, `"in_transit"`, `"pending"`, 1)
+	api.answers["GET /api/v1/cargoes/"+cargoID] = func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, pending) }
+	api.answers["PATCH /api/v1/cargoes/"+cargoID] = api.answers["GET /api/v1/cargoes/"+cargoID]
+	h := newTestDemo(t, api, "http://127.0.0.1:1")
+
+	body := send(t, h, entity.RoleOperator, http.MethodGet, "/demo/cargoes/"+cargoID, nil).Body.String()
+	assert.Contains(t, body, `<select name="origin_facility_code"><option value="">Keep USNYC</option>`)
+	assert.Contains(t, body, `<select name="destination_facility_code"><option value="">Keep NLRTM</option>`)
+
+	send(t, h, entity.RoleOperator, http.MethodPost, "/demo/cargoes/"+cargoID+"/edit", url.Values{
+		"version": {"2"}, "description": {"Coffee"}, "origin_facility_code": {""}, "destination_facility_code": {"NLRTM"},
+	})
+	assert.Equal(t, map[string]any{"description": "Coffee", "destination": map[string]any{"facility_code": "NLRTM"}},
+		api.last(http.MethodPatch, "/api/v1/cargoes/"+cargoID).body, "a kept end is not sent")
+
+	inTransit := send(t, newTestDemo(t, newFakeAPI(t), "http://127.0.0.1:1"), entity.RoleOperator, http.MethodGet, "/demo/cargoes/"+cargoID, nil).Body.String()
+	assert.Contains(t, inTransit, "only the description may change")
+	assert.NotContains(t, inTransit, `name="origin_facility_code"`, "in transit, the ends are final")
+}
+
 func TestAnActionNotSentByHtmxIsRefused(t *testing.T) {
 	api := newFakeAPI(t)
 	h := newTestDemo(t, api, "http://127.0.0.1:1")
@@ -488,9 +534,9 @@ func TestTheHistoryIsReadToItsLastPage(t *testing.T) {
 	body := send(t, h, entity.RoleTracker, http.MethodGet, "/demo/cargoes/"+cargoID, nil).Body.String()
 
 	assert.Contains(t, body, "vessel_position")
-	assert.Contains(t, body, "45.5000, -20.2500")
+	assert.Contains(t, body, "45.5, -20.25")
 	assert.Contains(t, body, "&#34;points&#34;:[{&#34;lat&#34;:45.5,&#34;lng&#34;:-20.25}]", "a corrected entry is not on the route")
-	assert.Contains(t, body, "12.5000, 12.5000", "a corrected entry stays in the timeline")
+	assert.Contains(t, body, "12.5, 12.5", "a corrected entry stays in the timeline")
 }
 
 func TestStaticFilesAndNewFormsAreServed(t *testing.T) {

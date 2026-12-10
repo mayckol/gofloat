@@ -23,7 +23,7 @@
   <h3>{{.Vessel.Name}}{{if .Vessel.DeletedAt}} <span class="badge cancelled">deleted</span>{{end}}</h3>
   <dl class="facts">
     <dt>Capacity</dt><dd>{{.Vessel.Capacity | num}} t</dd>
-    <dt>Location</dt><dd>{{with .Vessel.Location}}{{if .Latitude}}{{printf "%.6f" (deref .Latitude)}}, {{printf "%.6f" (deref .Longitude)}}{{if .FacilityCode}} · at {{text .FacilityCode}}{{end}}{{else if .FacilityCode}}at {{text .FacilityCode}} <small class="muted">(no coordinates for this role)</small>{{else}}at sea, position hidden for this role (Q34){{end}}{{else}}none reported{{end}}</dd>
+    <dt>Location</dt><dd>{{with .Vessel.Location}}{{if .Latitude}}{{num (deref .Latitude)}}, {{num (deref .Longitude)}}{{if .FacilityCode}} · at {{text .FacilityCode}}{{end}}{{else if .FacilityCode}}at {{text .FacilityCode}} <small class="muted">(no coordinates for this role)</small>{{else}}at sea or at a facility this role may not see (Q34){{end}}{{else}}none reported{{end}}</dd>
     <dt>Version</dt><dd>{{.Vessel.Version}}</dd>
   </dl>
   <div class="sea" hx-get="/demo/vessels/{{.Vessel.ID}}/sea" hx-trigger="load" hx-target="this"><p class="muted">Reading sea conditions…</p></div>
@@ -75,7 +75,7 @@
   <p class="kicker">Facility · {{.Facility.Kind}}{{if .Facility.Owner}} · private{{else}} · public{{end}}</p>
   <h3>{{.Facility.Code}} <small>{{.Facility.Name}}</small> {{if not .Facility.Active}}<span class="badge cancelled">inactive</span>{{end}}</h3>
   <dl class="facts">
-    <dt>Coordinates</dt><dd>{{printf "%.4f" .Facility.Latitude}}, {{printf "%.4f" .Facility.Longitude}}</dd>
+    <dt>Coordinates</dt><dd>{{num .Facility.Latitude}}, {{num .Facility.Longitude}}</dd>
     <dt>Version</dt><dd>{{.Facility.Version}}</dd>
   </dl>
   {{if .Can "facilities:write"}}
@@ -128,7 +128,7 @@
       <div>
         <strong>{{.Source}}</strong>{{if .Status}} <span class="badge {{.Status}}">{{.Status}}</span>{{end}}{{if eq .Visibility "internal"}} <span class="badge internal">internal</span>{{end}}{{if .CorrectedBy}} <span class="badge cancelled">corrected</span>{{end}}
         <small class="muted">{{time .RecordedAt}}</small>
-        <div class="t-where">{{with .Location}}{{if .FacilityCode}}{{text .FacilityCode}}{{end}}{{if .Latitude}} {{printf "%.4f" (deref .Latitude)}}, {{printf "%.4f" (deref .Longitude)}}{{end}}{{if and (not .FacilityCode) (not .Latitude)}}at sea{{end}}{{end}}</div>
+        <div class="t-where">{{with .Location}}{{if .FacilityCode}}{{text .FacilityCode}}{{end}}{{if .Latitude}} {{num (deref .Latitude)}}, {{num (deref .Longitude)}}{{end}}{{if and (not .FacilityCode) (not .Latitude)}}at sea or at a facility this role may not see{{end}}{{end}}</div>
         {{with .Note}}<p class="t-note">{{.}}</p>{{end}}
         {{if and (eq .Source "manual") (not .CorrectedBy) ($.Can "tracking:write")}}
         <details class="correct">
@@ -168,6 +168,10 @@
     {{if eq .Cargo.Status "pending"}}
     <label>Weight (t) <input name="weight_tonnes" value="{{.Cargo.Weight | num}}" inputmode="decimal"></label>
     <label>Vessel <select name="vessel_id">{{range .Vessels}}<option value="{{.ID}}"{{if eq .ID $.Cargo.VesselID}} selected{{end}}>{{.Name}}</option>{{end}}</select></label>
+    <div class="pair">
+      <label>From <select name="origin_facility_code"><option value="">Keep {{or (text .Cargo.Origin.FacilityCode) "door"}}</option>{{range .Facilities}}<option value="{{.Code}}">{{.Code}} · {{.Name}}</option>{{end}}</select></label>
+      <label>To <select name="destination_facility_code"><option value="">Keep {{or (text .Cargo.Destination.FacilityCode) "door"}}</option>{{range .Facilities}}<option value="{{.Code}}">{{.Code}} · {{.Name}}</option>{{end}}</select></label>
+    </div>
     {{else}}<small class="muted">In transit: only the description may change.</small>{{end}}
     <button class="btn">Save</button>
     <div class="problem"></div>

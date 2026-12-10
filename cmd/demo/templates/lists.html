@@ -6,8 +6,8 @@
     <span class="ship-glyph" aria-hidden="true">⛴</span>
     <span class="grow"><strong>{{.Name}}</strong>
       <small>{{.Capacity | num}} t ·
-        {{with .Location}}{{if .Latitude}}{{printf "%.4f" (deref .Latitude)}}, {{printf "%.4f" (deref .Longitude)}}{{if .FacilityCode}} at {{text .FacilityCode}}{{end}}
-        {{else if .FacilityCode}}at {{text .FacilityCode}}{{else}}<em>at sea, position hidden</em>{{end}}{{else}}no location yet{{end}}
+        {{with .Location}}{{if .Latitude}}{{num (deref .Latitude)}}, {{num (deref .Longitude)}}{{if .FacilityCode}} at {{text .FacilityCode}}{{end}}
+        {{else if .FacilityCode}}at {{text .FacilityCode}}{{else}}<em>at sea or at a facility this role may not see</em>{{end}}{{else}}no location yet{{end}}
       </small></span>
   </button></li>
   {{else}}<li class="muted">No vessels.</li>{{end}}

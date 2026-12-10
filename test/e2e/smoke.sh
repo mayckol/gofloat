@@ -594,7 +594,7 @@ tc25_demo_ui() {
   ! grep -q 'gf_test_\|gf_live_' "$WORK/resp.b" || fail "vessels as tracker" "a key in the page" "no key"
   req GET /demo/vessels -H 'Cookie: demo_role=operator'
   expect_eq "GET /demo/vessels as operator, status" "$STATUS" 200
-  grep -q 'position hidden' "$WORK/resp.b" || fail "vessels as operator" "$(head -c 200 "$WORK/resp.b")" "a vessel at sea with its position hidden"
+  grep -q 'at sea or at a facility this role may not see' "$WORK/resp.b" || fail "vessels as operator" "$(head -c 200 "$WORK/resp.b")" "a vessel at sea with its position hidden"
   ! grep -q '&#34;lat&#34;' "$WORK/resp.b" || fail "map data as operator" "coordinates" "none (Q34)"
   ! grep -q 'gf_test_\|gf_live_' "$WORK/resp.b" || fail "vessels as operator" "a key in the page" "no key"
 }
