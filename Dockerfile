@@ -8,6 +8,7 @@ COPY cmd/ cmd/
 COPY configs/ configs/
 COPY internal/ internal/
 COPY pkg/ pkg/
+COPY api/openapi.yaml api/spec.go api/
 
 RUN CGO_ENABLED=0 go build -trimpath -o /api ./cmd/api \
  && CGO_ENABLED=0 go build -trimpath -o /worker ./cmd/worker

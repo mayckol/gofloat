@@ -247,11 +247,11 @@ Each wave includes: migration (with `down`), sqlc queries, repository (integrati
 ## Phase 3: Delivery
 
 ### Wave 3.1: Documentation and coverage
-- [ ] `README.md` (links `docs/decisions.md`): local setup (`make deps-up && make run`) and Docker setup (database seeded automatically), `.env` reference, endpoint examples (curl, request + response), design decisions (summary of `docs/decisions.md`), Mermaid ERD + status-change sequence, units (tonnes), why cargo has no DELETE, the error-handling layers
-- [ ] Document committed booking and cancellation responses, 24 h replay on the two POST routes, and asynchronous status-event delivery in the README examples and sequence diagram.
-- [ ] OpenAPI complete; Swagger UI at `/docs`
-- [ ] `make cover`: runs unit + integration tests with `-coverpkg=./internal/...,./pkg/...,./configs/...`, excludes `internal/infra/database/sqlc` (generated), `mocks/` and `internal/testbin`, fails below 80%
-- [ ] Final run on a clean machine: `make docker-run && make test-e2e`
+- [x] `README.md` (links `docs/decisions.md`): local setup (`make deps-up && make run`) and Docker setup (database seeded automatically), `.env` reference, endpoint examples (curl, request + response), design decisions (summary of `docs/decisions.md`), Mermaid ERD + status-change sequence, units (tonnes), why cargo has no DELETE, the error-handling layers
+- [x] Document committed booking and cancellation responses, 24 h replay on the two POST routes, and asynchronous status-event delivery in the README examples and sequence diagram.
+- [x] OpenAPI complete; Swagger UI at `/docs`
+- [x] `make cover`: runs unit + integration tests with `-coverpkg=./internal/...,./pkg/...,./configs/...`, excludes `internal/infra/database/sqlc` (generated), `mocks/` and `internal/testbin`, fails below 80%
+- [x] Final run on a clean machine: `make docker-run && make test-e2e` (checked on fresh volumes: the e2e stack starts from an empty in-memory database)
 
 **Done when:** every evaluation criterion of the challenge maps to a section of the README; `make cover` passes.
 

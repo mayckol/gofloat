@@ -26,7 +26,7 @@ SQLC ?= go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1
 # `api migrate` (database.Migrate) writes, so both see the same version.
 MIGRATE ?= go run -tags postgres github.com/golang-migrate/migrate/v4/cmd/migrate@v4.20.1
 
-.PHONY: build run lint fmt mocks sqlc \
+.PHONY: build run run-worker lint fmt mocks sqlc \
 	test test-unit test-integration test-e2e cover \
 	migrate-up migrate-down migrate-new seed \
 	client-create client-disable key-create key-revoke \
@@ -37,6 +37,11 @@ build:
 
 run:
 	$(LOAD_ENV) go run ./cmd/api
+
+# The worker beside `make run`: the outbox relay, the audit consumer and the cleanup. Its /metrics,
+# /livez and /readyz listen on 9465, so it does not clash with the api's 9464.
+run-worker:
+	export METRICS_PORT=9465; $(LOAD_ENV) go run ./cmd/worker
 
 lint:
 	$(GOLANGCI_LINT) run ./...

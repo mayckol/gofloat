@@ -102,6 +102,7 @@ func newRouter(opts Options, readiness *Readiness) http.Handler {
 
 	r.Get("/livez", Livez)
 	r.Get("/readyz", readiness.Readyz)
+	r.Get("/docs", httpx.Handle(Docs))
 	rejected := httpx.NewRejectedCounter(meterProvider(opts))
 	r.Route("/api/v1", func(r chi.Router) {
 		api := chi.Chain(
